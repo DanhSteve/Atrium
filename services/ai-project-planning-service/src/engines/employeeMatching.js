@@ -258,14 +258,7 @@ function historyOverlapBonus(item, task, needSkills = new Set()) {
         (skill) => domain.includes(skill) || skill.includes(domain)
       );
     }
-    const highlightParts = [];
-    for (const h of Array.isArray(row?.taskHighlights) ? row.taskHighlights : []) {
-      if (h?.title) highlightParts.push(String(h.title));
-      for (const t of Array.isArray(h?.tags) ? h.tags : []) {
-        if (t) highlightParts.push(String(t));
-      }
-    }
-    const workBlob = String([row?.work, row?.projectName, ...highlightParts].filter(Boolean).join(' '))
+    const workBlob = String(row?.work || row?.projectName || '')
       .toLowerCase()
       .trim();
     if (workBlob && needSkills.size) {
@@ -275,11 +268,11 @@ function historyOverlapBonus(item, task, needSkills = new Set()) {
         return workBlob.includes(s);
       });
     }
-    const techList = [
-      ...(Array.isArray(row?.technologies) ? row.technologies : []),
-      ...(Array.isArray(row?.technologiesHandled) ? row.technologiesHandled : []),
-      ...highlightParts,
-    ];
+    const techList = Array.isArray(row?.technologies)
+      ? row.technologies
+      : Array.isArray(row?.technologiesHandled)
+        ? row.technologiesHandled
+        : [];
     if (techList.length && needSkills.size) {
       techHit ||= techList.some((tech) => {
         const t = String(tech || '').toLowerCase().trim();

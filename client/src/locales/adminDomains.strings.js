@@ -3009,6 +3009,8 @@ export const adminDomainStrings = {
         assignRolePermissions: 'Assign permissions',
         assignPositionRoles: 'Assign organization roles',
         permissionSearch: 'Filter permissions',
+        realPositionHint:
+          'Lists positions that already exist. Does not use profile job titles or the catalog.',
         domainCardsNav: 'Function groups',
         domainCardPickHint: 'Select a group card to view its permissions below.',
         domainCardsEmpty: 'No groups match the filter.',
@@ -3018,7 +3020,6 @@ export const adminDomainStrings = {
         matrixSelectedSummary: '{selected} selected / {total} permissions',
         selectAllInDomain: 'Select all in this group',
         clearDomainSelection: 'Clear this group',
-        realPositionHint: 'Real organization positions. Not profile job titles or the HR catalog.',
         createProjectNoScope: 'No scope — a project always belongs to the organization.',
         projectRoleActionGroup: 'Project role actions',
         projectRoleCatalog: 'Project role',

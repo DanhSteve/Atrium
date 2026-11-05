@@ -10,13 +10,9 @@ pnpm-lock.yaml
 # ========================
 # Environment Variables
 # ========================
-# Không commit secret — chỉ giữ *.example / *.sample nếu có
+# Không commit secret
 .env
 .env.*
-!**/.env.example
-!**/.env.sample
-!**/.env.*.example
-!devops/swarm/.env.swarm.example
 
 # Cloudflare Origin CA (P5 — never commit)
 devops/nginx/certs/cf-origin.pem
@@ -163,9 +159,6 @@ docker-compose.override.yml
 /tmp/
 /deep-research-report.md
 /summary 1.md
-devops/nginx/dev-https-runtime-*.conf
-# Demo / bàn giao RBAC local (workbook + báo cáo — không commit; giữ trên máy)
-devops/demo/
 # Plan Mode local drafts (repo chỉ track vài plan đã chốt)
 .cursor/plans/*.plan.md
 !.cursor/plans/.gitkeep

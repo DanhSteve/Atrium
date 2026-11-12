@@ -42,8 +42,7 @@ import {
 import { queryKeys } from '../../lib/queryKeys';
 import { STALE_TIME_DASHBOARD_MS } from '../../lib/queryClient';
 import { appShellBg } from '../../theme/shellTheme';
-import { useLandingSafeNavigate } from '../../hooks/useLandingSafeNavigate';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAppStrings } from '../../locales/appStrings';
 import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
 import { useLocale } from '../../context/LocaleContext';
@@ -67,13 +66,6 @@ import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { dashPersonaShowsOrgHealth, resolveDashPersona } from '../../utils/dashboardPersona';
 import { extractOrganizationRoleKeys } from '../../utils/organizationRoleKeys';
-
-function truncateText(value, maxLength = 56) {
-  const text = String(value || '').trim();
-  if (!text) return '';
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
-}
 
 function isValidObjectId(value) {
   return /^[a-f\d]{24}$/i.test(String(value || '').trim());
@@ -232,13 +224,11 @@ function githubContributionCellClass(total, isDarkMode) {
 }
 
 function DashboardPage({
-  landingDemo = false,
-  demoVariant = 'default',
   suiteLayout = false,
   suiteScope = 'me',
 } = {}) {
   const [activeFilter, setActiveFilter] = useState(() =>
-    landingDemo && demoVariant === 'tasks' ? 'tasks' : 'all',
+    'all',
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStatKey, setSelectedStatKey] = useState(null);
@@ -249,7 +239,7 @@ function DashboardPage({
   /** Tăng khi đổi danh sách bạn / lời mời để refetch metrics */
   const [metricsTick, setMetricsTick] = useState(0);
   const [metrics, setMetrics] = useState({
-    loading: !landingDemo,
+    loading: true,
     orgCount: null,
     friendsTotal: null,
     pendingCount: 0,
@@ -279,8 +269,6 @@ function DashboardPage({
   /** Map yyyy-mm-dd -> { tasks, messages } để heatmap đóng góp theo năm */
   const [activityDailyMap, setActivityDailyMap] = useState({});
   const [activityYear, setActivityYear] = useState(() => new Date().getFullYear());
-  const [weeklyActivityDays, setWeeklyActivityDays] = useState([]);
-  const [, setWeeklyActivityNotes] = useState([]);
   const [weeklyDayModal, setWeeklyDayModal] = useState(null);
   const [recentDmContacts, setRecentDmContacts] = useState([]);
   const [recentNotifications, setRecentNotifications] = useState([]);
@@ -289,13 +277,13 @@ function DashboardPage({
   const { singleOrgMode, company } = useWorkspace();
   const isSingleCompany = singleOrgMode || readSingleOrgModeFlag();
   const { on, off } = useSocket();
-  const navigate = useLandingSafeNavigate(landingDemo);
+  const navigate = useNavigate();
   const location = useLocation();
   const { t } = useAppStrings();
   const { locale } = useLocale();
   const currentUserKey = String(user?.userId || user?._id || user?.id || '').trim();
   const isMeScope = suiteLayout && String(suiteScope || '').toLowerCase() === 'me';
-  const communicateEnabled = !landingDemo && !isMeScope;
+  const communicateEnabled = !isMeScope;
   const isSuiteOverview =
     suiteLayout &&
     ['communicate', 'collaborate'].includes(String(suiteScope || '').toLowerCase());
@@ -339,7 +327,7 @@ function DashboardPage({
 
   const dashboardQueryErrorNotifiedRef = useRef(false);
   useEffect(() => {
-    if (landingDemo || isMeScope) return;
+    if (isMeScope) return;
     // Suite overview hiển thị lỗi summary inline (có retry) — không toast trùng.
     const summaryFailed = !suiteLayout && summaryQuery.isError && summaryQuery.error;
     const failedQuery =
@@ -352,7 +340,6 @@ function DashboardPage({
     dashboardQueryErrorNotifiedRef.current = true;
     toast.error(resolveApiErrorMessage(failedQuery, { t, fallback: t('errors.generic') }));
   }, [
-    landingDemo,
     isMeScope,
     suiteLayout,
     summaryQuery.isError,
@@ -363,7 +350,7 @@ function DashboardPage({
   ]);
 
   useEffect(() => {
-    if (!suiteLayout || landingDemo || isMeScope) return;
+    if (!suiteLayout || isMeScope) return;
     const overviewPaths = new Set([
       '/communicate/overview',
       '/company/overview',
@@ -375,10 +362,10 @@ function DashboardPage({
     } else {
       window.scrollTo(0, 0);
     }
-  }, [location.pathname, suiteLayout, landingDemo, isMeScope, t]);
+  }, [location.pathname, suiteLayout, isMeScope, t]);
 
   useEffect(() => {
-    if (landingDemo || isMeScope) return undefined;
+    if (isMeScope) return undefined;
 
     /** Chỉ refresh list thông báo / messages — không refetch dashboard/me (tránh double TTFB). */
     const softRefreshNotifySurfaces = () => {
@@ -414,7 +401,7 @@ function DashboardPage({
       off('notification:unread_updated', handleUnreadUpdated);
       window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, softRefreshNotifySurfaces);
     };
-  }, [landingDemo, isMeScope, on, off, queryClient, refetchNotifications]);
+  }, [isMeScope, on, off, queryClient, refetchNotifications]);
 
   const displayName =
     user?.fullName ||
@@ -435,57 +422,15 @@ function DashboardPage({
   };
 
   useEffect(() => {
-    if (landingDemo) return;
     // Chỉ hiển thị modal chào khi vừa đăng nhập / lần đầu vào web trong phiên này
     const seen = localStorage.getItem('vh_seen_welcome');
     if (!seen) {
       setShowWelcome(true);
       localStorage.setItem('vh_seen_welcome', '1');
     }
-  }, [landingDemo]);
+  }, []);
 
   useEffect(() => {
-    if (landingDemo && demoVariant === 'tasks') {
-      setActiveFilter('tasks');
-    }
-  }, [landingDemo, demoVariant]);
-
-  useEffect(() => {
-    if (landingDemo) {
-      setMetrics({
-        loading: false,
-        orgCount: 0,
-        friendsTotal: 0,
-        pendingCount: 0,
-        unread: 0,
-        taskDone: 0,
-        activeVoiceMeetings: 0,
-        pendingApprovals: 0,
-        communicationCount: 0,
-        totalMembers: 0,
-        onTimeRate: 0,
-        avgResponseMinutes: 0,
-        overdue: 0,
-        dueThisWeek: 0,
-        myOpen: 0,
-        myOverdue: 0,
-        myDueThisWeek: 0,
-        openCount: 0,
-        boards: [],
-        membershipRole: null,
-        structureRole: null,
-        organizationRoleKeys: [],
-        overdueItems: [],
-      });
-      setUpcomingMeetings([]);
-      setWorkspaceEntries([]);
-      setActivityDailyMap({});
-      setWeeklyActivityDays([]);
-      setWeeklyActivityNotes([]);
-      setRecentDmContacts([]);
-      setRecentNotifications([]);
-      return;
-    }
     if (isMeScope) return;
     // KPI từ summary/orgs/notif — không chờ messages (heatmap/DM hydrate sau).
     if (!dashboardSourcesReady) return;
@@ -738,39 +683,6 @@ function DashboardPage({
           if (currentUserKey && senderId !== currentUserKey) return;
           const key = dayKey(msg.createdAt);
           if (key) daily[key] = { tasks: daily[key]?.tasks || 0, messages: (daily[key]?.messages || 0) + 1 };
-          const messageType = String(msg.messageType || 'text');
-          const previewText = truncateText(
-            formatMessagePreview(msg, t, { currentUserId: currentUserKey }) || t('dashboard.messageFallback'),
-            48
-          );
-          const detail =
-            messageType === 'file'
-              ? t('dashboard.msgSentFile', { preview: previewText })
-              : messageType === 'image'
-                ? t('dashboard.msgSentImage', { preview: previewText })
-                : messageType === 'business_card'
-                  ? t('dashboard.msgSharedCard', { preview: previewText })
-                  : messageType === 'call_log'
-                    ? previewText
-                    : t('dashboard.msgSent', { preview: previewText });
-          if (msg.createdAt) {
-            const msgOrgId = getRowId(msg.organizationId);
-            registerWeekItem({
-              when: msg.createdAt,
-              kind: 'message',
-              icon:
-                messageType === 'file'
-                  ? '📎'
-                  : messageType === 'image'
-                    ? '🖼️'
-                    : messageType === 'call_log'
-                      ? '📞'
-                      : '💬',
-              title: previewText,
-              detail,
-              path: resolveWeeklyPath({ kind: 'message', organizationId: msgOrgId }),
-            });
-          }
         });
         const avgResponseMinutes = null;
         const communicationCount = (Number(unread) || 0) + mergedUpcoming.length;
@@ -821,11 +733,6 @@ function DashboardPage({
           .slice(0, 3)
           .map((row) => ({ ...row, time: relDmTime(row.ts) }));
 
-        const weekActivityGrid = Array.from(weeklyDayMap.values()).map((day) => ({
-          ...day,
-          items: [...(day.items || [])].sort((a, b) => b.ts - a.ts),
-        }));
-
         if (!cancelled) {
           setMetrics({
             loading: false,
@@ -855,15 +762,12 @@ function DashboardPage({
           setActivityDailyMap({ ...daily });
           setRecentDmContacts(dashboardRecentDms);
           setRecentNotifications(dashboardRecentNotifications);
-          setWeeklyActivityDays(weekActivityGrid);
         }
       } catch {
         if (!cancelled) {
           setMetrics((m) => ({ ...m, loading: false }));
           setWorkspaceEntries([]);
           setUpcomingMeetings([]);
-          setWeeklyActivityDays([]);
-          setWeeklyActivityNotes([]);
           setActivityDailyMap({});
           setRecentDmContacts([]);
           setRecentNotifications([]);
@@ -876,9 +780,7 @@ function DashboardPage({
   }, [
     currentUserKey,
     metricsTick,
-    landingDemo,
     isMeScope,
-    demoVariant,
     locale,
     t,
     dashboardSourcesReady,
@@ -1517,7 +1419,7 @@ function DashboardPage({
     [t, metrics.totalMembers, metrics.myOpen, metrics.overdue]
   );
 
-  const shellH = landingDemo ? 'min-h-[760px] h-[760px]' : 'h-screen';
+  const shellH = 'h-screen';
 
   const dashboardBody = isMeScope ? (
     <PersonalOverviewView onNavigate={navigate} />
@@ -1630,7 +1532,7 @@ function DashboardPage({
       {!suiteLayout && <ShellWaveBackdrop />}
       {!suiteLayout && (
         <div className="h-full shrink-0">
-          <NavigationSidebar landingDemo={landingDemo} />
+          <NavigationSidebar />
         </div>
       )}
 

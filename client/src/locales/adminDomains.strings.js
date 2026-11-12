@@ -699,7 +699,7 @@ export const adminDomainStrings = {
       statusActive: 'Hoạt động',
       statusInactive: 'Không hoạt động',
       statusLocked: 'Đã khóa',
-      statusMustChangePassword: 'Cần đổi mật khẩu',
+      statusMustChangePassword: 'Buộc đổi mật khẩu',
       filterAllRoles: 'Tất cả vai trò',
       filterAllStatus: 'Tất cả trạng thái',
       filterAllScopes: 'Tất cả phòng ban/nhóm',

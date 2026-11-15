@@ -38,8 +38,11 @@ const ANALYSIS_ARTIFACT_STATUSES = Object.freeze([
 /** Statuses where BA may edit content (DEC P1-C/E). */
 const ARTIFACT_CONTENT_EDITABLE_STATUSES = Object.freeze(['draft', 'changes_requested']);
 
-/** Transitions that require a non-empty review note. */
+/** Targets that always require a note, including when the actor is not leaving a reviewer gate. */
 const ARTIFACT_NOTE_REQUIRED_TARGETS = Object.freeze(['changes_requested', 'rejected']);
+
+/** Reviewer gates: every stamp (approve, request changes, reject) stores a note. */
+const ARTIFACT_REVIEWER_GATES = Object.freeze(['ba_review', 'tech_review', 'po_review']);
 
 const ANALYSIS_ARTIFACT_SOURCES = Object.freeze([
   'import_excel',
@@ -156,12 +159,15 @@ function isArtifactContentEditableStatus(status) {
   );
 }
 
-function isReviewNoteRequired(toStatus) {
-  return ARTIFACT_NOTE_REQUIRED_TARGETS.includes(
-    String(toStatus || '')
-      .trim()
-      .toLowerCase()
-  );
+function isReviewNoteRequired(fromStatus, toStatus) {
+  const from = String(fromStatus || '')
+    .trim()
+    .toLowerCase();
+  const to = String(toStatus || '')
+    .trim()
+    .toLowerCase();
+  if (ARTIFACT_NOTE_REQUIRED_TARGETS.includes(to)) return true;
+  return ARTIFACT_REVIEWER_GATES.includes(from);
 }
 
 function isValidArtifactKind(kind) {
@@ -181,6 +187,7 @@ module.exports = {
   ANALYSIS_ARTIFACT_STATUSES,
   ARTIFACT_CONTENT_EDITABLE_STATUSES,
   ARTIFACT_NOTE_REQUIRED_TARGETS,
+  ARTIFACT_REVIEWER_GATES,
   ANALYSIS_ARTIFACT_SOURCES,
   ARTIFACT_TRACE_LINK_TYPES,
   CUSTOMER_DOC_CLASSES,

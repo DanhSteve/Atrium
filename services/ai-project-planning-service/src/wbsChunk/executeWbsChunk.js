@@ -16,6 +16,7 @@ const {
   acceptWbsStoryTasks,
   buildBudgetedWbsStoryLlmPrompt,
   resolveAcRefToWhitelist,
+  formatAcContractRepair,
 } = require('../engines/wbsProposeLlm');
 const {
   assessInputReadiness,
@@ -182,7 +183,36 @@ async function executeWbsChunk(input = {}, opts = {}) {
     if (!llmResult?.cacheHit) llmCalls += 1;
     model = llmResult?.model || model;
     if (!llmResult?.ok || llmResult.data == null) {
-      return { ok: false, retryable: true, reason: llmResult?.error || 'llm_failed' };
+      const reason = llmResult?.error || 'llm_failed';
+      // Output cut mid-JSON (verbose model / low num_predict). Split the slice once.
+      if (reason === 'ollama_json_parse' && slice.length > 1 && !repairFeedback) {
+        const mid = Math.ceil(slice.length / 2);
+        console.info(
+          `[wbs-chunk] json_bisect prefix=${prefix} fr=${slice.length} reason=${reason}`
+        );
+        const left = await runSliceOnce(slice.slice(0, mid), `${prefix}j0`, null);
+        const right = await runSliceOnce(slice.slice(mid), `${prefix}j1`, null);
+        const tasks = [...(left.tasks || []), ...(right.tasks || [])];
+        if (left.ok && right.ok) {
+          return {
+            ok: true,
+            tasks,
+            clarifications: [...(left.clarifications || []), ...(right.clarifications || [])],
+            bisect: true,
+          };
+        }
+        return {
+          ok: false,
+          retryable: left.retryable !== false || right.retryable !== false,
+          needsReview: Boolean(left.needsReview || right.needsReview),
+          reason: left.ok ? right.reason : left.reason,
+          tasks,
+          clarifications: [...(left.clarifications || []), ...(right.clarifications || [])],
+          issues: [...(left.issues || []), ...(right.issues || [])],
+          bisect: true,
+        };
+      }
+      return { ok: false, retryable: true, reason };
     }
     const accepted = acceptWbsStoryTasks(llmResult.data, stories, {
       frUnits: slice,
@@ -197,6 +227,7 @@ async function executeWbsChunk(input = {}, opts = {}) {
         retryable: true,
         reason: (accepted.errors || ['contract_fail']).join(';').slice(0, 400),
         contractErrors: accepted.errors || [],
+        repairFeedback: formatAcContractRepair(accepted.rejectedAc),
       };
     }
     const tasks = prefixTasks(accepted.tasks, prefix);
@@ -228,11 +259,16 @@ async function executeWbsChunk(input = {}, opts = {}) {
         repairFeedback: formatRepairFeedback(quality),
       };
     }
-    return { ok: true, tasks, clarifications: accepted.clarifications || [] };
+    return {
+      ok: true,
+      tasks,
+      clarifications: accepted.clarifications || [],
+      rejectedAc: accepted.rejectedAc || [],
+    };
   }
 
-  async function runSlice(slice, prefix) {
-    let feedback = null;
+  async function runSlice(slice, prefix, initialFeedback = null) {
+    let feedback = initialFeedback;
     let last = null;
     for (let attempt = 0; attempt <= maxRepair; attempt += 1) {
       if (wallExceeded()) {
@@ -301,7 +337,8 @@ async function executeWbsChunk(input = {}, opts = {}) {
   const covered = coveredFrIds(tasks);
   const missing = frUnits.filter((unit) => unit?.id && !covered.has(unit.id));
   if (missing.length && !wallExceeded()) {
-    const one = await runSlice(missing, `${idPrefix}f`);
+    const citeRepair = formatAcContractRepair(first.rejectedAc);
+    const one = await runSlice(missing, `${idPrefix}f`, citeRepair);
     if (one.ok) tasks.push(...one.tasks);
     else if (one.tasks?.length) tasks.push(...one.tasks);
     if (one.clarifications?.length) clarifications.push(...one.clarifications);

@@ -10,6 +10,10 @@
  * late patch carries empty sibling atomic keys (tasks:[], wbs:{}, backlog:{}).
  * Empty must not clobber a non-empty base — that wiped Gate2 WBS after a good
  * WbsTool run (EFFORT_NO_LEAVES cascade).
+ *
+ * A null planning field is the same echo: Quality writes qualityPlan, a
+ * sibling patch still carries qualityPlan: null from the layer base, and
+ * null must not replace the plan.
  */
 
 const NAMESPACE_KEYS = Object.freeze(['planning', 'analyses', 'resource', 'phaseRuns']);
@@ -77,6 +81,9 @@ function deepMergeValue(base, patch, parentKey = '') {
         continue;
       }
       out[key] = nextVal;
+      continue;
+    }
+    if (parentKey === 'planning' && patch[key] === null && out[key] != null) {
       continue;
     }
     out[key] = deepMergeValue(base[key], patch[key], key);

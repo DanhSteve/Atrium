@@ -1011,7 +1011,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.phase1Gate1ConfirmNotePlaceholder'),
       submitLabel: t('requirements.phase1Gate1ConfirmCta'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1023,7 +1022,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         expectedReviewVersion: reviewVersion,
         expectedRevisionIds: expectedRevisionIds || undefined,
         withdrawSubmissionId: withdrawSubmissionId || undefined,
-        note: note || undefined,
+        note: String(note).trim().slice(0, 1000),
       });
       const submittedPack = unwrap(submitRes);
       const submissionId = submittedPack?.aiAnalysis?.gate1?.activeSubmissionId;
@@ -1059,7 +1058,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.phase1Gate1ConfirmNotePlaceholder'),
       submitLabel: t('requirements.phase1Gate1PoConfirmCta'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1072,9 +1070,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         packId,
         t,
         body: {
-          ...(String(note || '').trim()
-            ? { note: String(note).trim().slice(0, 1000) }
-            : {}),
+          note: String(note).trim().slice(0, 1000),
           ...(projectId ? { projectId: String(projectId) } : {}),
         },
         requestForceReason: async ({ title, message }) =>
@@ -1177,7 +1173,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.gate2SubmitNotePlaceholder'),
       submitLabel: t('requirements.gate2TrackSubmit'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1190,7 +1185,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         action: 'track_submit',
         track: meta.track,
         reviewDecisions: decisions,
-        ...(String(note || '').trim() ? { note: String(note).trim().slice(0, 1000) } : {}),
+        note: String(note).trim().slice(0, 1000),
       },
       {
         ok: t('requirements.gate2TrackSubmitOk'),
@@ -1314,14 +1309,13 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.gate2SubmitNotePlaceholder'),
       submitLabel: t('requirements.gate2PmConfirmPlan'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
     await postGate2(
       {
         action: 'pm_confirm_plan',
-        ...(String(note || '').trim() ? { note: String(note).trim().slice(0, 1000) } : {}),
+        note: String(note).trim().slice(0, 1000),
       },
       {
         ok: t('requirements.gate2PmConfirmPlanOk'),
@@ -1443,7 +1437,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         ? t('requirements.gate2PoApproveAnyway')
         : t('requirements.gate2PoApprove'),
       variant: warnParts.length ? 'warning' : 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1460,7 +1453,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       if (howSt !== 'confirmed') {
         const confirmBody = {
           action: 'po_approve',
-          ...(noteTrimmed ? { note: noteTrimmed.slice(0, 1000) } : {}),
+          note: noteTrimmed.slice(0, 1000),
           ...(forceApprove
             ? { forceApprove: true, overrideReason: overrideReason.slice(0, 2000) }
             : {}),

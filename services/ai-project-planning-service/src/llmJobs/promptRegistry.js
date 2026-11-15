@@ -8,7 +8,7 @@ const { JOB_TYPES } = require('./llmJobContract');
 const REGISTRY = Object.freeze({
   [JOB_TYPES.WBS_CHUNK]: {
     promptVersion: 'wbs-chunk-v1',
-    schemaVersion: 'wbs-task-v1',
+    schemaVersion: 'wbs-task-v3',
   },
   [JOB_TYPES.HOW_RISK]: {
     promptVersion: 'how-risk-v1',

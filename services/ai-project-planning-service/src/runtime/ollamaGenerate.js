@@ -64,6 +64,25 @@ function tryParseJson(slice) {
   }
 }
 
+function harvestFlatObjects(slice) {
+  const objs = [];
+  const re = /\{[^{}]*\}/gu;
+  let match;
+  while ((match = re.exec(slice)) != null) {
+    const one = tryParseJson(match[0]);
+    if (one && typeof one === 'object' && !Array.isArray(one)) objs.push(one);
+  }
+  return objs;
+}
+
+/** Drop fences / think tags so the first brace is the payload, not prose. */
+function stripModelJsonNoise(text) {
+  return String(text || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json|javascript|js)?/gi, '')
+    .trim();
+}
+
 /** Best-effort close truncated JSON from small models (num_predict cut mid-object). */
 function repairTruncatedJson(slice) {
   let s = String(slice || '').trim();
@@ -71,17 +90,24 @@ function repairTruncatedJson(slice) {
   const direct = tryParseJson(s);
   if (direct != null) return direct;
 
+  // Character models often emit a bare task array, cut off at num_predict.
+  if (/^\s*\[/u.test(s)) {
+    const objs = harvestFlatObjects(s);
+    if (objs.length) return objs;
+  }
+
+  // Prefer nodes/tasks over an earlier chunkFrIds array (ids are strings, not objects).
+  const taskKey = s.match(/"(nodes|tasks)"\s*:\s*\[/u);
+  if (taskKey) {
+    const objs = harvestFlatObjects(s);
+    if (objs.length) return { [taskKey[1]]: objs };
+  }
+
   // Prefer last complete object inside an array (common truncated shape).
   const arrKey = s.match(/^\s*\{\s*"([^"]+)"\s*:\s*\[/u);
   if (arrKey) {
     const key = arrKey[1];
-    const objs = [];
-    const re = /\{[^{}]*\}/gu;
-    let m;
-    while ((m = re.exec(s)) != null) {
-      const one = tryParseJson(m[0]);
-      if (one && typeof one === 'object') objs.push(one);
-    }
+    const objs = harvestFlatObjects(s);
     if (objs.length) return { [key]: objs };
   }
 
@@ -114,7 +140,7 @@ function repairTruncatedJson(slice) {
 }
 
 function extractJsonPayload(text) {
-  const raw = String(text || '');
+  const raw = stripModelJsonNoise(text);
   const objStart = raw.indexOf('{');
   const arrStart = raw.indexOf('[');
   let start = -1;

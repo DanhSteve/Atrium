@@ -42,12 +42,13 @@ export const HOW_MACRO_STEPS = Object.freeze([
     fallback: 'Engines',
     descriptionKey: 'requirements.aiHitlHowMacroDesc2',
     descriptionFallback:
-      'Running planning tools by soft dependency order. Schedule owns timeline (no separate Sequencing/Matching tools).',
+      'Running planning tools by soft dependency order. Effort estimates task hours before Schedule.',
     substeps: [
       'WbsTool',
       'DependencyTool',
       'RiskTool',
       'QualityPlanTool',
+      'EffortTool',
       'ScheduleTool',
     ],
   },
@@ -75,14 +76,14 @@ export const HOW_MONITOR_STEPS = Object.freeze(
 
 /**
  * Soft HOW tool layers — same Kahn layers as howToolDag.HOW_TOOL_DEPENDENCIES
- * (Risk ∥ Schedule after Dependency; Quality after Risk).
+ * (Effort after Quality and dependency-scoped Risk so task hours are not overwritten; Schedule last).
  * UX checklist only: ReAct may pick a subset; graph does not force whole-layer Send.
  */
 export const HOW_PLANNING_LAYERS = Object.freeze([
   Object.freeze(['WbsTool']),
-  Object.freeze(['DependencyTool']),
-  Object.freeze(['RiskTool', 'ScheduleTool']),
-  Object.freeze(['QualityPlanTool']),
+  Object.freeze(['DependencyTool', 'RiskTool', 'QualityPlanTool']),
+  Object.freeze(['EffortTool']),
+  Object.freeze(['ScheduleTool']),
 ]);
 
 /** Execution status labels for Monitor (BE toolExecutions). */
@@ -354,6 +355,11 @@ export function resolveHowActiveStepId(liveRun = null, phaseMeta = null) {
   const running = resolveHowRunningToolIds(liveRun, phaseMeta);
   if (running.length) return earliestCatalogId(running);
 
+  if (nodeLower.startsWith('context:')) {
+    const tool = nodeRaw.slice(nodeRaw.indexOf(':') + 1).trim();
+    return catalogId(tool) || tool || null;
+  }
+
   if (!nodeRaw) return null;
 
   if (SELECT_LOOP_NODES.has(nodeLower)) {
@@ -449,7 +455,27 @@ function resolveHowActivity(liveRun, state, runningToolIds = []) {
     return { kind: null, toolName: null, toolNames: [], labelKey: null };
   }
   const tool = String(liveRun?.currentTool || liveRun?.currentToolName || '').trim() || null;
-  const node = norm(liveRun?.currentNode || liveRun?.stage || '');
+  const rawNode = String(liveRun?.currentNode || liveRun?.stage || '');
+  const contextTool = rawNode.toLowerCase().startsWith('context:')
+    ? rawNode.slice(rawNode.indexOf(':') + 1).trim()
+    : '';
+  if (contextTool) {
+    const reported = (Array.isArray(liveRun?.currentToolNames) ? liveRun.currentToolNames : [])
+      .map((id) => catalogId(id) || String(id || '').trim())
+      .filter(Boolean);
+    const names = runningToolIds.length
+      ? [...runningToolIds]
+      : reported.length
+        ? reported
+        : [catalogId(contextTool) || contextTool].filter(Boolean);
+    return {
+      kind: 'context',
+      toolName: names[0] || null,
+      toolNames: names,
+      labelKey: 'requirements.aiHitlMonitorPreparingForParts',
+    };
+  }
+  const node = norm(rawNode);
   const inToolNode = !node || TOOL_ACTIVITY_NODES.has(node);
   const toolNames = runningToolIds.length ? [...runningToolIds] : inToolNode && tool ? [tool] : [];
 

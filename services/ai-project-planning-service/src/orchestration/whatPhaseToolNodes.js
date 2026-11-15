@@ -9,6 +9,7 @@ const { applyProposalFragment } = require('../srsProposal/srsProposalReducer');
 const { createEmptySrsProposal, isSrsProposal } = require('../srsProposal/srsProposalSchema');
 const { buildFoundationUnderstanding, applyFoundationToProposal } = require('../srsProposal/foundation');
 const { mergeSectionDeriveResult } = require('../semantic/applyRawSectionDerive');
+const { frProposeFailure } = require('../semantic/frProposeFailure');
 
 function isPlainObject(value) {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -170,44 +171,41 @@ function applyFrToolToState(state, frSem) {
     Array.isArray(proposalFragment.items) &&
     !proposalFragment.items.length
   ) {
-    // Empty FR fragment: keep existing proposal FR or seed from pack intake.
-    const existing = proposal.generated?.functionalRequirements?.items || [];
-    const packFr = Array.isArray(state.pack?.functionalRequirements)
-      ? state.pack.functionalRequirements
-      : [];
-    if (!existing.length && packFr.length) {
-      proposal = applyProposalFragment(
-        proposal,
-        {
-          section: 'functionalRequirements',
-          items: packFr,
-          relations: proposalFragment.relations || [],
-          clarificationQuestions: proposalFragment.clarificationQuestions || [],
-          backlogStructure: proposalFragment.backlogStructure || undefined,
-          meta: {
-            ...(proposalFragment.meta || {}),
-            seededFromPack: true,
-            frDecomposeSkipped: proposalFragment.meta?.frDecomposeSkipped,
-          },
+    // Fail-closed: clear FR. Do not copy pack sheet rows into the proposal.
+    proposal = applyProposalFragment(
+      proposal,
+      {
+        section: 'functionalRequirements',
+        items: [],
+        relations: proposalFragment.relations || [],
+        clarificationQuestions: proposalFragment.clarificationQuestions || [],
+        meta: {
+          ...(proposalFragment.meta || {}),
+          frProposeFailed: true,
         },
-        {
-          bumpProposalVersion: true,
-          generationId: proposalFragment?.meta?.generationId || state.runId || null,
-        }
-      );
-    } else if (proposalFragment.backlogStructure) {
+      },
+      {
+        bumpProposalVersion: true,
+        generationId: proposalFragment?.meta?.generationId || state.runId || null,
+      }
+    );
+    if (proposalFragment.backlogStructure) {
       proposal.generated = {
         ...(proposal.generated || {}),
         backlogStructure: proposalFragment.backlogStructure,
       };
     }
   }
+  const failure = frProposeFailure(frSem);
   const resultsById = { ...(state.engineResultsById || {}) };
   resultsById.fr = {
-    execution: { status: 'SUCCESS', diagnostics: [] },
+    execution: {
+      status: failure ? 'FAILED' : 'SUCCESS',
+      diagnostics: failure ? [{ code: failure.code, message: failure.message }] : [],
+    },
     items: proposalFragment?.items || frSem?.items || [],
     coverage: proposalFragment?.meta?.coverage || frSem?.coverage || null,
-    validation: { errors: [], warnings: [] },
+    validation: { errors: failure ? [failure.message] : [], warnings: [] },
     meta: { engineId: 'fr', fromTool: WHAT_FR_TOOL },
   };
   return {

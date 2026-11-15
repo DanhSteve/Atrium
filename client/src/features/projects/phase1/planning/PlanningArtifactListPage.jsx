@@ -10,6 +10,8 @@ import Modal from '../../../../components/Shared/Modal';
 import { AdminLoadErrorState } from '../../../../components/adminUsers/adminPanelStates';
 import PlanningGanttPanel from './PlanningGanttPanel';
 import PlanningArtifactFormDrawer from './PlanningArtifactFormDrawer';
+import ReviewNoteDialog from '../../../../components/Shared/ReviewNoteDialog';
+import { isReviewerGateStatus } from '../gateNoteRequired';
 import PlanningSuggestFromRaModal from './PlanningSuggestFromRaModal';
 import Phase1SplitWorkspace from '../shared/Phase1SplitWorkspace';
 import Phase1InlineActionBar from '../shared/Phase1InlineActionBar';
@@ -76,6 +78,7 @@ export default function PlanningArtifactListPage({ projectId, kind, title }) {
   const [inlineBaseline, setInlineBaseline] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [gateNote, setGateNote] = useState(null);
 
   const canEdit = capabilities.canEditPlanning;
   const canSubmit = Boolean(capabilities.canSubmitPlanning);
@@ -640,7 +643,14 @@ export default function PlanningArtifactListPage({ projectId, kind, title }) {
             }}
             onSubmitReview={
               editingNext
-                ? () => transitionMut.mutate({ id: editingId, toStatus: editingNext })
+                ? () => {
+                    const st = String(editingRow?.status || '').toLowerCase();
+                    if (isReviewerGateStatus(st)) {
+                      setGateNote({ id: editingId, toStatus: editingNext });
+                      return;
+                    }
+                    transitionMut.mutate({ id: editingId, toStatus: editingNext });
+                  }
                 : undefined
             }
           />
@@ -730,6 +740,20 @@ export default function PlanningArtifactListPage({ projectId, kind, title }) {
         open={suggestOpen}
         onClose={() => setSuggestOpen(false)}
         canEdit={canEdit}
+      />
+      <ReviewNoteDialog
+        isOpen={Boolean(gateNote)}
+        onClose={() => setGateNote(null)}
+        title={t('workspace.phase1GateNoteTitle')}
+        description={t('workspace.phase1GateNoteDescription')}
+        placeholder={t('workspace.phase1GateNotePlaceholder')}
+        submitLabel={t('workspace.phase1Approve')}
+        onSubmit={(note) => {
+          if (!gateNote?.id || !gateNote?.toStatus) return;
+          const pending = gateNote;
+          setGateNote(null);
+          transitionMut.mutate({ id: pending.id, toStatus: pending.toStatus, note });
+        }}
       />
     </div>
   );

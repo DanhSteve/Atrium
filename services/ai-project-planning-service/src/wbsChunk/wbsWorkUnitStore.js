@@ -128,14 +128,19 @@ async function getWorkUnit(workUnitId, env = process.env) {
 async function listWorkUnitsByRun(runId, env = process.env) {
   const id = String(runId || '').trim();
   if (!id) return [];
+  // v1 rows stored a full semantic.layer copy and may already be dead-letter.
+  // A new attempt must not reconcile those rows together with v2 units.
+  const currentSchema = WBS_CHUNK_SCHEMA_VERSION;
   if (isWbsChunkMemoryStore(env)) {
     return [...memoryUnits.values()]
-      .filter((unit) => unit.runId === id)
+      .filter((unit) => unit.runId === id && unit.schemaVersion === currentSchema)
       .sort((a, b) => a.chunkIndex - b.chunkIndex)
       .map(clone);
   }
   const WbsWorkUnit = require('./WbsWorkUnit.model');
-  const docs = await WbsWorkUnit.find({ runId: id }).sort({ chunkIndex: 1 }).lean();
+  const docs = await WbsWorkUnit.find({ runId: id, schemaVersion: currentSchema })
+    .sort({ chunkIndex: 1 })
+    .lean();
   return docs.map(clone);
 }
 

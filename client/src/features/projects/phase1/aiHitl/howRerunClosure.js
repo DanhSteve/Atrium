@@ -8,6 +8,7 @@ export const HOW_REACT_CATALOG = Object.freeze([
   'DependencyTool',
   'RiskTool',
   'QualityPlanTool',
+  'EffortTool',
   'ScheduleTool',
 ]);
 
@@ -16,7 +17,8 @@ const HOW_TOOL_DEPENDENCIES = Object.freeze({
   DependencyTool: Object.freeze(['WbsTool']),
   RiskTool: Object.freeze(['DependencyTool']),
   QualityPlanTool: Object.freeze(['RiskTool']),
-  ScheduleTool: Object.freeze(['DependencyTool']),
+  EffortTool: Object.freeze(['WbsTool', 'QualityPlanTool', 'RiskToolDependency']),
+  ScheduleTool: Object.freeze(['DependencyTool', 'EffortTool']),
 });
 
 const TOOL_LABELS = Object.freeze({
@@ -24,6 +26,7 @@ const TOOL_LABELS = Object.freeze({
   DependencyTool: 'Phụ thuộc',
   RiskTool: 'Rủi ro',
   QualityPlanTool: 'Chất lượng',
+  EffortTool: 'Công sức',
   ScheduleTool: 'Lịch / Sprint',
 });
 

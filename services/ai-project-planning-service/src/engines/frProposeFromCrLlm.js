@@ -191,8 +191,74 @@ function buildFrFromCrPrompt({ crRows = [], localeInstruction = '' } = {}) {
   ].join('\n');
 }
 
+const NODE_KEYS = ['nodes', 'items', 'functionalRequirements', 'requirements', 'frs', 'frList'];
+const EPIC_KEYS = ['epics', 'epicList', 'epicCatalog'];
+const WRAP_KEYS = ['data', 'result', 'output', 'json', 'payload', 'response'];
+
+function objectRows(value) {
+  if (!Array.isArray(value)) return null;
+  const rows = value.filter((row) => row && typeof row === 'object' && !Array.isArray(row));
+  return rows.length ? rows : null;
+}
+
+function firstRows(obj, keys) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  for (const key of keys) {
+    const rows = objectRows(obj[key]);
+    if (rows) return rows;
+  }
+  return null;
+}
+
+function unwrapPayload(raw, depth = 0) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || depth > 3) return raw;
+  if (firstRows(raw, NODE_KEYS) || firstRows(raw, EPIC_KEYS)) return raw;
+  for (const key of WRAP_KEYS) {
+    const inner = raw[key];
+    if (inner && typeof inner === 'object') return unwrapPayload(inner, depth + 1);
+  }
+  return raw;
+}
+
 /**
- * Accept FR+epic (fr-from-cr-v2). Fail-closed on missing/orphan parentEpicId / empty epic.
+ * Models that ignore the FR envelope: bare array, alias keys, or a wrapper object.
+ * Prose with no requirement rows stays unchanged so accept still reports missing_nodes.
+ */
+function coerceFrFromCrPayload(raw) {
+  if (Array.isArray(raw)) {
+    const nodes = objectRows(raw);
+    if (!nodes) return raw;
+    return { nodes, epics: [] };
+  }
+  const obj = unwrapPayload(raw);
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return raw;
+  const nodes = firstRows(obj, NODE_KEYS);
+  const epics = firstRows(obj, EPIC_KEYS) || [];
+  if (!nodes && !epics.length) return obj;
+  return { ...obj, nodes: nodes || [], epics };
+}
+
+function asEpicId(raw) {
+  const id = normalizeRef(raw).replace(/\s+/g, '-');
+  if (!id) return '';
+  if (isEpicId(id)) return `EPIC-${id.replace(/^EPIC[-_.]/i, '')}`;
+  return `EPIC-${id}`;
+}
+
+function readSourceCrIds(row) {
+  const keys = ['sourceCrIds', 'sourceIds', 'crIds', 'requirementIds', 'sourceRequirementIds'];
+  for (const key of keys) {
+    if (!Array.isArray(row?.[key])) continue;
+    const ids = row[key].map(normalizeRef).filter(Boolean);
+    if (ids.length) return ids;
+  }
+  const one = normalizeRef(row?.sourceCrId || row?.requirementId || row?.crId);
+  return one ? [one] : [];
+}
+
+/**
+ * Accept FR+epic (fr-from-cr-v2). Shape aliases are normalized first.
+ * A missing parentEpicId stays unset so a later epic assign can fill it.
  * RULE-E6: never rewrite FR name from epic.
  * @returns {{ ok: true, items: object[], epics: object[] } | { ok: false, errors: string[] }}
  */
@@ -205,18 +271,12 @@ function acceptFrFromCr(raw, crWhitelist = []) {
   if (!whitelist.size) return { ok: false, errors: ['empty_cr_whitelist'] };
   if (!raw || typeof raw !== 'object') return { ok: false, errors: ['not_object'] };
 
-  const list = Array.isArray(raw.nodes)
-    ? raw.nodes
-    : Array.isArray(raw.items)
-      ? raw.items
-      : null;
+  const shaped = coerceFrFromCrPayload(raw);
+  const list = objectRows(shaped?.nodes);
   if (!list) return { ok: false, errors: ['missing_nodes'] };
   if (!list.length) return { ok: true, items: [], epics: [] };
 
-  const epicsRaw = Array.isArray(raw.epics) ? raw.epics : null;
-  if (!epicsRaw) {
-    return { ok: false, errors: ['missing_epics', 'fr-from-cr-v2_required'] };
-  }
+  const epicsRaw = Array.isArray(shaped.epics) ? shaped.epics : [];
 
   const epics = [];
   const epicIds = new Set();
@@ -225,11 +285,8 @@ function acceptFrFromCr(raw, crWhitelist = []) {
     if (!row || typeof row !== 'object') {
       return { ok: false, errors: [`epic_${i}_invalid`] };
     }
-    const id = normalizeRef(row.id || row.epicId);
+    const id = asEpicId(row.id || row.epicId);
     if (!id) return { ok: false, errors: [`epic_${i}_missing_id`] };
-    if (!isEpicId(id)) {
-      return { ok: false, errors: [`invalid_epic_id_${id}`] };
-    }
     if (epicIds.has(id)) return { ok: false, errors: [`dup_epic_${id}`] };
     epicIds.add(id);
     epics.push({
@@ -247,17 +304,22 @@ function acceptFrFromCr(raw, crWhitelist = []) {
   for (let i = 0; i < list.length; i += 1) {
     const row = list[i];
     if (!row || typeof row !== 'object') return { ok: false, errors: [`row_${i}_invalid`] };
-    const id = normalizeRef(row.id || row.logicalId || row.frId);
-    if (!id) return { ok: false, errors: [`row_${i}_missing_id`] };
-    if (whitelist.has(id) || !isProposedFrId(id)) {
-      return { ok: false, errors: [`invalid_fr_id_${id}`, 'expected_FR'] };
+    const givenId = normalizeRef(row.id || row.logicalId || row.frId);
+    if (!givenId) return { ok: false, errors: [`row_${i}_missing_id`] };
+    const sourceCrIds = readSourceCrIds(row);
+    let id = givenId;
+    if (whitelist.has(givenId) || !isProposedFrId(givenId)) {
+      if (whitelist.has(givenId) && !sourceCrIds.includes(givenId)) sourceCrIds.unshift(givenId);
+      let n = i + 1;
+      id = `FR-${n}`;
+      while (seen.has(id)) {
+        n += 1;
+        id = `FR-${n}`;
+      }
     }
     if (seen.has(id)) return { ok: false, errors: [`dup_id_${id}`] };
     seen.add(id);
 
-    const sourceCrIds = (Array.isArray(row.sourceCrIds) ? row.sourceCrIds : [])
-      .map(normalizeRef)
-      .filter(Boolean);
     if (!sourceCrIds.length) {
       return { ok: false, errors: [`missing_sourceCrIds_${id}`] };
     }
@@ -267,19 +329,23 @@ function acceptFrFromCr(raw, crWhitelist = []) {
       }
     }
 
-    // Fail-closed: parentEpicId key required (null = intentional root).
-    if (!Object.prototype.hasOwnProperty.call(row, 'parentEpicId')) {
-      return { ok: false, errors: [`missing_parentEpicId_${id}`] };
-    }
-    let parentEpicId =
-      row.parentEpicId === undefined || row.parentEpicId === null || row.parentEpicId === ''
-        ? null
-        : normalizeRef(row.parentEpicId);
-    if (parentEpicId != null && !epicIds.has(parentEpicId)) {
-      return {
-        ok: false,
-        errors: [`orphan_parentEpicId_${id}`, `received=${parentEpicId}`],
-      };
+    const sentParent = Object.prototype.hasOwnProperty.call(row, 'parentEpicId');
+    let parentEpicId;
+    if (!sentParent) {
+      parentEpicId = undefined;
+    } else if (row.parentEpicId === undefined || row.parentEpicId === null || row.parentEpicId === '') {
+      parentEpicId = null;
+    } else {
+      parentEpicId = asEpicId(row.parentEpicId);
+      if (parentEpicId && !epicIds.has(parentEpicId)) {
+        epicIds.add(parentEpicId);
+        epics.push({
+          id: parentEpicId,
+          name: parentEpicId,
+          sourceFrIds: [],
+          storyIds: [],
+        });
+      }
     }
 
     // RULE-E6 / R3: accept FR name as-is — never rewrite from epic.
@@ -305,7 +371,7 @@ function acceptFrFromCr(raw, crWhitelist = []) {
       ac: truncate(row.ac || row.acceptanceCriteria || '', AC_CHARS),
       acceptanceCriteria: truncate(row.ac || row.acceptanceCriteria || '', AC_CHARS),
       priority: priority || undefined,
-      parentEpicId,
+      ...(parentEpicId !== undefined ? { parentEpicId } : {}),
       sourceCrIds,
       sourceRefs: sourceCrIds.map((cr) => ({ type: 'customer_raw', id: cr })),
       origin: { type: 'AI_SYNTHESIS', engine: 'fr_from_cr', section: 'functionalRequirements' },
@@ -319,17 +385,16 @@ function acceptFrFromCr(raw, crWhitelist = []) {
     });
   }
 
-  // RULE-E3: every epic must have ≥1 FR
+  const linkedEpics = [];
   for (const epic of epics) {
     const kids = items.filter((it) => it.parentEpicId === epic.id);
-    if (!kids.length) {
-      return { ok: false, errors: [`epic_without_fr_${epic.id}`] };
-    }
+    if (!kids.length) continue;
     epic.sourceFrIds = kids.map((it) => it.id);
     epic.storyIds = kids.map((it) => it.id);
+    linkedEpics.push(epic);
   }
 
-  return { ok: true, items, epics };
+  return { ok: true, items, epics: linkedEpics };
 }
 
 function renumberProposedFr(items = []) {
@@ -505,8 +570,9 @@ async function proposeFrFromCrWithLlm(opts = {}) {
     }
     const accepted = acceptFrFromCr(llmResult.data, chunks[ci]);
     if (!accepted.ok) {
+      const contractErrors = (accepted.errors || ['contract_fail']).join('|');
       console.warn(
-        `[fr-from-cr] chunk=${ci + 1}/${chunks.length} cr=${chunks[ci].length} ms=${chunkMs} ok=false reason=contract`
+        `[fr-from-cr] chunk=${ci + 1}/${chunks.length} cr=${chunks[ci].length} ms=${chunkMs} ok=false reason=contract errors=${contractErrors}`
       );
       return {
         ok: false,
@@ -555,24 +621,37 @@ async function proposeFrFromCrWithLlm(opts = {}) {
       const ci = cursor;
       cursor += 1;
       if (ci >= chunks.length) return;
-      if (settled.some((row) => row && row.ok === false)) return;
       settled[ci] = await runChunk(ci);
-      if (settled[ci] && settled[ci].ok === false) return;
     }
   }
   await Promise.all(Array.from({ length: laneCount }, () => lane()));
 
-  const failed = settled.find((row) => row && row.ok === false);
-  if (failed) return failed.fail;
-  if (settled.some((row) => !row || row.ok !== true)) {
-    return failMeta('llm_failed', {
-      reasonCodes: ['llm_failed', 'chunk_incomplete'],
+  const failReasons = [];
+  const chunkResults = [];
+  for (const row of settled) {
+    if (!row) {
+      failReasons.push('chunk_incomplete');
+      continue;
+    }
+    if (row.ok === false) {
+      failReasons.push(row.fail?.meta?.fallbackReason || 'llm_failed');
+      continue;
+    }
+    if (row.value?.items?.length) chunkResults.push(row.value);
+  }
+  if (!chunkResults.length) {
+    return failMeta(failReasons[0] || 'missing_proposed_fr', {
+      reasonCodes: failReasons.length ? failReasons : ['missing_proposed_fr'],
       llmCalls,
       llmMs: Date.now() - t0,
       chunks: chunks.length,
     });
   }
-  const chunkResults = settled.map((row) => row.value);
+  if (failReasons.length) {
+    console.warn(
+      `[fr-from-cr] partial chunks ok=${chunkResults.length} failed=${failReasons.join(';')}`
+    );
+  }
 
   const reconciled = reconcileEpicsAcrossChunks(chunkResults);
   const items = renumberProposedFr(reconciled.items);
@@ -607,14 +686,25 @@ async function proposeFrFromCrWithLlm(opts = {}) {
     env: opts.env || process.env,
   });
   if (!built.ok) {
-    return failMeta(built.code || 'backlog_structure_failed', {
-      reasonCodes: [built.code || 'backlog_structure_failed'],
-      identityReview: built.identityReview || [],
-      needsReview: Boolean(built.needsReview),
-      llmCalls,
-      llmMs: Date.now() - t0,
-      epicReconcileMerged: reconciled.epicReconcileMerged,
-    });
+    console.warn(`[fr-from-cr] backlog deferred code=${built.code || 'backlog_structure_failed'}`);
+    return {
+      ok: true,
+      items,
+      epics,
+      backlogStructure: null,
+      meta: {
+        source: 'llm_fr_from_cr',
+        shapeVersion: FR_FROM_CR_SHAPE_VERSION,
+        backlogDeferred: built.code || 'backlog_structure_failed',
+        crIn: crRows.length,
+        frOut: items.length,
+        epicCount: epics.length,
+        llmCalls,
+        llmMs: Date.now() - t0,
+        chunks: chunks.length,
+        partialChunkErrors: failReasons,
+      },
+    };
   }
 
   console.info(

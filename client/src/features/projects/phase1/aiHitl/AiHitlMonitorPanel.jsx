@@ -283,6 +283,7 @@ function WhatMonitorBody({
         done={progress.done}
         total={progress.total}
         heroText={heroText}
+        currentIds={progress.currentIds}
         showSpinner={Boolean(forceLoading || vm.showSpinner)}
         t={t}
       />
@@ -367,7 +368,11 @@ function HowMonitorBody({
     planningLayers: vm.planningLayers,
     toolExecutions: vm.toolExecutions,
   });
-  const heroText = resolveMonitorHeroText(vm.activity, progress.currentIds, t);
+  const heroIds =
+    vm.activity?.kind === 'context' && vm.activity.toolNames?.length
+      ? vm.activity.toolNames
+      : progress.currentIds;
+  const heroText = resolveMonitorHeroText(vm.activity, heroIds, t);
 
   let howDescKey = vm.descriptionKey;
   let howDescFallback = vm.descriptionFallback;
@@ -404,6 +409,7 @@ function HowMonitorBody({
         done={progress.done}
         total={progress.total}
         heroText={heroText}
+        currentIds={heroIds}
         showSpinner={Boolean(forceLoading || vm.showSpinner)}
         t={t}
       />

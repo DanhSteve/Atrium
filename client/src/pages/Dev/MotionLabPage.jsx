@@ -16,6 +16,10 @@ import useGsapReveal from '../../motion/useGsapReveal';
 import useScrollReveal from '../../motion/useScrollReveal';
 import { VH_MOTION_CARD, VH_MOTION_ROW } from '../../motion/classes';
 import { MOTION_SURFACE_LIST } from '../../motion/catalog';
+import { useAppStrings } from '../../locales/appStrings';
+import MonitorRunLoadingCard, {
+  resolveMonitorHeroText,
+} from '../../features/projects/phase1/aiHitl/MonitorRunLoadingCard';
 import {
   VH_MOTION_BASE_MS,
   VH_MOTION_FAST_MS,
@@ -45,6 +49,28 @@ export default function MotionLabPage() {
   const [toastVisible, setToastVisible] = useState(false);
   const revealRef = useGsapReveal({ deps: [] });
   const scrollRef = useScrollReveal({ deps: [tab] });
+  const { t } = useAppStrings();
+  const howPrepareIds = ['prepareHowContext'];
+  const howPrepareHero = resolveMonitorHeroText(
+    {
+      kind: 'understand',
+      labelKey: 'requirements.aiHitlMonitorActivity_prepareHowContext',
+    },
+    howPrepareIds,
+    t
+  );
+  const riskContextIds = ['RiskTool'];
+  const riskContextHero = resolveMonitorHeroText(
+    { kind: 'context', toolNames: riskContextIds },
+    riskContextIds,
+    t
+  );
+  const parallelContextIds = ['RiskTool', 'ScheduleTool'];
+  const parallelContextHero = resolveMonitorHeroText(
+    { kind: 'context', toolNames: parallelContextIds },
+    parallelContextIds,
+    t
+  );
   const readyCount = useMemo(
     () => MOTION_SURFACE_LIST.filter((s) => s.status === 'ready').length,
     []
@@ -220,6 +246,36 @@ export default function MotionLabPage() {
               <p className="text-xs text-muted-foreground">
                 QueryStateView dùng SkeletonBlock khi loading; FetchBar cho isFetching nền.
               </p>
+              <div data-testid="motion-lab-how-loading" className="max-w-md space-y-3">
+                <h3 className="text-sm font-medium">HOW Monitor — đúng node đang chạy</h3>
+                <MonitorRunLoadingCard
+                  phaseLabel={`${t('requirements.aiHitlMonitorHowShort')} · ${t('requirements.aiHitlHowMacro1')}`}
+                  done={0}
+                  total={2}
+                  currentIds={howPrepareIds}
+                  heroText={howPrepareHero}
+                  showSpinner
+                  t={t}
+                />
+                <MonitorRunLoadingCard
+                  phaseLabel={`${t('requirements.aiHitlMonitorHowShort')} · ${t('requirements.aiHitlHowMacro2')}`}
+                  done={2}
+                  total={5}
+                  currentIds={riskContextIds}
+                  heroText={riskContextHero}
+                  showSpinner
+                  t={t}
+                />
+                <MonitorRunLoadingCard
+                  phaseLabel={`${t('requirements.aiHitlMonitorHowShort')} · ${t('requirements.aiHitlHowMacro2')}`}
+                  done={2}
+                  total={5}
+                  currentIds={parallelContextIds}
+                  heroText={parallelContextHero}
+                  showSpinner
+                  t={t}
+                />
+              </div>
               <div>
                 <h3 className="mb-2 text-sm font-medium">BrandPageLoader (Suspense / HMR)</h3>
                 <div

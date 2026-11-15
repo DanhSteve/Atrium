@@ -12,6 +12,7 @@ import {
   listVisibleTopFields,
 } from './artifactFieldCatalog';
 import { listArtifactReviewTimeline } from './artifactReviewTimeline';
+import { isReviewerGateStatus } from '../gateNoteRequired';
 import { formatActorRef } from './srsEmptyAudit';
 import {
   kindChipClass,
@@ -448,7 +449,20 @@ export default function ArtifactDetailPanel({
                   ? t('workspace.phase1SaveBeforeApproveHint')
                   : t('workspace.phase1ValidateVsHitlHint')
               }
-              onClick={() => onTransition(nextStatus)}
+              onClick={() => {
+                if (isReviewerGateStatus(artifact?.status)) {
+                  setNoteDialog({
+                    variant: 'generic',
+                    toStatus: nextStatus,
+                    title: t('workspace.phase1GateNoteTitle'),
+                    description: t('workspace.phase1GateNoteDescription'),
+                    placeholder: t('workspace.phase1GateNotePlaceholder'),
+                    submitLabel: t('workspace.phase1Approve'),
+                  });
+                  return;
+                }
+                onTransition(nextStatus);
+              }}
             >
               {transitioning
                 ? t('common.saving')
@@ -472,7 +486,9 @@ export default function ArtifactDetailPanel({
         submitLabel={noteDialog?.submitLabel}
         onSubmit={(note) => {
           if (!noteDialog?.toStatus || !onTransition) return;
-          onTransition(noteDialog.toStatus, note);
+          const pending = noteDialog;
+          setNoteDialog(null);
+          onTransition(pending.toStatus, note);
         }}
       />
     </div>

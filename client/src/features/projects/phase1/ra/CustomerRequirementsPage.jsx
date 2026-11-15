@@ -149,6 +149,7 @@ function ImportSetDetail({
   onClose,
 }) {
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
+  const [approveDialogOpen, setApproveDialogOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const isTrash = set.status === 'trashed';
   const isPending = set.status === 'pending_review';
@@ -258,7 +259,7 @@ function ImportSetDetail({
                     type="button"
                     disabled={gatePending || rejectDialogOpen}
                     className="rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                    onClick={() => onGateTransition(set.id, nextGate)}
+                    onClick={() => setApproveDialogOpen(true)}
                   >
                     {t(approveLabelKey(nextGate))}
                   </button>
@@ -315,6 +316,20 @@ function ImportSetDetail({
       ) : null}
 
       <ReviewNoteDialog
+        isOpen={approveDialogOpen}
+        onClose={() => setApproveDialogOpen(false)}
+        title={t('workspace.phase1GateNoteTitle')}
+        description={t('workspace.phase1GateNoteDescription')}
+        placeholder={t('workspace.phase1GateNotePlaceholder')}
+        submitLabel={
+          nextGate ? t(approveLabelKey(nextGate)) : t('workspace.phase1Approve')
+        }
+        onSubmit={(note) => {
+          setApproveDialogOpen(false);
+          onGateTransition?.(set.id, nextGate, note);
+        }}
+      />
+      <ReviewNoteDialog
         isOpen={rejectDialogOpen}
         onClose={() => setRejectDialogOpen(false)}
         variant="reject"
@@ -323,6 +338,7 @@ function ImportSetDetail({
         placeholder={t('workspace.phase1ImportSetRejectNotePlaceholder')}
         submitLabel={t('workspace.phase1ConfirmReject')}
         onSubmit={(note) => {
+          setRejectDialogOpen(false);
           onGateTransition?.(set.id, 'rejected', note);
         }}
       />

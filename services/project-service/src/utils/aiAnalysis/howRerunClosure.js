@@ -9,7 +9,8 @@ const HOW_TOOL_DEPENDENCIES = Object.freeze({
   DependencyTool: Object.freeze(['WbsTool']),
   RiskTool: Object.freeze(['DependencyTool']),
   QualityPlanTool: Object.freeze(['RiskTool']),
-  ScheduleTool: Object.freeze(['DependencyTool']),
+  EffortTool: Object.freeze(['WbsTool', 'QualityPlanTool', 'RiskToolDependency']),
+  ScheduleTool: Object.freeze(['DependencyTool', 'EffortTool']),
 });
 
 const HOW_REACT_CATALOG = Object.freeze([
@@ -17,6 +18,7 @@ const HOW_REACT_CATALOG = Object.freeze([
   'DependencyTool',
   'RiskTool',
   'QualityPlanTool',
+  'EffortTool',
   'ScheduleTool',
 ]);
 

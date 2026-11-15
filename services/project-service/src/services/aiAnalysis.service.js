@@ -452,6 +452,12 @@ async function confirmAiAnalysisJob({
     priorStamps: [{ userId: prior.submittedBy }, { userId: prior.techSubmittedBy }],
   });
   const noteTrim = String(note || '').trim().slice(0, 2000);
+  if (!noteTrim) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi duyệt Gate 2');
+    err.statusCode = 400;
+    err.errorCode = 'GATE2_NOTE_REQUIRED';
+    throw err;
+  }
   // Hole #2: do not confirm Gate2 when feasibility / quality-deploy DoD fails (unless forceApprove+reason)
   const {
     assertGate2FeasibilityOrOverride,

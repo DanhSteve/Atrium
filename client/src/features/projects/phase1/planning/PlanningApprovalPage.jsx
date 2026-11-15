@@ -14,6 +14,7 @@ import useProjectCapabilities from '../hooks/useProjectCapabilities';
 import Phase1CollapsibleCard from '../shared/Phase1CollapsibleCard';
 import Phase1KindGroupQueue from '../shared/Phase1KindGroupQueue';
 import { queueCardClass, statusBadgeClass, formatPhase1StatusLabel } from '../shared/phase1UiTokens';
+import { isReviewerGateStatus } from '../gateNoteRequired';
 import PlanningSuggestTasksModal from './PlanningSuggestTasksModal';
 import {
   enrichPlanningBaselineReadiness,
@@ -109,8 +110,8 @@ export default function PlanningApprovalPage({ projectId }) {
   });
 
   const bulkMut = useMutation({
-    mutationFn: ({ fromStatus, toStatus }) =>
-      planningAPI.bulkTransitionArtifacts(projectId, { fromStatus, toStatus }),
+    mutationFn: ({ fromStatus, toStatus, note }) =>
+      planningAPI.bulkTransitionArtifacts(projectId, { fromStatus, toStatus, note }),
     onSuccess: (res) => {
       const data = unwrap(res);
       invalidate();
@@ -203,7 +204,20 @@ export default function PlanningApprovalPage({ projectId }) {
               type="button"
               className="rounded border border-border px-1.5 py-0.5 text-[11px] disabled:opacity-50"
               disabled={transitionMut.isPending}
-              onClick={() => transitionMut.mutate({ id, toStatus: next })}
+              onClick={() => {
+                if (isReviewerGateStatus(st)) {
+                  setNoteDialog({
+                    id,
+                    toStatus: next,
+                    title: t('workspace.phase1GateNoteTitle'),
+                    description: t('workspace.phase1GateNoteDescription'),
+                    placeholder: t('workspace.phase1GateNotePlaceholder'),
+                    submitLabel: t('workspace.phase1Approve'),
+                  });
+                  return;
+                }
+                transitionMut.mutate({ id, toStatus: next });
+              }}
             >
               {st === 'changes_requested' || st === 'draft' || st === 'rejected'
                 ? t('workspace.phase1Advance')
@@ -312,7 +326,25 @@ export default function PlanningApprovalPage({ projectId }) {
                           type="button"
                           className="rounded border border-border px-2 py-0.5 text-[11px] disabled:opacity-50"
                           disabled={bulkMut.isPending}
-                          onClick={() => bulkMut.mutate({ fromStatus: from, toStatus: to })}
+                          onClick={() => {
+                            if (isReviewerGateStatus(from)) {
+                              setNoteDialog({
+                                bulk: true,
+                                fromStatus: from,
+                                toStatus: to,
+                                title: t('workspace.phase1GateNoteTitle'),
+                                description: t('workspace.phase1GateNoteDescription'),
+                                placeholder: t('workspace.phase1GateNotePlaceholder'),
+                                submitLabel: t('workspace.phase1BulkAdvance', {
+                                  from: formatPhase1StatusLabel(from, t) || from,
+                                  to: formatPhase1StatusLabel(to, t) || to,
+                                  count: queueCounts[from] || 0,
+                                }),
+                              });
+                              return;
+                            }
+                            bulkMut.mutate({ fromStatus: from, toStatus: to });
+                          }}
                         >
                           {t('workspace.phase1BulkAdvance', {
                             from: formatPhase1StatusLabel(from, t) || from,
@@ -483,16 +515,27 @@ export default function PlanningApprovalPage({ projectId }) {
       <ReviewNoteDialog
         isOpen={Boolean(noteDialog)}
         onClose={() => setNoteDialog(null)}
-        variant="request_changes"
+        variant={noteDialog?.variant || (noteDialog?.toStatus === 'changes_requested' ? 'request_changes' : 'generic')}
         title={noteDialog?.title || ''}
         description={noteDialog?.description || ''}
         placeholder={noteDialog?.placeholder || ''}
         submitLabel={noteDialog?.submitLabel}
         onSubmit={(note) => {
-          if (!noteDialog?.id || !noteDialog?.toStatus) return;
+          if (!noteDialog?.toStatus) return;
+          const pending = noteDialog;
+          setNoteDialog(null);
+          if (pending.bulk) {
+            bulkMut.mutate({
+              fromStatus: pending.fromStatus,
+              toStatus: pending.toStatus,
+              note,
+            });
+            return;
+          }
+          if (!pending.id) return;
           transitionMut.mutate({
-            id: noteDialog.id,
-            toStatus: noteDialog.toStatus,
+            id: pending.id,
+            toStatus: pending.toStatus,
             note,
           });
         }}

@@ -17,6 +17,8 @@ import {
 } from './artifactListColumns';
 import ArtifactColumnPicker from './ArtifactColumnPicker';
 import ArtifactDetailPanel from './ArtifactDetailPanel';
+import ReviewNoteDialog from '../../../../components/Shared/ReviewNoteDialog';
+import { isReviewerGateStatus } from '../gateNoteRequired';
 import { modulePathForArtifactKind, resolveArtifactRelated } from './artifactRelated';
 import {
   buildArtifactFormState,
@@ -94,6 +96,7 @@ export default function ArtifactListPage({
   const [inlineForm, setInlineForm] = useState(null);
   const [inlineBaseline, setInlineBaseline] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [gateNote, setGateNote] = useState(null);
   const createPaneRef = useRef(null);
 
   useEffect(() => {
@@ -814,7 +817,14 @@ export default function ArtifactListPage({
             onSave={onSaveInline}
             onSubmitReview={
               editingId === selectedId && selectedNext
-                ? () => transitionMut.mutate({ id: editingId, toStatus: selectedNext })
+                ? () => {
+                    const st = String(editingRow?.status || '').toLowerCase();
+                    if (isReviewerGateStatus(st)) {
+                      setGateNote({ id: editingId, toStatus: selectedNext });
+                      return;
+                    }
+                    transitionMut.mutate({ id: editingId, toStatus: selectedNext });
+                  }
                 : undefined
             }
           />
@@ -934,6 +944,20 @@ export default function ArtifactListPage({
           </div>
         </div>
       </Modal>
+      <ReviewNoteDialog
+        isOpen={Boolean(gateNote)}
+        onClose={() => setGateNote(null)}
+        title={t('workspace.phase1GateNoteTitle')}
+        description={t('workspace.phase1GateNoteDescription')}
+        placeholder={t('workspace.phase1GateNotePlaceholder')}
+        submitLabel={t('workspace.phase1Approve')}
+        onSubmit={(note) => {
+          if (!gateNote?.id || !gateNote?.toStatus) return;
+          const pending = gateNote;
+          setGateNote(null);
+          transitionMut.mutate({ id: pending.id, toStatus: pending.toStatus, note });
+        }}
+      />
     </div>
   );
 }

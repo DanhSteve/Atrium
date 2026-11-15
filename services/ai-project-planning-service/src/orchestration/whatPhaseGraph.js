@@ -175,6 +175,8 @@ async function persistNode(state, currentNode, onCheckpoint, extra = {}) {
 }
 
 function buildEmitPayload(state, { ready }) {
+  const { whatToolFailure } = require('./whatPhaseToolNodes');
+  const { STOP_TOOL_FAILED, hasPhaseHardToolStop } = require('./howPhaseToolNodes');
   const feasibilitySignal = buildFeasibilitySignal({
     toolResults: state.toolResults,
     container: state.container,
@@ -191,11 +193,17 @@ function buildEmitPayload(state, { ready }) {
     snapshotId: state.snapshotId,
     coverageOk: ready,
   });
+  const toolFail = whatToolFailure(state.toolResults);
+  const hardFail = Boolean(toolFail) || hasPhaseHardToolStop(state);
   const stopReason = ready
     ? state.stopReason || STOP_REASONS.COMPLETE
-    : state.stopReason && String(state.stopReason).startsWith('BUDGET_')
-      ? state.stopReason
-      : STOP_INCOMPLETE;
+    : toolFail
+      ? `${STOP_TOOL_FAILED}:${toolFail.message}`
+      : state.stopReason &&
+          (String(state.stopReason).startsWith('BUDGET_') ||
+            String(state.stopReason).startsWith(`${STOP_TOOL_FAILED}:`))
+        ? state.stopReason
+        : STOP_INCOMPLETE;
   const durationMs = Math.max(0, Date.now() - (state.startedAt || Date.now()));
 
   const container =
@@ -213,13 +221,17 @@ function buildEmitPayload(state, { ready }) {
     ...(container.phaseRuns || {}),
     phase_what: {
       ...(container.phaseRuns?.phase_what || {}),
-      status: ready ? 'ready' : 'stopped',
+      status: ready ? 'ready' : hardFail ? 'failed' : 'stopped',
       mode: 'requirement',
       remoteRunId: state.runId || null,
       snapshotId: state.snapshotId || null,
       generatedAt: new Date().toISOString(),
       durationMs: state.frUnderstanding?.meta?.durationMs ?? durationMs,
-      error: ready ? null : stopReason,
+      error: ready
+        ? null
+        : toolFail
+          ? { code: toolFail.code || 'FR_PROPOSE_FAILED', message: toolFail.message }
+          : stopReason,
       partial: !ready,
       conflictAmbiguityGate: state.conflictAmbiguityGate,
       requirementIntegrityGate:
@@ -545,6 +557,8 @@ function buildWhatPhaseGraph(hooks = {}) {
   });
 
   function routeReadyWhatLayer(state) {
+    const { hasPhaseHardToolStop } = require('./howPhaseToolNodes');
+    if (hasPhaseHardToolStop(state)) return 'emitIncomplete';
     const plan = nextWhatLayer(state);
     if (!plan.nodes.length) {
       return plan.finalize ? 'metaGate' : 'emitIncomplete';

@@ -3,7 +3,7 @@
  * LangGraph decides workflow; the queue only routes; the work-unit row is durable state.
  */
 
-const WBS_CHUNK_SCHEMA_VERSION = 'wbs-task-v1';
+const WBS_CHUNK_SCHEMA_VERSION = 'wbs-task-v3';
 const WBS_CHUNK_JOB_TYPE = 'WBS_GENERATE_CHUNK';
 const DEFAULT_QUEUE_NAME = 'ai.planning.wbs_chunk';
 const DEFAULT_DLQ_NAME = 'ai.planning.wbs_chunk.dlq';

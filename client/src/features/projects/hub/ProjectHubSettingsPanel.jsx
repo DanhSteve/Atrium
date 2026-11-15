@@ -676,22 +676,18 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'identity',
             title: t('workspace.projectHubSettingsIdentityTitle'),
-            hint: t('workspace.projectHubSettingsGroupIdentityHint'),
           },
           {
             id: 'profile',
             title: t('workspace.projectHubSettingsProfileTitle'),
-            hint: t('workspace.projectHubSettingsProfileHint'),
           },
           {
             id: 'visibility',
             title: t('workspace.projectHubSettingsGroupVisibilityTitle'),
-            hint: t('workspace.projectHubSettingsGroupVisibilityHint'),
           },
           {
             id: 'staffing',
             title: t('workspace.projectHubSettingsStaffingTitle'),
-            hint: t('workspace.projectHubSettingsGroupStaffingHint'),
           },
         ]
       : []),
@@ -700,7 +696,6 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'rolePermissions',
             title: t('workspace.projectHubRoleMatrixTitle'),
-            hint: t('workspace.projectHubRoleMatrixGroupHint'),
           },
         ]
       : []),
@@ -709,22 +704,18 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'workflow',
             title: t('workspace.projectHubWorkflowTitle'),
-            hint: t('workspace.projectHubSettingsGroupWorkflowHint'),
           },
           {
             id: 'statusPriority',
             title: t('workspace.projectHubSettingsStatusPriorityTitle'),
-            hint: t('workspace.projectHubSettingsStatusPriorityHint'),
           },
           {
             id: 'approval',
             title: t('workspace.projectHubApprovalTitle'),
-            hint: t('workspace.projectHubSettingsGroupApprovalHint'),
           },
           {
             id: 'workTypes',
             title: t('workspace.projectHubSettingsWorkTypesTitle'),
-            hint: t('workspace.projectHubSettingsWorkTypesIndexHint'),
           },
         ]
       : []),
@@ -733,7 +724,6 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'delegation',
             title: t('workspace.projectHubDelegationTitle'),
-            hint: t('workspace.projectHubDelegationGroupHint'),
           },
         ]
       : []),
@@ -1431,20 +1421,19 @@ export default function ProjectHubSettingsPanel({
           />
         ) : null}
 
-        <ul className="grid gap-2 sm:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {groups.map((group) => (
             <li key={group.id}>
               <button
                 type="button"
                 onClick={() => setOpenSection(group.id)}
-                className={`flex w-full items-start gap-2 rounded-xl border border-border bg-surface px-3 py-3 text-left text-foreground transition-colors motion-reduce:transition-none hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${VH_MOTION_CARD}`}
+                className={`flex w-full items-center gap-2 rounded-xl border border-border bg-surface px-3 py-3 text-left text-foreground transition-colors motion-reduce:transition-none hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${VH_MOTION_CARD}`}
                 aria-label={t('workspace.projectHubSettingsOpenAria', { title: group.title })}
               >
-                <div className="min-w-0 flex-1">
-                  <p className={`text-sm font-semibold ${titleCls}`}>{group.title}</p>
-                  <p className={`mt-0.5 text-[11px] leading-snug ${muted}`}>{group.hint}</p>
-                </div>
-                <ChevronRight size={16} className={`mt-0.5 shrink-0 ${muted}`} aria-hidden />
+                <p className={`min-w-0 flex-1 truncate text-sm font-semibold ${titleCls}`}>
+                  {group.title}
+                </p>
+                <ChevronRight size={16} className={`shrink-0 ${muted}`} aria-hidden />
               </button>
             </li>
           ))}

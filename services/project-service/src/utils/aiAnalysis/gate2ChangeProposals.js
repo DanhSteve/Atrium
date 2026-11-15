@@ -111,6 +111,14 @@ function applyGate2CollaborativeAction({
     err.errorCode = errorCode;
     throw err;
   };
+  const gateNoteRequired =
+    act === 'track_submit' ||
+    act === 'pm_submit' ||
+    act === 'tech_submit' ||
+    act === 'pm_confirm_plan';
+  if (gateNoteRequired && !noteTrim) {
+    fail(400, 'GATE2_NOTE_REQUIRED', 'Nội dung ghi chú là bắt buộc khi đóng dấu Gate 2');
+  }
 
   const packState = (lane, notify, extra = {}) => ({
     gate2: {

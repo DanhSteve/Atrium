@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
+import MotionProvider from '../../../../motion/MotionProvider';
 import MotionPresence from '../../../../motion/primitives/MotionPresence';
 import { motionBackdrop, motionModalPanel } from '../../../../motion/overlayMotion';
 import useOverlayScrollLock from '../../../../motion/useOverlayScrollLock';
@@ -15,6 +16,7 @@ export default function AiRunProgressOverlay({
   done = 0,
   total = 0,
   heroText,
+  currentIds = [],
   showSpinner = true,
   t,
 }) {
@@ -26,6 +28,7 @@ export default function AiRunProgressOverlay({
   const ariaLabel = String(heroText || phaseLabel || '').trim() || 'AI';
 
   return createPortal(
+    <MotionProvider>
     <MotionPresence open={isOpen} onExitComplete={release}>
       <motion.div
         key="ai-run-progress"
@@ -54,13 +57,15 @@ export default function AiRunProgressOverlay({
             done={done}
             total={total}
             heroText={heroText}
+            currentIds={currentIds}
             showSpinner={showSpinner}
             t={t}
             variant="overlay"
           />
         </motion.div>
       </motion.div>
-    </MotionPresence>,
+    </MotionPresence>
+    </MotionProvider>,
     document.body
   );
 }

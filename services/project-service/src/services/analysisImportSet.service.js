@@ -887,8 +887,10 @@ async function transitionImportSet({ userId, projectId, setId, toStatus, note = 
   }
 
   const gateNote = String(note || '').trim().slice(0, 1000);
-  if (to === 'rejected' && !gateNote) {
-    const err = new Error('Bắt buộc ghi lý do khi từ chối Import Set');
+  const stampsImportSetGate =
+    !republish && ['tech_review', 'po_review', 'approved', 'rejected'].includes(to);
+  if (stampsImportSetGate && !gateNote) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi đóng dấu cổng Import Set');
     err.statusCode = 400;
     err.errorCode = 'IMPORT_SET_NOTE_REQUIRED';
     throw err;

@@ -55,8 +55,13 @@ function finalizePlanNode(state) {
   const executions = Array.isArray(current.toolExecutions) ? current.toolExecutions : [];
   const done = succeededValidatedTools(current);
   if (!isHowReadyForFinalize(current)) {
-    const missing = ['WbsTool', 'DependencyTool', 'ScheduleTool'].filter((n) => !done.has(n));
+    const missing = ['WbsTool', 'DependencyTool', 'EffortTool', 'ScheduleTool'].filter(
+      (n) => !done.has(n)
+    );
+    // Still publish the joined view. Gate 2 reads analyses.risk, and a blocked
+    // finalize used to drop the container so scoped risks never reached the tab.
     return {
+      container: joined,
       gapReport: {
         missing,
         hint: `finalizePlan blocked — missing validated sections: ${missing.join(', ')}`,

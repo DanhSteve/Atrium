@@ -436,6 +436,54 @@ function buildWbsChunkSemantic({
 }
 
 /**
+ * Chunk payload for the WBS worker. The prompt never reads semantic.layer.
+ * approved.fr keeps this chunk's rows plus rows shared-context would actually cite.
+ * @param {object|null} semantic
+ * @param {object[]} [frUnits]
+ */
+function semanticForWbsChunk(semantic, frUnits = []) {
+  if (!semantic || typeof semantic !== 'object') return null;
+  const approvedRows = Array.isArray(semantic.approved?.fr) ? semantic.approved.fr : [];
+  const chunkFr = new Set();
+  const chunkIds = [];
+  for (const unit of Array.isArray(frUnits) ? frUnits : []) {
+    const id = normalizeRef(unit?.id);
+    if (!id || chunkFr.has(id)) continue;
+    chunkFr.add(id);
+    chunkIds.push(id);
+  }
+
+  const approvedById = indexApprovedFr(semantic);
+  const unitById = new Map();
+  for (const unit of Array.isArray(frUnits) ? frUnits : []) {
+    const id = normalizeRef(unit?.id);
+    if (id) unitById.set(id, unit);
+  }
+  const requirements = chunkIds.map((frId) =>
+    extractFrRequirement(unitById.get(frId) || { id: frId }, approvedById.get(frId) || {})
+  );
+  const chunkEntityKeys = collectChunkEntityKeys(requirements);
+
+  const kept = [];
+  for (const row of approvedRows) {
+    const id = normalizeRef(row?.id);
+    if (!id) continue;
+    if (!chunkFr.size || chunkFr.has(id)) {
+      kept.push(row);
+      continue;
+    }
+    const linked = explicitLinkedFrIds(row);
+    if (linked.some((linkId) => chunkFr.has(linkId)) || entityOverlap(row, chunkEntityKeys)) {
+      kept.push(row);
+    }
+  }
+
+  const next = { approved: { fr: kept } };
+  if (semantic.business && typeof semantic.business === 'object') next.business = semantic.business;
+  return next;
+}
+
+/**
  * Budget cascade on chunk semantic (never strips AC / businessRules on requirements).
  * Order: clear shared gradually → shorten semanticSummary → clear shared entirely.
  * @returns {{ chunkSemantic: object, steps: string[] }}
@@ -498,6 +546,7 @@ module.exports = {
   resolveSharedContext,
   dedupeEvidence,
   buildWbsChunkSemantic,
+  semanticForWbsChunk,
   trimChunkSemanticToBudget,
   emptySharedContext,
 };

@@ -230,4 +230,124 @@ export function formatMonitorToolActivity(toolName, t) {
   );
 }
 
+/** Nodes whose name is the work itself, not a planning part receiving that work. */
+const SELF_STEP_IDS = new Set([
+  'prepareHowContext',
+  'understand',
+  'prepareWhat',
+  'selectTools',
+  'select',
+  'plan',
+  'assemble',
+  'observe',
+  'scoreCompleteness',
+  'evaluateLocal',
+  'finalizePlan',
+  'feasibility',
+]);
+
+function stripTrailingEllipsis(text) {
+  return String(text || '')
+    .replace(/\s*[….]+$/u, '')
+    .trim();
+}
+
+/**
+ * Short name of the step/tool currently in flight (not the activity sentence).
+ * @param {string|null|undefined} id
+ * @param {function} t
+ */
+export function resolveMonitorPartLabel(id, t) {
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  const keys = [`requirements.aiHitlHowStep_${raw}`, `requirements.phase1Substep_${raw}`];
+  for (const key of keys) {
+    const value = typeof t === 'function' ? t(key) : '';
+    if (value && value !== key) return value;
+  }
+  return toolShortLabel(raw, t);
+}
+
+function uniquePartLabels(ids, t) {
+  const labels = [];
+  const seen = new Set();
+  for (const id of ids) {
+    const label = resolveMonitorPartLabel(id, t);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    labels.push(label);
+  }
+  return labels;
+}
+
+function joinPartLabels(labels, t) {
+  if (labels.length <= 1) return labels[0] || '';
+  const andWord = labelOf(t, 'requirements.aiHitlMonitorPartAnd', 'và');
+  if (labels.length === 2) return `${labels[0]} ${andWord} ${labels[1]}`;
+  return `${labels.slice(0, -1).join(', ')} ${andWord} ${labels[labels.length - 1]}`;
+}
+
+/**
+ * Heading: which catalog step is running now.
+ * @param {string[]|null|undefined} currentIds
+ * @param {function} t
+ */
+export function resolveMonitorCurrentPartLabel(currentIds, t) {
+  const ids = (Array.isArray(currentIds) ? currentIds : [])
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  return joinPartLabels(uniquePartLabels(ids, t), t);
+}
+
+function fillPartsTemplate(t, key, fallback, parts) {
+  const joined = parts.filter(Boolean).join(', ');
+  if (!joined) return '';
+  return labelOf(t, key, fallback).replace('{parts}', joined);
+}
+
+/**
+ * Sentence follows the nodes actually in flight.
+ * Context work names those parts. Other work keeps that node's own verb,
+ * and names the part when the verb does not already include it.
+ * @param {string} baseText
+ * @param {string[]|null|undefined} currentIds
+ * @param {function} t
+ * @param {{ kind?: string|null }} [activity]
+ */
+export function composeMonitorHeroText(baseText, currentIds, t, activity = null) {
+  const ids = (Array.isArray(currentIds) ? currentIds : [])
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  const targetIds = ids.filter((id) => !SELF_STEP_IDS.has(id));
+  const targetLabels = uniquePartLabels(targetIds, t);
+  const base = String(baseText || '').trim();
+
+  if (activity?.kind === 'context' && targetLabels.length) {
+    return (
+      fillPartsTemplate(
+        t,
+        'requirements.aiHitlMonitorPreparingForParts',
+        'Đang chuẩn bị ngữ cảnh cho phần {parts}',
+        [joinPartLabels(targetLabels, t)]
+      ) || base
+    );
+  }
+
+  if (ids.length > 1 && targetLabels.length > 1) {
+    return formatMonitorLayerActivity(targetIds, t);
+  }
+
+  const part = joinPartLabels(targetLabels.length ? targetLabels : uniquePartLabels(ids, t), t);
+  if (!part || !base) return base;
+  if (base.toLowerCase().includes(part.toLowerCase())) return base;
+  if (ids.length === 1 && SELF_STEP_IDS.has(ids[0])) return base;
+
+  const verb = stripTrailingEllipsis(base);
+  return (
+    labelOf(t, 'requirements.aiHitlMonitorActivityForPart', '{activity} cho phần {part}')
+      .replace('{activity}', verb)
+      .replace('{part}', part) || `${verb} cho phần ${part}`
+  );
+}
+
 export { TOOL_ACTIVITY };

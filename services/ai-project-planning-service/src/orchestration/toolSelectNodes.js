@@ -475,7 +475,7 @@ function stubDecideToolCalls(state, tools, phase) {
   if (!nextName) {
     const hints =
       phase === 'how'
-        ? ['WbsTool', 'DependencyTool', 'ScheduleTool', 'RiskTool', 'QualityPlanTool']
+        ? ['WbsTool', 'DependencyTool', 'RiskTool', 'QualityPlanTool', 'EffortTool', 'ScheduleTool']
         : ['WhatFrTool', 'WhatUCTool', 'WhatBGTool'];
     nextName = hints.find(
       (n) => tools.some((t) => t.toolName === n) && !done.has(n) && howReady(n)
@@ -846,7 +846,11 @@ async function executeHowToolCall(state, toolName, args, hooks = {}) {
         ? layerBase.planning.tasks.length
         : 0,
     });
-    const toolOut = await invokeTool(toolName, input, toolContext);
+    const { runWithHowToolActivity } = require('./howActivityProgress');
+    const toolOut = await runWithHowToolActivity(
+      { onProgress, tool: toolName, tools: [toolName], phase: 'how' },
+      () => invokeTool(toolName, input, toolContext)
+    );
     if (
       toolOut?.result?.waitingExternal ||
       toolOut?.waitingExternal ||
@@ -1086,7 +1090,45 @@ async function executeWhatToolCall(state, toolName, args, hooks = {}) {
         snapshotId: state.snapshotId || null,
         runId: state.runId || null,
       });
+      const { frProposeFailure } = require('../semantic/frProposeFailure');
       const applied = applyFrToolToState(state, frSem);
+      const frFailure = frProposeFailure(frSem);
+      if (frFailure) {
+        const durationMs = Math.max(0, Date.now() - stepStarted);
+        const { STOP_TOOL_FAILED } = require('./howPhaseToolNodes');
+        const containerBase =
+          state.container && typeof state.container === 'object' ? state.container : {};
+        let containerPatch = null;
+        if (applied.srsProposal) {
+          containerPatch = sparseContainerPatch(containerBase, {
+            analyses: {
+              ...(containerBase.analyses || {}),
+              srsProposal: applied.srsProposal,
+            },
+          });
+        }
+        return {
+          ...applied,
+          toolResults: [
+            {
+              toolName: WHAT_FR_TOOL,
+              durationMs,
+              engineId: 'fr',
+              error: frFailure,
+            },
+          ],
+          stopReason: STOP_TOOL_FAILED,
+          history: [`error:${WHAT_FR_TOOL}`],
+          container: containerPatch || undefined,
+          messages: [
+            {
+              role: 'tool',
+              name: WHAT_FR_TOOL,
+              content: JSON.stringify({ ok: false, error: frFailure.message, code: frFailure.code }),
+            },
+          ],
+        };
+      }
       const durationMs = Math.max(0, Date.now() - stepStarted);
       const containerBase =
         state.container && typeof state.container === 'object' ? state.container : {};

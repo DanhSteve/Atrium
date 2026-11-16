@@ -586,7 +586,14 @@ jobs:
             echo ""
             echo "| Service | Digest |"
             echo "|---------|--------|"
-            node -e 'const m=require("./release-manifest.json"); for (const [k,v] of Object.entries(m.services).sort()) console.log(`| ${k} | \\`${v.digest.split("@").pop()}\\` |`)'
+            # String concat: backtick trong template literal bị bash/node nuốt và SyntaxError.
+            node <<'NODE'
+          const m = require('./release-manifest.json');
+          for (const name of Object.keys(m.services).sort()) {
+            const digest = String(m.services[name].digest).split('@').pop();
+            console.log('| ' + name + ' | `' + digest + '` |');
+          }
+          NODE
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

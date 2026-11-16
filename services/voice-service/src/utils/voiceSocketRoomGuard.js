@@ -1,6 +1,5 @@
 const VOICE_ROOM_REQUIRED = 'VOICE_ROOM_REQUIRED';
 const VOICE_ROOM_MISMATCH = 'VOICE_ROOM_MISMATCH';
-const VOICE_FEATURE_FORBIDDEN = 'VOICE_FEATURE_FORBIDDEN';
 const VOICE_RATE_LIMITED = 'VOICE_RATE_LIMITED';
 const VOICE_AUTH_REQUIRED = 'VOICE_AUTH_REQUIRED';
 
@@ -18,7 +17,7 @@ function resolveTrustedVoiceUserId(authUser) {
 }
 
 /**
- * Event media/ghi âm/AI chỉ chạy trên phòng socket đã join.
+ * Event media chỉ chạy trên phòng socket đã join.
  * payload.roomId trống → dùng phòng đã join; khác phòng → VOICE_ROOM_MISMATCH.
  */
 function resolveJoinedRoom(socket, payloadRoomId) {
@@ -32,12 +31,6 @@ function resolveJoinedRoom(socket, payloadRoomId) {
     throw createVoiceSocketError(403, VOICE_ROOM_MISMATCH, 'Phòng không khớp phiên đang tham gia');
   }
   return joined;
-}
-
-function assertFeatureAllowed(allowed) {
-  if (!allowed) {
-    throw createVoiceSocketError(403, VOICE_FEATURE_FORBIDDEN, 'Không đủ quyền dùng tính năng này');
-  }
 }
 
 function readPositiveInt(value, fallback) {
@@ -70,12 +63,10 @@ function createJoinRateLimiter({
 module.exports = {
   VOICE_ROOM_REQUIRED,
   VOICE_ROOM_MISMATCH,
-  VOICE_FEATURE_FORBIDDEN,
   VOICE_RATE_LIMITED,
   VOICE_AUTH_REQUIRED,
   createVoiceSocketError,
   resolveTrustedVoiceUserId,
   resolveJoinedRoom,
-  assertFeatureAllowed,
   createJoinRateLimiter,
 };

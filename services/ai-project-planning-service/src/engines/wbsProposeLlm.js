@@ -68,6 +68,78 @@ function normalizeRef(raw) {
   return String(raw || '').trim();
 }
 
+/**
+ * One model sends a list, another a single string, a third one id under another key.
+ * Fold those into a de-duplicated list of ref strings.
+ */
+function readRefList(candidates) {
+  const out = [];
+  const seen = new Set();
+  const push = (value) => {
+    if (value == null || value === '') return;
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return;
+    }
+    if (typeof value === 'object') {
+      const nested = value.cite || value.acRef || value.id || value.frId || value.text || value.value || value.ref;
+      if (nested != null && nested !== value) push(nested);
+      return;
+    }
+    const text = String(value).trim();
+    if (!text) return;
+    if (text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          push(parsed);
+          return;
+        }
+      } catch {
+        /* keep the raw token */
+      }
+    }
+    const parts = /[,;|\n]/.test(text) ? text.split(/[,;|\n]+/) : [text];
+    for (const part of parts) {
+      const id = normalizeRef(part);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+  };
+  for (const candidate of Array.isArray(candidates) ? candidates : [candidates]) push(candidate);
+  return out;
+}
+
+function sourceFrCandidates(row) {
+  if (!row || typeof row !== 'object') return [];
+  return readRefList([
+    row.sourceFrIds,
+    row.sourceFrId,
+    row.frIds,
+    row.frId,
+    row.sourceIds,
+    row.sourceId,
+    row.requirementIds,
+    row.requirementId,
+    row.parentFrId,
+  ]);
+}
+
+/** "FR1" and "FR-1" are the same whitelist id when exactly one key matches. */
+function matchWhitelistId(rawId, frById) {
+  const id = normalizeRef(rawId);
+  if (!id || !frById) return id;
+  if (frById.has(id)) return id;
+  const compact = id.replace(/[^a-z0-9]/gi, '').toUpperCase();
+  if (!compact) return id;
+  const hits = [];
+  for (const key of frById.keys()) {
+    if (String(key).replace(/[^a-z0-9]/gi, '').toUpperCase() === compact) hits.push(key);
+  }
+  return hits.length === 1 ? hits[0] : id;
+}
+
 /** Drop temporary fr-from-cr chunk prefix from epic titles (`c0-EPIC-IOT` → `EPIC-IOT`). */
 function cleanEpicTitle(name, id) {
   const raw = String(name || '').trim();
@@ -118,6 +190,39 @@ function normalizeAcKey(raw) {
     .trim();
 }
 
+/**
+ * Gate1 often stores several criteria in one string, joined by ".," before the next capital.
+ * Split those into the lines a task is allowed to cite.
+ */
+function splitGluedAcCriterion(text) {
+  const source = String(text || '').trim();
+  if (!source) return [];
+  return source
+    .split(/(?<=\.)\s*,\s*(?=\p{Lu})/u)
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 3);
+}
+
+function citeableAcLines(unit) {
+  return extractAcLines(unit);
+}
+
+/** Repair payload: the cite tokens this FR is allowed to copy. Does not widen the whitelist. */
+function formatAcContractRepair(rejected) {
+  const rows = Array.isArray(rejected) ? rejected : [];
+  if (!rows.length) return null;
+  return {
+    instruction:
+      'acRefs must be cite tokens copied from that task FR only (example FR-3:ac:1). Do not write the AC sentence. Do not use another FR cite or sentence. Regenerate tasks for the listed FR ids.',
+    allowed: rows.map((row) => ({ frId: row.frId, cites: row.allowed })),
+    rejected: rows.map((row) => ({
+      frId: row.frId,
+      taskId: row.taskId,
+      received: row.received,
+    })),
+  };
+}
+
 /** Normalize AC lines from FR/story/meta shapes (array, list, or newline/; string). */
 function extractAcLines(row, max = UNIT_AC_MAX) {
   if (!row || typeof row !== 'object') {
@@ -133,12 +238,12 @@ function extractAcLines(row, max = UNIT_AC_MAX) {
   if (Array.isArray(row.ac) || Array.isArray(row.acRefs) || Array.isArray(row.acs)) {
     const raw = row.ac || row.acRefs || row.acs;
     return raw
-      .map((item) => {
-        if (typeof item === 'string') return truncate(item.trim(), UNIT_AC_CHARS);
-        return truncate(
-          String(item?.text || item?.statement || item?.description || '').trim(),
-          UNIT_AC_CHARS
-        );
+      .flatMap((item) => {
+        const text =
+          typeof item === 'string'
+            ? item.trim()
+            : String(item?.text || item?.statement || item?.description || '').trim();
+        return splitGluedAcCriterion(text).map((line) => truncate(line, UNIT_AC_CHARS));
       })
       .filter((s) => s.length >= 3)
       .slice(0, max);
@@ -517,22 +622,44 @@ function acceptWbsStoryTasks(raw, storiesIn = [], opts = {}) {
   if (!raw || typeof raw !== 'object') {
     return { ok: false, errors: ['not_object'] };
   }
-  const list = Array.isArray(raw.nodes)
-    ? raw.nodes
-    : Array.isArray(raw.tasks)
-      ? raw.tasks
-      : null;
+  // qwen-flash-character (and other chat models) often return a fenced bare array
+  // instead of { chunkFrIds, nodes }. That parsed JSON used to die as missing_nodes.
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw.nodes)
+      ? raw.nodes
+      : Array.isArray(raw.tasks)
+        ? raw.tasks
+        : null;
   if (!list) return { ok: false, errors: ['missing_nodes'] };
 
   const frById = new Map(frUnits.filter((unit) => unit?.id).map((unit) => [unit.id, unit]));
   if (!frById.size) return { ok: false, errors: ['empty_fr_whitelist'] };
 
   if (opts.requireChunkEnvelope) {
-    const echoed = Array.isArray(raw.chunkFrIds) ? raw.chunkFrIds : null;
-    if (!echoed) return { ok: false, errors: ['missing_chunkFrIds'] };
-    const got = [...new Set(echoed.map((id) => normalizeRef(id)).filter(Boolean))].sort();
+    const echoedByModel =
+      !Array.isArray(raw) && raw.chunkFrIds != null && String(raw.chunkFrIds).trim() !== '';
+    const derived = [];
+    const derivedSeen = new Set();
+    for (const row of list) {
+      for (const item of sourceFrCandidates(row)) {
+        const id = normalizeRef(item);
+        if (!id || derivedSeen.has(id)) continue;
+        derivedSeen.add(id);
+        derived.push(id);
+      }
+    }
+    const echoed = echoedByModel ? readRefList([raw.chunkFrIds]) : derived;
+    if (!echoed.length) return { ok: false, errors: ['missing_chunkFrIds'] };
+    const got = [...new Set(echoed.map((id) => matchWhitelistId(id, frById)).filter(Boolean))].sort();
     const expected = [...frById.keys()].sort();
-    if (got.length !== expected.length || got.some((id, index) => id !== expected[index])) {
+    const expectedSet = new Set(expected);
+    const sameSet =
+      got.length === expected.length && got.every((id, index) => id === expected[index]);
+    // Echoed ids must match the chunk. A bare array may cover only the FRs that
+    // survived a truncated completion; leftover FRs are filled by the caller.
+    const subsetOk = !echoedByModel && got.length > 0 && got.every((id) => expectedSet.has(id));
+    if (!sameSet && !subsetOk) {
       return {
         ok: false,
         errors: [
@@ -547,6 +674,7 @@ function acceptWbsStoryTasks(raw, storiesIn = [], opts = {}) {
   if (!list.length) return { ok: true, tasks: [] };
 
   const tasks = [];
+  const rejectedAc = [];
   const seen = new Set();
 
   for (let i = 0; i < list.length; i += 1) {
@@ -569,9 +697,9 @@ function acceptWbsStoryTasks(raw, storiesIn = [], opts = {}) {
       };
     }
 
-    const sourceFrIds = Array.isArray(row.sourceFrIds)
-      ? row.sourceFrIds.map((x) => normalizeRef(x)).filter(Boolean)
-      : [];
+    const sourceFrIds = [
+      ...new Set(sourceFrCandidates(row).map((item) => matchWhitelistId(item, frById))),
+    ];
     if (sourceFrIds.length !== 1) {
       return {
         ok: false,
@@ -595,39 +723,45 @@ function acceptWbsStoryTasks(raw, storiesIn = [], opts = {}) {
         ],
       };
     }
-    const acList = (Array.isArray(frUnit.ac) ? frUnit.ac : [])
-      .map((x) => normalizeRef(x))
-      .filter(Boolean);
-    const acOk = new Set(acList);
+    const acList = citeableAcLines(frUnit);
+    const acOk = new Set(acList.map((line) => normalizeRef(line)));
     const parentStoryId = frUnit.storyId || null;
+    const allowedCites = acList.map((_, index) => `${frId}:ac:${index + 1}`);
 
-    const rawAcRefs = Array.isArray(row.acRefs)
-      ? row.acRefs
-      : Array.isArray(row.sourceAcIds)
-        ? row.sourceAcIds
-        : [];
+    const rawAcRefs = readRefList([
+      row.acRefs,
+      row.acRef,
+      row.sourceAcIds,
+      row.sourceAcId,
+      row.acceptanceCriteria,
+    ]);
     const acRefs = [];
+    let citeRejected = false;
     for (const item of rawAcRefs) {
       const ac = normalizeRef(item);
       if (!ac) continue;
       const canon = resolveAcRefToWhitelist(ac, acList, { frId });
       if (!canon) {
-        return {
-          ok: false,
-          errors: [
-            `invalid_acRef_${id}`,
-            `received=${ac}`,
-            `whitelist=${acList.slice(0, 12).join('|')}`,
-          ],
-        };
+        rejectedAc.push({
+          taskId: id,
+          frId,
+          received: ac,
+          allowed: allowedCites,
+        });
+        citeRejected = true;
+        break;
       }
       if (!acRefs.includes(canon)) acRefs.push(canon);
     }
+    if (citeRejected) continue;
     if (acOk.size > 0 && acRefs.length === 0) {
-      return {
-        ok: false,
-        errors: [`missing_acRefs_${id}`, 'story_has_ac_requires_cite'],
-      };
+      rejectedAc.push({
+        taskId: id,
+        frId,
+        received: '',
+        allowed: allowedCites,
+      });
+      continue;
     }
 
     const area = String(row.area || 'backend')
@@ -687,7 +821,16 @@ function acceptWbsStoryTasks(raw, storiesIn = [], opts = {}) {
   }
 
   const clarifications = normalizeClarifications(raw.clarifications);
-  return { ok: true, tasks, clarifications };
+  if (!tasks.length && rejectedAc.length) {
+    return {
+      ok: false,
+      errors: rejectedAc.map(
+        (row) => `invalid_acRef_${row.taskId};frId=${row.frId};received=${row.received}`
+      ),
+      rejectedAc,
+    };
+  }
+  return { ok: true, tasks, clarifications, rejectedAc };
 }
 
 function normalizeClarifications(raw) {
@@ -794,6 +937,50 @@ function resolveDecompositionOutcome({
   return 'success';
 }
 
+function sameStringList(left, right) {
+  const norm = (list) =>
+    (Array.isArray(list) ? list : []).map((item) => String(item || '').trim()).filter(Boolean).sort();
+  const a = norm(left);
+  const b = norm(right);
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/**
+ * Drop semantic fields whose text is already on the FR row the model receives.
+ * Keeps businessRules, data, constraints, and any summary/AC that is not a copy.
+ */
+function omitSemanticCopiedFromFr(chunkSemantic, frPayload) {
+  const byId = new Map((frPayload || []).filter((row) => row?.id).map((row) => [row.id, row]));
+  const requirements = [];
+  for (const req of chunkSemantic?.requirements || []) {
+    const fr = byId.get(req?.frId) || {};
+    const next = { ...req };
+    const summary = String(next.semanticSummary || '').trim();
+    if (summary && (summary === fr.name || summary === fr.description)) delete next.semanticSummary;
+    const citedTexts = (Array.isArray(fr.ac) ? fr.ac : []).map((item) =>
+      item && typeof item === 'object' ? item.text : item
+    );
+    if (sameStringList(next.acceptanceCriteria, citedTexts)) delete next.acceptanceCriteria;
+    const extra = Object.keys(next).filter((key) => key !== 'frId' && key !== 'version');
+    const hasFact = extra.some((key) => {
+      const value = next[key];
+      if (Array.isArray(value)) return value.length > 0;
+      return value != null && String(value).trim() !== '';
+    });
+    if (hasFact) requirements.push(next);
+  }
+  const shared = chunkSemantic?.sharedContext || {};
+  const sharedKeys = ['entities', 'businessRules', 'integrations', 'constraints'];
+  const hasShared = sharedKeys.some((key) => Array.isArray(shared[key]) && shared[key].length > 0);
+  const next = {
+    version: chunkSemantic?.version,
+    scope: chunkSemantic?.scope,
+  };
+  if (requirements.length) next.requirements = requirements;
+  if (hasShared) next.sharedContext = shared;
+  return next;
+}
+
 /**
  * Production prompt — decompose FR into independently completable tasks with separate outputs.
  * Feature nodes are not requested; ≥2 tasks on one FR are promoted later.
@@ -831,11 +1018,17 @@ function buildWbsStoryLlmPrompt({
 
   // FR= keeps AC whitelist for accept contract; meaning/rules live in WBS_SEMANTIC.
   const frPayload = frList.map((unit) => {
+    const name = truncate(unit.name || unit.id, UNIT_NAME_MAX);
+    const description = truncate(unit.description || unit.statement || '', UNIT_DESC_MAX) || undefined;
     const row = {
       id: unit.id,
-      name: truncate(unit.name || unit.id, UNIT_NAME_MAX),
-      description: truncate(unit.description || unit.statement || '', UNIT_DESC_MAX) || undefined,
-      ac: unitAcList({ ac: unit.ac }),
+      name,
+      // Same string as name on the measured packs — sending it twice does not add a fact.
+      description: description && description !== name ? description : undefined,
+      ac: citeableAcLines(unit).map((text, index) => ({
+        cite: `${unit.id}:ac:${index + 1}`,
+        text,
+      })),
       epicId: unit.epicId || undefined,
       storyId: unit.storyId || undefined,
       module: unit.module || undefined,
@@ -848,6 +1041,7 @@ function buildWbsStoryLlmPrompt({
     }
     return row;
   });
+  const promptSemantic = omitSemanticCopiedFromFr(resolvedChunkSemantic, frPayload);
 
   const roleHint = roleEnumHintFromAllowList(roleAllowList) || ROLE_ENUM_HINT;
   const lines = [
@@ -864,11 +1058,11 @@ function buildWbsStoryLlmPrompt({
       '4. Every task must link sourceFrIds + acRefs to the source FR/AC. Do not add behaviors absent from those sources (including map display, notifications, exports).',
       '5. Client-side / UI validation does not replace server-side validity or uniqueness checks when the source requires storing or uniquely identifying data.',
       '6. If information is insufficient to decompose safely, return clarifications with what must be clarified and omit invented rules/tasks for that FR.',
-      '7. acRefs must be exact strings from that FR.ac (or sourceAcIds with the same texts). Cite only AC lines the task actually implements. Every AC in the FR should be covered by at least one task.',
-      `Schema: level is "task" only. sourceFrIds is exactly one id from FR. acRefs ⊆ FR.ac and non-empty when FR.ac is non-empty. deliverable is required. name must not copy the FR/Story title. suggestedRoleKey∈${roleHint}. area∈${AREA_ENUM.join('|')}. effortSeedHours optional. Do not invent FR ids. Do not analyze NFR or Customer-Raw CR-*.`,
+      '7. acRefs must be cite tokens copied from that same FR only (example "FR-3:ac:1"). Each cite is one text line of that FR. Do not write the AC sentence. Do not use a cite or a sentence from another FR. Every AC of the FR should be covered by at least one task.',
+      `Schema: level is "task" only. sourceFrIds is exactly one FR id, as a string or a one-item array. acRefs is a string or an array, ⊆ FR.ac, and non-empty when FR.ac is non-empty. deliverable is required. name must not copy the FR/Story title. suggestedRoleKey∈${roleHint}. area∈${AREA_ENUM.join('|')}. effortSeedHours optional. Do not invent FR ids. Do not analyze NFR or Customer-Raw CR-*.`,
     ].join('\n'),
     `FR=${JSON.stringify(frPayload)}`,
-    `WBS_SEMANTIC=${JSON.stringify(resolvedChunkSemantic)}`,
+    `WBS_SEMANTIC=${JSON.stringify(promptSemantic)}`,
     repairFeedback
       ? `REPAIR=${JSON.stringify(repairFeedback)}`
       : null,
@@ -1748,6 +1942,8 @@ module.exports = {
   normalizeAcKey,
   acCitationCoversWhitelist,
   extractAcLines,
+  citeableAcLines,
+  formatAcContractRepair,
   parseAcIndexCitation,
   resolveAcRefToWhitelist,
   assessInputReadiness,

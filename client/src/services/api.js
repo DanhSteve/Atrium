@@ -16,16 +16,14 @@
 // Import axios - HTTP client library
 import axios from 'axios';
 import { applyAuthHeader, removeToken } from '../utils/tokenStorage';
-import { isAuthRefreshDisabled, tryRefreshAndRetry } from '../utils/authRefresh';
+import {
+  isAuthRefreshRateLimited,
+  tryRefreshAndRetry,
+} from '../utils/authRefresh';
 import { mapAuthSessionMessageForLogout } from '../utils/authErrorMessages';
 import { extractApiErrorMeta, resolveApiErrorMessage } from '../utils/resolveApiErrorMessage';
 import { createTranslator } from '../locales/buildStrings.js';
 import { readStoredLocale } from '../utils/localeFormat.js';
-import { isAutoLogoutDisabled } from '../utils/devAuth';
-import {
-  isLandingEmbedWriteGuardActive,
-  isWriteHttpMethod,
-} from '../utils/landingEmbedMode';
 import { getBrowserFrontendOrigin, resolveApiBaseUrl } from '../utils/browserOrigin';
 import {
   ensureNetworkControllerStarted,
@@ -75,7 +73,7 @@ function buildRejectedError(errorLike, fallbackKey = 'errors.generic') {
    /api/friends/* → organization-service (derived roster)
 ======================================== */
 
-// Same-origin /api qua Nginx (https://atrium.dev) hoặc Vite proxy — không hardcode :3000.
+// Absolute VITE_API_URL (https://api.$DOMAIN/api) hoặc relative /api (Vite proxy / same-origin).
 const API_URL = resolveApiBaseUrl();
 
 /* ========================================
@@ -123,13 +121,6 @@ const api = axios.create({
 api.interceptors.request.use(
   // Success handler: modify config trước khi gửi
   (config) => {
-    if (isLandingEmbedWriteGuardActive() && isWriteHttpMethod(config.method)) {
-      const block = new Error('LANDING_EMBED_WRITE_BLOCKED');
-      block.code = 'LANDING_EMBED_WRITE_BLOCKED';
-      block.isLandingEmbedBlock = true;
-      return Promise.reject(block);
-    }
-
     const publicRoutes = [
       '/auth/register',
       '/auth/login',
@@ -206,10 +197,6 @@ api.interceptors.response.use(
   /* ----- ERROR HANDLER -----
      Response lỗi (status 400+, 500+, network error) */
   async (error) => {
-    if (error?.code === 'LANDING_EMBED_WRITE_BLOCKED' || error?.isLandingEmbedBlock) {
-      return Promise.reject(error);
-    }
-
     if (error?.code === 'NETWORK_OFFLINE' || error?.isNetworkOffline) {
       const t = apiT();
       const message = t('api.networkOffline') || t('api.networkError');
@@ -311,13 +298,18 @@ api.interceptors.response.use(
         return Promise.reject(buildRejectedError(error, 'errors.generic'));
       }
 
-      if (!isAuthRefreshDisabled() && !error.config?.skipAuthRefresh) {
+      if (!error.config?.skipAuthRefresh) {
         try {
           const retried = await tryRefreshAndRetry(error, api);
           if (retried !== null && retried !== undefined) {
             return retried;
           }
         } catch (refreshErr) {
+          if (isAuthRefreshRateLimited(refreshErr)) {
+            console.warn('[API] Refresh rate-limited (429) — giữ session, không logout.');
+            toast.error(message || t('api.networkError'));
+            return Promise.reject(buildRejectedError(refreshErr, 'errors.generic'));
+          }
           console.warn('[API] Auto refresh failed:', refreshErr?.message || refreshErr);
         }
       }
@@ -326,11 +318,6 @@ api.interceptors.response.use(
       console.error('[API] 401 Unauthorized:', { message, url: error.config?.url, data: error.response?.data });
       const userFacing401 = mapAuthSessionMessageForLogout(errorCode || message, readStoredLocale());
       toast.error(userFacing401, { duration: 4000 });
-
-      if (isAutoLogoutDisabled()) {
-        console.warn('[API] VITE_DISABLE_AUTO_LOGOUT: bỏ qua xóa token và redirect /login (chỉ debug).');
-        return Promise.reject(buildRejectedError(error, 'authSession.sessionExpired'));
-      }
 
       // Trì hoãn redirect 2s để user đọc được toast và có thể mở console xem chi tiết
       setTimeout(() => {
@@ -384,6 +371,9 @@ api.interceptors.response.use(
     }
     // 500+ Server Error: 502 đã xử lý riêng
     else if (error.response?.status >= 500) {
+      // #region agent log
+      fetch('http://127.0.0.1:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'bbb8bb'},body:JSON.stringify({sessionId:'bbb8bb',runId:'pre-fix',hypothesisId:'A-E',location:'client/src/services/api.js:5xx',message:'API 5xx on chat page load',data:{status:error.response?.status,method:String(error.config?.method||'').toUpperCase(),url:String(error.config?.url||''),baseURL:String(error.config?.baseURL||''),params:error.config?.params||null,errorCode:errorCode||null,serverMessage:error.response?.data?.message||null,messageUser:error.response?.data?.messageUser||null,pathHint:typeof window!=='undefined'?String(window.location?.pathname||''):''},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
       toast.error(message || t('errors.server'));
     }
     // Các lỗi khác (400, 422, etc.) không show toast

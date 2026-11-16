@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import BrandPageLoader from './components/Shared/BrandPageLoader';
@@ -7,11 +7,13 @@ import CommunicateSidebar from './components/Layout/CommunicateSidebar';
 import CompanySuiteLayout from './components/Layout/CompanySuiteLayout';
 import ProjectsSidebar from './components/Layout/ProjectsSidebar';
 import AdminShellLayout from './components/Layout/AdminShellLayout';
+import ManageShellLayout from './components/Layout/ManageShellLayout';
 import LegacyWorkspaceRedirect from './components/Layout/LegacyWorkspaceRedirect';
 import LegacyPathRedirect from './components/Layout/LegacyPathRedirect';
 import LegacyAppPrefixRedirect from './components/Layout/LegacyAppPrefixRedirect';
 import CollaborateLegacyRedirect from './components/Layout/CollaborateLegacyRedirect';
 import RouteErrorBoundary from './components/Shared/RouteErrorBoundary';
+import { lazyWithRetry as lazy } from './utils/lazyWithRetry';
 
 /** Keep search when redirecting /projects/:projectId → overview. */
 function ProjectIdToOverviewRedirect() {
@@ -31,6 +33,10 @@ function LegacyProjectsNewRedirect({ toBase }) {
 }
 
 const LoginPage = lazy(() => import('./pages/Auth/LoginPage'));
+const MotionLabPage = import.meta.env.DEV
+  ? lazy(() => import('./pages/Dev/MotionLabPage'))
+  : null;
+
 const RegisterRedirect = lazy(() => import('./components/Auth/RegisterRedirect'));
 const VerifyEmailPage = lazy(() => import('./pages/Auth/VerifyEmailPage'));
 const AcceptCompanyInvitePage = lazy(() => import('./pages/Auth/AcceptCompanyInvitePage'));
@@ -76,7 +82,9 @@ function App() {
         <Routes>
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<LoginPage />} />
+        {MotionLabPage ? <Route path="/dev/motion-lab" element={<MotionLabPage />} /> : null}
         <Route path="/register" element={<RegisterRedirect />} />
+
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/verify-email-change" element={<VerifyEmailPage />} />
         <Route path="/accept-company-invite" element={<AcceptCompanyInvitePage />} />
@@ -197,7 +205,29 @@ function App() {
           }
         />
 
-        {/* Admin suite */}
+        {/* Suite Quản trị — grant-gated (`/manage`), cùng panel với admin domains */}
+        <Route
+          path="/manage"
+          element={
+            <Protected>
+              <ManageShellLayout />
+            </Protected>
+          }
+        >
+          <Route element={<CompanyAdminLayout />}>
+            <Route index element={<AdminHubPage />} />
+            <Route path="overview" element={<Navigate to="/manage" replace />} />
+            <Route path="people" element={<Navigate to="/manage/users" replace />} />
+            <Route path="approvals" element={<Navigate to="/manage/users" replace />} />
+            <Route path="general" element={<Navigate to="/manage/system-config" replace />} />
+            <Route path="structure" element={<Navigate to="/manage/system-config?tab=structure" replace />} />
+            <Route path="roles" element={<Navigate to="/manage/rbac/roles" replace />} />
+            <Route path="policy" element={<Navigate to="/manage/system-config/policy" replace />} />
+            <Route path=":domain/*" element={<AdminDomainPage />} />
+          </Route>
+        </Route>
+
+        {/* Admin hạ tầng — chỉ systemRole=admin; user grant bị redirect → /manage */}
         <Route
           path="/admin"
           element={

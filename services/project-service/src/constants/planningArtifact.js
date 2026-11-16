@@ -109,11 +109,22 @@ function isPlanningContentEditableStatus(status) {
   );
 }
 
-function isPlanningReviewNoteRequired(toStatus) {
+const PLANNING_REVIEWER_GATES = Object.freeze([
+  'ba_review',
+  'tech_review',
+  'pm_review',
+  'po_review',
+]);
+
+function isPlanningReviewNoteRequired(fromStatus, toStatus) {
+  const from = String(fromStatus || '')
+    .trim()
+    .toLowerCase();
   const to = String(toStatus || '')
     .trim()
     .toLowerCase();
-  return to === 'changes_requested' || to === 'rejected';
+  if (to === 'changes_requested' || to === 'rejected') return true;
+  return PLANNING_REVIEWER_GATES.includes(from);
 }
 
 function canResubmitPlanningFromChangesRequested(from, to, changesRequestedFrom) {
@@ -143,6 +154,7 @@ module.exports = {
   permissionForPlanningTransition,
   normalizePlanningKind,
   isPlanningContentEditableStatus,
+  PLANNING_REVIEWER_GATES,
   isPlanningReviewNoteRequired,
   canResubmitPlanningFromChangesRequested,
 };

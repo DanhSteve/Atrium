@@ -1,6 +1,9 @@
 # Build context: repo root
 #   docker build -f services/chat-service/Dockerfile -t atrium-chat-service:latest .
-FROM node:20-alpine
+# Stage cuối (runtime) là image CI publish: không npm CLI, không devDependency.
+# Stage dev giữ npm để Compose chạy npm ci / npm run dev (target: dev).
+
+FROM node:20-alpine AS build
 
 WORKDIR /app
 
@@ -11,12 +14,26 @@ ENV npm_config_fetch_retries=10 \
 RUN apk upgrade --no-cache
 
 COPY services/chat-service/package*.json ./
-RUN npm install --ignore-scripts && npm install -g nodemon
+RUN npm ci --omit=dev --ignore-scripts
 
 COPY shared /shared
-RUN cd /shared && npm install --omit=dev --ignore-scripts
+RUN cd /shared && npm ci --omit=dev --ignore-scripts
 COPY services/chat-service/ .
 RUN node /shared/postinstall-link.cjs
+
+FROM build AS dev
+
+FROM node:20-alpine AS runtime
+
+WORKDIR /app
+
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm \
+           /usr/local/lib/node_modules/corepack \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+
+COPY --from=build /app /app
+COPY --from=build /shared /shared
 
 EXPOSE 3006
 

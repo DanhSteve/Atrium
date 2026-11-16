@@ -13,9 +13,28 @@ import { modulePathForArtifactKind } from './artifactRelated';
 import Phase1CollapsibleCard from '../shared/Phase1CollapsibleCard';
 import Phase1KindGroupQueue from '../shared/Phase1KindGroupQueue';
 import { queueCardClass, statusBadgeClass, isTechFocusKind, techFocusBadgeClass } from '../shared/phase1UiTokens';
+import { isReviewerGateStatus } from '../gateNoteRequired';
 
 function unwrap(res) {
   return res?.data?.data ?? res?.data ?? res;
+}
+
+function artifactQueueDisplayKey(item, t) {
+  const external = String(item?.externalKey || '').trim();
+  if (external) return external;
+  const id = String(item?.id || item?._id || '').trim();
+  if (!id) return '—';
+  const tail = id.length > 10 ? `${id.slice(0, 8)}…` : id;
+  return t('workspace.phase1InternalIdShort', { id: tail });
+}
+
+function importSetDisplayKey(set, t) {
+  const label = String(set?.label || set?.name || '').trim();
+  if (label) return label;
+  const id = String(set?.id || '').trim();
+  if (!id) return '—';
+  const tail = id.length > 10 ? `${id.slice(0, 8)}…` : id;
+  return t('workspace.phase1InternalIdShort', { id: tail });
 }
 
 const ANALYSIS_KIND_ORDER = Object.freeze([
@@ -178,8 +197,8 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
   });
 
   const bulkMut = useMutation({
-    mutationFn: ({ fromStatus, toStatus }) =>
-      analysisAPI.bulkTransitionArtifacts(projectId, { fromStatus, toStatus }),
+    mutationFn: ({ fromStatus, toStatus, note }) =>
+      analysisAPI.bulkTransitionArtifacts(projectId, { fromStatus, toStatus, note }),
     onSuccess: (res) => {
       const data = unwrap(res);
       invalidate();
@@ -263,7 +282,7 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
                 className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-sm"
               >
                 <div className="min-w-0">
-                  <span className="font-mono text-[11px]">{set.id?.slice(0, 8)}</span>
+                  <span className="font-mono text-[11px]">{importSetDisplayKey(set, t)}</span>
                   <p className="truncate text-[11px] text-muted-foreground">
                     Raw: {set.rawDocument?.filename || '—'} · Analysis:{' '}
                     {set.analysisDocument?.filename || '—'}
@@ -275,7 +294,23 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
                       type="button"
                       className="rounded border border-border px-1.5 py-0.5 text-[11px]"
                       disabled={setTransitionMut.isPending}
-                      onClick={() => setTransitionMut.mutate({ setId: set.id, toStatus: next })}
+                      onClick={() =>
+                        setNoteDialog({
+                          kind: 'set_advance',
+                          setId: set.id,
+                          toStatus: next,
+                          variant: 'generic',
+                          title: t('workspace.phase1GateNoteTitle'),
+                          description: t('workspace.phase1GateNoteDescription'),
+                          placeholder: t('workspace.phase1GateNotePlaceholder'),
+                          submitLabel:
+                            next === 'tech_review'
+                              ? t('workspace.phase1ApproveNextBa')
+                              : next === 'po_review'
+                                ? t('workspace.phase1ApproveNextTech')
+                                : t('workspace.phase1ApproveNextPo'),
+                        })
+                      }
                     >
                       {next === 'tech_review'
                         ? t('workspace.phase1ApproveNextBa')
@@ -359,6 +394,19 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
                   disabled={bulkMut.isPending || transitionMut.isPending}
                   onClick={(e) => {
                     e.stopPropagation();
+                    if (isReviewerGateStatus(q.status)) {
+                      setNoteDialog({
+                        kind: 'artifact_bulk',
+                        fromStatus: q.status,
+                        toStatus: bulkTarget,
+                        variant: 'generic',
+                        title: t('workspace.phase1GateNoteTitle'),
+                        description: t('workspace.phase1GateNoteDescription'),
+                        placeholder: t('workspace.phase1GateNotePlaceholder'),
+                        submitLabel: t('workspace.phase1BulkApproveQueue'),
+                      });
+                      return;
+                    }
                     bulkMut.mutate({ fromStatus: q.status, toStatus: bulkTarget });
                   }}
                 >
@@ -396,7 +444,7 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
                           </span>
                         ) : null}
                         <span className="font-mono text-[11px] font-semibold text-primary underline-offset-2 hover:underline">
-                          {item.externalKey || id.slice(0, 8)}
+                          {artifactQueueDisplayKey(item, t)}
                         </span>
                       </div>
                       <p className="truncate text-[11px] text-muted-foreground">
@@ -424,7 +472,22 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
                             type="button"
                             className="rounded border border-border px-1.5 py-0.5 text-[11px]"
                             disabled={transitionMut.isPending || bulkMut.isPending}
-                            onClick={() => transitionMut.mutate({ id, toStatus: approveTo })}
+                            onClick={() => {
+                              if (isReviewerGateStatus(q.status)) {
+                                setNoteDialog({
+                                  kind: 'artifact_advance',
+                                  artifactId: id,
+                                  toStatus: approveTo,
+                                  variant: 'generic',
+                                  title: t('workspace.phase1GateNoteTitle'),
+                                  description: t('workspace.phase1GateNoteDescription'),
+                                  placeholder: t('workspace.phase1GateNotePlaceholder'),
+                                  submitLabel: t('workspace.phase1Approve'),
+                                });
+                                return;
+                              }
+                              transitionMut.mutate({ id, toStatus: approveTo });
+                            }}
                           >
                             {q.status === 'changes_requested'
                               ? t('workspace.phase1ResubmitReview')
@@ -498,25 +561,51 @@ export default function ApprovalHubPage({ projectId, readOnly = false }) {
         submitLabel={noteDialog?.submitLabel}
         onSubmit={(note) => {
           if (!noteDialog) return;
-          if (noteDialog.kind === 'set_reject') {
+          const pending = noteDialog;
+          setNoteDialog(null);
+          if (pending.kind === 'set_advance') {
             setTransitionMut.mutate({
-              setId: noteDialog.setId,
+              setId: pending.setId,
+              toStatus: pending.toStatus,
+              note,
+            });
+            return;
+          }
+          if (pending.kind === 'artifact_advance') {
+            transitionMut.mutate({
+              id: pending.artifactId,
+              toStatus: pending.toStatus,
+              note,
+            });
+            return;
+          }
+          if (pending.kind === 'artifact_bulk') {
+            bulkMut.mutate({
+              fromStatus: pending.fromStatus,
+              toStatus: pending.toStatus,
+              note,
+            });
+            return;
+          }
+          if (pending.kind === 'set_reject') {
+            setTransitionMut.mutate({
+              setId: pending.setId,
               toStatus: 'rejected',
               note,
             });
             return;
           }
-          if (noteDialog.kind === 'artifact_changes') {
+          if (pending.kind === 'artifact_changes') {
             transitionMut.mutate({
-              id: noteDialog.artifactId,
+              id: pending.artifactId,
               toStatus: 'changes_requested',
               note,
             });
             return;
           }
-          if (noteDialog.kind === 'artifact_reject') {
+          if (pending.kind === 'artifact_reject') {
             transitionMut.mutate({
-              id: noteDialog.artifactId,
+              id: pending.artifactId,
               toStatus: 'rejected',
               note,
             });

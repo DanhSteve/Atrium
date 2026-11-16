@@ -17,6 +17,7 @@ const {
 } = require('./gateReviewCommands');
 const { isReviewComplete, computeReviewSummary } = require('./review');
 const { materializeSrsDraft } = require('./approvedSrsVersionManifest');
+const { canReusePrematureApprovedSubmission } = require('./gate1ApproveRecovery');
 
 /**
  * @returns {Promise<{ review: object, created: boolean }>}
@@ -325,8 +326,9 @@ async function applyGate1TrustOnSubmit({
 /**
  * Load active GateSubmission for PO approve.
  * Heals stale pack pointer (withdrawn / missing) by reviewId or latest ACTIVE.
+ * @param {{ recoverPrematureApproved?: boolean }} [options]
  */
-async function loadActiveGateSubmission(pack, organizationId) {
+async function loadActiveGateSubmission(pack, organizationId, options = {}) {
   const packId = pack._id || pack.id;
   const submissionId = pack?.aiAnalysis?.gate1?.activeSubmissionId;
   if (submissionId) {
@@ -353,13 +355,28 @@ async function loadActiveGateSubmission(pack, organizationId) {
   }
 
   // Last resort: latest ACTIVE for this pack (pointer lost after failed re-submit)
-  return GateSubmission.findOne({
+  const latestActive = await GateSubmission.findOne({
     packId,
     organizationId,
     status: 'ACTIVE',
   })
     .sort({ sequenceNo: -1 })
     .lean();
+  if (latestActive) return latestActive;
+
+  if (
+    options.recoverPrematureApproved &&
+    canReusePrematureApprovedSubmission(pack?.status) &&
+    submissionId
+  ) {
+    return GateSubmission.findOne({
+      submissionId: String(submissionId),
+      packId,
+      organizationId,
+      status: 'APPROVED',
+    }).lean();
+  }
+  return null;
 }
 
 function isGate1SubmissionRequiredEnabled(env = process.env) {

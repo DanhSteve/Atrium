@@ -5,6 +5,7 @@
  */
 
 const { assembleContext } = require('./assembleContext');
+const { reportHowToolActivity } = require('../orchestration/howActivityProgress');
 
 const SLOT_BY_PURPOSE = Object.freeze({
   WBS_GENERATION: 'stories',
@@ -479,6 +480,15 @@ function scopeContainerTasksByContext(container, layer) {
 }
 
 async function assembleHowToolContext(opts = {}) {
+  await reportHowToolActivity('context');
+  try {
+    return await assembleHowToolContextBody(opts);
+  } finally {
+    await reportHowToolActivity('call_tool');
+  }
+}
+
+async function assembleHowToolContextBody(opts = {}) {
   const pack = opts.pack || {};
   const snapshot = opts.snapshot || null;
   const scope = runScope(pack, snapshot);

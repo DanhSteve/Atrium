@@ -21,7 +21,7 @@ const { dispatchWbsChunk } = require('./wbsChunkDispatcher');
 const { processWbsChunk } = require('./processWbsChunk');
 const { publishWbsChunkDeadLetter } = require('./wbsChunkPublisher');
 const { reconcileWbsChunks } = require('./wbsChunkReconcile');
-const { filterStoriesForChunkFr } = require('../engines/buildWbsChunkSemantic');
+const { filterStoriesForChunkFr, semanticForWbsChunk } = require('../engines/buildWbsChunkSemantic');
 
 function lastWrite() {
   return Annotation();
@@ -69,7 +69,7 @@ async function planChunks(state, config) {
         stories: slimStories.length ? slimStories : state.stories || [],
         epics: state.epics || [],
         features: state.features || [],
-        semantic: state.semantic || null,
+        semantic: semanticForWbsChunk(state.semantic, slice),
         roleAllowList: state.roleAllowList || null,
         localeInstruction: state.localeInstruction || '',
         idPrefix,

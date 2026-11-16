@@ -35,22 +35,30 @@ import {
   splitNavSectionItems,
 } from '../../config/adminDomainsConfig';
 import { useShellLayout } from '../../context/ShellLayoutContext';
+import { useWorkspaceSuite, SUITE } from '../../context/WorkspaceSuiteContext';
 import { useAppStrings } from '../../locales/appStrings';
 import useCompanyAdminAccess from '../../hooks/useCompanyAdminAccess';
 import { useEffectiveMasterGrants } from '../../hooks/useEffectiveMasterGrants';
 import { useAdminNavLoading } from '../../hooks/useAdminShellLoading';
 import useOrgStructureLevels from '../../hooks/useOrgStructureLevels';
 import {
+  canActAdmin,
   filterAdminDomainByGrant,
   firstAllowedAdminLeafPath,
   listAdminDomainsForActor,
+  RBAC_GRANT,
 } from '../../config/rbacUiGrantMap';
 import OrgStructureSetupModal from '../../features/adminOrgStructure/OrgStructureSetupModal';
 import SidebarPositionFooter from './SidebarPositionFooter';
+import { motion } from 'motion/react';
 import NavCollapse from '../../motion/NavCollapse';
 import { VH_NAV_CHEVRON } from '../../motion/classes';
-import useMotionPresence from '../../motion/useMotionPresence';
-import { VH_MOTION_BASE_MS } from '../../motion/tokens';
+import MotionPresence from '../../motion/primitives/MotionPresence';
+import MotionMenu from '../../motion/primitives/MotionMenu';
+import { motionPopover } from '../../motion/overlayMotion';
+import { getDefaultPathForSuite } from '../../utils/suitePathUtils';
+import { surfaceAdminPath } from '../../utils/adminManagePath';
+
 import {
   FIGMA_SIDEBAR,
   FIGMA_SIDEBAR_COLLAPSED,
@@ -60,6 +68,7 @@ import {
   FIGMA_SIDEBAR_NAV,
   FIGMA_SIDEBAR_SECTION_LABEL,
   FIGMA_SIDEBAR_SUITE_STRIP,
+  SUITE_COLORS,
   figmaNavItemBg,
   figmaNavItemClass,
 } from './figmaShellClasses';
@@ -116,9 +125,13 @@ function AdminDomainPicker({ domains, selectedDomain, onSelect }) {
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-haspopup="listbox"
-        className="flex w-full items-center gap-2 rounded-lg border border-red-500/25 bg-[#0f0a12] py-2 pl-2.5 pr-2 text-left outline-none transition hover:border-red-500/40 focus:border-red-500/50 focus:ring-1 focus:ring-red-500/30"
+        className="flex w-full items-center gap-2 rounded-lg border bg-[#0f0a12] py-2 pl-2.5 pr-2 text-left outline-none transition focus:ring-1"
+        style={{
+          borderColor: 'var(--admin-suite-accent-border)',
+          boxShadow: open ? '0 0 0 1px var(--admin-suite-accent-border)' : undefined,
+        }}
       >
-        <Icon size={14} className="shrink-0 text-red-400" aria-hidden />
+        <Icon size={14} className="shrink-0" style={{ color: ADMIN_COLOR }} aria-hidden />
         <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-white/90">
           {selectedDomain ? t(selectedDomain.labelKey) : t('adminDomains.allDomains')}
         </span>
@@ -143,12 +156,10 @@ function AdminDomainPicker({ domains, selectedDomain, onSelect }) {
 }
 
 function AdminDomainPickerMenu({ open, domains, selectedDomain, onSelect, onClose, t, anchorRef }) {
-  const { mounted, phase } = useMotionPresence(open, { durationMs: VH_MOTION_BASE_MS });
   const [menuBox, setMenuBox] = useState(null);
 
   useEffect(() => {
     if (!open || !anchorRef?.current) {
-      setMenuBox(null);
       return undefined;
     }
     const update = () => {
@@ -169,23 +180,38 @@ function AdminDomainPickerMenu({ open, domains, selectedDomain, onSelect, onClos
     };
   }, [open, anchorRef]);
 
-  if (!mounted || typeof document === 'undefined' || !menuBox) return null;
+  if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <>
+    <MotionPresence open={Boolean(open && menuBox)}>
+      <motion.div
+        key="admin-domain-picker"
+        className="fixed inset-0 z-[260] vh-motion-respect"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+      >
       <button
         type="button"
         aria-label={t('common.close')}
-        className="fixed inset-0 z-[260] cursor-default bg-black/40"
+        className="absolute inset-0 cursor-default bg-black/20"
         onClick={onClose}
       />
-      <div
+      <motion.div
         role="listbox"
-        data-motion-phase={phase || 'enter'}
-        style={{ top: menuBox.top, left: menuBox.left, width: menuBox.width }}
-        className="fixed z-[270] max-h-[min(16rem,42vh)] overflow-y-auto rounded-lg border border-red-500/30 bg-[#12080A] py-1 shadow-[0_12px_32px_rgba(0,0,0,0.65)] vh-presence-overlay vh-motion-respect"
+        style={
+          menuBox
+            ? {
+                top: menuBox.top,
+                left: menuBox.left,
+                width: menuBox.width,
+                borderColor: 'var(--admin-suite-accent-border)',
+              }
+            : undefined
+        }
+        className="fixed z-[270] max-h-[min(16rem,42vh)] overflow-y-auto rounded-lg border bg-[#0b1220] py-1 shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+        {...motionPopover}
       >
-        <div className="vh-presence-panel px-0 py-0 shadow-none border-0 bg-transparent rounded-none max-h-none">
           {domains.map((domain) => {
             const DomainItemIcon = DOMAIN_ICONS[domain.icon] || LayoutGrid;
             const active = domain.id === selectedDomain?.id;
@@ -201,33 +227,35 @@ function AdminDomainPickerMenu({ open, domains, selectedDomain, onSelect, onClos
                 }}
                 className={`flex w-full items-center gap-2 px-2.5 py-2 text-left text-[0.8125rem] transition duration-fast ease-enterprise motion-reduce:transition-none ${
                   active
-                    ? 'bg-red-500/20 font-medium text-red-100'
+                    ? 'font-medium text-white'
                     : 'text-white/80 hover:bg-white/[0.06] hover:text-white'
                 }`}
+                style={active ? { background: 'var(--admin-suite-accent-soft)' } : undefined}
               >
                 <DomainItemIcon
                   size={14}
-                  className={`shrink-0 ${active ? 'text-red-400' : 'text-white/45'}`}
+                  className="shrink-0"
+                  style={{ color: active ? ADMIN_COLOR : 'rgba(255,255,255,0.45)' }}
                   aria-hidden
                 />
                 <span className="truncate">{t(domain.labelKey)}</span>
               </button>
             );
           })}
-        </div>
-      </div>
-    </>,
+      </motion.div>
+      </motion.div>
+    </MotionPresence>,
     document.body
   );
 }
 
-function AdminNavItem({ item, collapsed, isActive, badge = 0, onNavigate }) {
+function AdminNavItem({ item, collapsed, isActive, badge = 0, onNavigate, href }) {
   const { t } = useAppStrings();
   const label = t(item.labelKey);
 
   return (
     <Link
-      to={item.path}
+      to={href || item.path}
       onClick={() => {
         if (!isActive) onNavigate?.();
       }}
@@ -236,7 +264,8 @@ function AdminNavItem({ item, collapsed, isActive, badge = 0, onNavigate }) {
       title={collapsed ? label : undefined}
     >
       <span
-        className={`h-[6px] w-[6px] shrink-0 rounded-full ${isActive ? 'bg-red-400' : 'bg-white/25'}`}
+        className="h-[6px] w-[6px] shrink-0 rounded-full"
+        style={{ background: isActive ? ADMIN_COLOR : 'rgba(255,255,255,0.25)' }}
         aria-hidden
       />
       {!collapsed ? (
@@ -258,7 +287,7 @@ function AdminNavItem({ item, collapsed, isActive, badge = 0, onNavigate }) {
   );
 }
 
-function AdminNavActionGroup({ items, labelKey, collapsed, isActivePath, badgeForItem, onNavigate }) {
+function AdminNavActionGroup({ items, labelKey, collapsed, isActivePath, badgeForItem, onNavigate, hrefOf }) {
   const { t } = useAppStrings();
   const rootRef = useRef(null);
   const listId = useId();
@@ -300,7 +329,8 @@ function AdminNavActionGroup({ items, labelKey, collapsed, isActivePath, badgeFo
         title={collapsed ? label : undefined}
       >
         <span
-          className={`h-[6px] w-[6px] shrink-0 rounded-full ${hasActive ? 'bg-red-400' : 'bg-white/25'}`}
+          className="h-[6px] w-[6px] shrink-0 rounded-full"
+          style={{ background: hasActive ? ADMIN_COLOR : 'rgba(255,255,255,0.25)' }}
           aria-hidden
         />
         {!collapsed ? (
@@ -317,30 +347,39 @@ function AdminNavActionGroup({ items, labelKey, collapsed, isActivePath, badgeFo
         ) : null}
       </button>
       {collapsed ? (
-        open ? (
-          <div
-            id={listId}
-            className="absolute left-full top-0 z-40 ml-1 min-w-[11rem] rounded-lg border border-red-500/30 bg-[#12080A] py-1 shadow-[0_12px_32px_rgba(0,0,0,0.65)] motion-safe:animate-fade-in-fast"
-          >
-            {items.map((item) => (
-              <AdminNavItem
-                key={item.id}
-                item={item}
-                collapsed={false}
-                isActive={isActivePath(item)}
-                badge={badgeForItem(item)}
-                onNavigate={onNavigate}
-              />
-            ))}
-          </div>
-        ) : null
+        <MotionMenu
+          open={open}
+          menuKey={`admin-rail-flyout-${listId}`}
+          id={listId}
+          role="navigation"
+          className="absolute left-full top-0 z-40 ml-1 min-w-[11rem] rounded-lg border bg-[#0b1220] py-1 shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+          style={{ borderColor: 'var(--admin-suite-accent-border)' }}
+        >
+          {items.map((item) => (
+            <AdminNavItem
+              key={item.id}
+              item={item}
+              href={hrefOf?.(item.path) || item.path}
+              collapsed={false}
+              isActive={isActivePath(item)}
+              badge={badgeForItem(item)}
+              onNavigate={onNavigate}
+            />
+          ))}
+        </MotionMenu>
       ) : (
-        <NavCollapse open={open} id={listId} className="mb-1 ml-1.5 border-l border-red-500/20 pl-1">
+        <NavCollapse
+          open={open}
+          id={listId}
+          className="mb-1 ml-1.5 border-l pl-1"
+          style={{ borderColor: 'var(--admin-suite-accent-border)' }}
+        >
           <div className="mt-0.5 space-y-px">
             {items.map((item) => (
               <AdminNavItem
                 key={item.id}
                 item={item}
+                href={hrefOf?.(item.path) || item.path}
                 collapsed={false}
                 isActive={isActivePath(item)}
                 badge={badgeForItem(item)}
@@ -354,7 +393,7 @@ function AdminNavActionGroup({ items, labelKey, collapsed, isActivePath, badgeFo
   );
 }
 
-function renderNavRows({ items, collapsed, isActivePath, badgeForItem, onNavigate }) {
+function renderNavRows({ items, collapsed, isActivePath, badgeForItem, onNavigate, hrefOf }) {
   return splitNavSectionItems(items).map((row) => {
     if (row.type === 'group') {
       return (
@@ -366,6 +405,7 @@ function renderNavRows({ items, collapsed, isActivePath, badgeForItem, onNavigat
           isActivePath={isActivePath}
           badgeForItem={badgeForItem}
           onNavigate={onNavigate}
+          hrefOf={hrefOf}
         />
       );
     }
@@ -373,6 +413,7 @@ function renderNavRows({ items, collapsed, isActivePath, badgeForItem, onNavigat
       <AdminNavItem
         key={row.item.id}
         item={row.item}
+        href={hrefOf?.(row.item.path) || row.item.path}
         collapsed={collapsed}
         isActive={isActivePath(row.item)}
         badge={badgeForItem(row.item)}
@@ -391,6 +432,7 @@ function AdminNavSectionGroup({
   isActivePath,
   badgeForItem,
   onNavigate,
+  hrefOf,
 }) {
   const { t } = useAppStrings();
   const hasActive = section.items.some((item) => isActivePath(item));
@@ -401,7 +443,7 @@ function AdminNavSectionGroup({
         {!collapsed && section.labelKey ? (
           <div className={FIGMA_SIDEBAR_SECTION_LABEL}>{t(section.labelKey)}</div>
         ) : null}
-        {renderNavRows({ items: section.items, collapsed, isActivePath, badgeForItem, onNavigate })}
+        {renderNavRows({ items: section.items, collapsed, isActivePath, badgeForItem, onNavigate, hrefOf })}
       </div>
     );
   }
@@ -414,10 +456,9 @@ function AdminNavSectionGroup({
           onClick={onToggle}
           aria-expanded={isExpanded}
           className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-2 text-left transition ${
-            hasActive
-              ? 'bg-red-500/15 text-red-200'
-              : 'text-white/50 hover:bg-white/[0.05] hover:text-white/75'
+            hasActive ? 'text-white' : 'text-white/50 hover:bg-white/[0.05] hover:text-white/75'
           }`}
+          style={hasActive ? { background: 'var(--admin-suite-accent-soft)' } : undefined}
         >
           <span className="text-[0.625rem] font-bold uppercase tracking-[0.08em]">{t(section.labelKey)}</span>
           <ChevronDown
@@ -429,25 +470,32 @@ function AdminNavSectionGroup({
       ) : null}
       <NavCollapse
         open={Boolean(isExpanded && !collapsed)}
-        className="mb-1 ml-1.5 border-l border-red-500/20 pl-1"
+        className="mb-1 ml-1.5 border-l pl-1"
+        style={{ borderColor: 'var(--admin-suite-accent-border)' }}
       >
         <div className="mt-0.5 space-y-px">
-          {renderNavRows({ items: section.items, collapsed, isActivePath, badgeForItem, onNavigate })}
+          {renderNavRows({ items: section.items, collapsed, isActivePath, badgeForItem, onNavigate, hrefOf })}
         </div>
       </NavCollapse>
     </div>
   );
 }
 
-export default function AdminNavigationSidebar() {
+export default function AdminNavigationSidebar({ surface = 'admin' } = {}) {
   const { t } = useAppStrings();
   const location = useLocation();
   const navigate = useNavigate();
   const { mobileNavOpen, closeMobileNav } = useShellLayout();
   const { markNavigating } = useAdminNavLoading();
+  const { navigateToSuite } = useWorkspaceSuite();
   const { isSystemAdmin, orgId, adminSuiteNav } = useCompanyAdminAccess();
+  const manageSurface = surface === 'manage';
+  const hrefOf = useCallback(
+    (path) => surfaceAdminPath(path || '/admin', manageSurface ? 'manage' : 'admin'),
+    [manageSurface]
+  );
   const adminSuiteLabel = t(adminSuiteNav.labelKey);
-  const adminSuitePath = adminSuiteNav.path || '/admin';
+  const adminSuitePath = hrefOf(adminSuiteNav.path || '/admin');
   const { hasGrant, scopeOf } = useEffectiveMasterGrants(orgId);
 
   const [collapsed, setCollapsed] = useState(() => {
@@ -457,7 +505,12 @@ export default function AdminNavigationSidebar() {
       return false;
     }
   });
+  const [showSuitePicker, setShowSuitePicker] = useState(false);
   const [expandedSectionByDomain, setExpandedSectionByDomain] = useState({});
+  const allowedSuites = useMemo(
+    () => (manageSurface ? ['communicate', 'company', 'projects', 'manage'] : ['admin']),
+    [manageSurface]
+  );
 
   const grantCtx = useMemo(
     () => ({ hasGrant, scopeOf, isSystemAdmin: Boolean(isSystemAdmin) }),
@@ -481,13 +534,25 @@ export default function AdminNavigationSidebar() {
     }
   });
 
+  const canViewStructure = canActAdmin(RBAC_GRANT.STRUCTURE_VIEW, grantCtx);
+  const canUpdateStructure = canActAdmin(RBAC_GRANT.STRUCTURE_UPDATE, grantCtx);
+
   const {
     schemaLevels: orgStructureLevels,
     setupCompleted: orgStructureSetupCompleted,
+    error: orgStructureLevelsError,
+    isForbidden: orgStructureLevelsForbidden,
     reload: reloadOrgStructureLevels,
   } = useOrgStructureLevels(orgId, {
-    enabled: Boolean(orgId) && selectedDomainId === 'org-structure',
+    // Không gọi API levels khi thiếu structure.view (tránh 403 ồn + modal giả).
+    enabled: Boolean(orgId) && selectedDomainId === 'org-structure' && canViewStructure,
   });
+
+  // Thiếu view / 403: coi như đã qua bước setup để lọc section (dept vẫn hiện theo grant).
+  const orgStructureFilterSetupCompleted =
+    !canViewStructure || orgStructureLevelsForbidden || Boolean(orgStructureLevelsError)
+      ? true
+      : orgStructureSetupCompleted === true;
 
   const enrichDomain = useCallback(
     (raw) => {
@@ -495,12 +560,12 @@ export default function AdminNavigationSidebar() {
       const leveled =
         raw.id === 'org-structure'
           ? applyOrgLevelFilterToDomain(raw, orgStructureLevels, {
-              setupCompleted: orgStructureSetupCompleted === true,
+              setupCompleted: orgStructureFilterSetupCompleted,
             })
           : raw;
       return filterAdminDomainByGrant(leveled, grantCtx);
     },
-    [orgStructureLevels, orgStructureSetupCompleted, grantCtx]
+    [orgStructureLevels, orgStructureFilterSetupCompleted, grantCtx]
   );
 
   /** Cùng nguồn với Trung tâm quản trị — domain còn mục sau lọc grant. */
@@ -510,13 +575,13 @@ export default function AdminNavigationSidebar() {
         visibleDomains.map((raw) =>
           raw.id === 'org-structure'
             ? applyOrgLevelFilterToDomain(raw, orgStructureLevels, {
-                setupCompleted: orgStructureSetupCompleted === true,
+                setupCompleted: orgStructureFilterSetupCompleted,
               })
             : raw
         ),
         grantCtx
       ),
-    [visibleDomains, orgStructureLevels, orgStructureSetupCompleted, grantCtx]
+    [visibleDomains, orgStructureLevels, orgStructureFilterSetupCompleted, grantCtx]
   );
 
   useEffect(() => {
@@ -542,9 +607,9 @@ export default function AdminNavigationSidebar() {
     if (!raw) return raw;
     if (raw.id !== 'org-structure') return raw;
     return applyOrgLevelFilterToDomain(raw, orgStructureLevels, {
-      setupCompleted: orgStructureSetupCompleted === true,
+      setupCompleted: orgStructureFilterSetupCompleted,
     });
-  }, [visibleDomains, selectedDomainId, orgStructureLevels, orgStructureSetupCompleted]);
+  }, [visibleDomains, selectedDomainId, orgStructureLevels, orgStructureFilterSetupCompleted, selectableDomains]);
 
   const isActivePath = (item) => {
     const base = String(item.path || '').split('?')[0].replace(/\/+$/, '');
@@ -572,7 +637,10 @@ export default function AdminNavigationSidebar() {
     const next = !collapsed;
     setCollapsed(next);
     localStorage.setItem(COLLAPSE_KEY, JSON.stringify(next));
+    if (next) setShowSuitePicker(false);
   };
+
+  const suitePickerOpen = manageSurface && showSuitePicker && !collapsed;
 
   const handleDomainSelect = useCallback(
     (domain) => {
@@ -582,9 +650,9 @@ export default function AdminNavigationSidebar() {
       if (normalizeAdminPath(leafPath) !== currentPath) {
         markNavigating();
       }
-      navigate(leafPath);
+      navigate(hrefOf(leafPath));
     },
-    [currentPath, grantCtx, markNavigating, navigate]
+    [currentPath, grantCtx, hrefOf, markNavigating, navigate]
   );
 
   const toggleNavSection = (sectionId) => {
@@ -616,8 +684,11 @@ export default function AdminNavigationSidebar() {
         />
       ) : null}
       <div
-        className={`${FIGMA_SIDEBAR} ${widthClass} fixed inset-y-0 left-0 z-[250] transform border-r-[#EF444422] transition-transform duration-200 ease-enterprise lg:relative lg:z-30 lg:translate-x-0 ${sidebarTranslate}`}
-        style={{ background: 'linear-gradient(180deg, #12080A 0%, #0D0D1A 55%, #0A0A14 100%)' }}
+        className={`${FIGMA_SIDEBAR} ${widthClass} fixed inset-y-0 left-0 z-[250] transform border-r transition-transform duration-200 ease-enterprise lg:relative lg:z-30 lg:translate-x-0 ${sidebarTranslate}`}
+        style={{
+          borderRightColor: 'var(--admin-suite-accent-border)',
+          background: 'linear-gradient(180deg, #0b1220 0%, #0D0D1A 55%, #0A0A14 100%)',
+        }}
       >
         <div className={`relative ${FIGMA_SIDEBAR_SUITE_STRIP}`}>
           <div
@@ -625,25 +696,53 @@ export default function AdminNavigationSidebar() {
           >
             {!collapsed ? (
               <>
-                <Link
-                  to={adminSuitePath}
-                  onClick={() => {
-                    if (currentPath !== adminSuitePath) markNavigating();
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 py-1 transition hover:opacity-90"
-                  style={{
-                    background: `${ADMIN_COLOR}18`,
-                    borderColor: `${ADMIN_COLOR}22`,
-                  }}
-                >
-                  <div className="h-[5px] w-[5px] shrink-0 rounded-full" style={{ background: ADMIN_COLOR }} />
-                  <span
-                    className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-left text-[0.6875rem] font-bold uppercase tracking-wider"
-                    style={{ color: ADMIN_COLOR }}
+                {manageSurface ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowSuitePicker((s) => !s)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 transition"
+                    style={{
+                      background: `${ADMIN_COLOR}18`,
+                      borderColor: `${ADMIN_COLOR}22`,
+                    }}
+                    aria-haspopup="menu"
+                    aria-expanded={suitePickerOpen}
+                    title={t('nav.switchSuite')}
                   >
-                    {adminSuiteLabel}
-                  </span>
-                </Link>
+                    <div className="h-[5px] w-[5px] shrink-0 rounded-full" style={{ background: ADMIN_COLOR }} />
+                    <span
+                      className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-left text-[0.6875rem] font-bold uppercase tracking-wider"
+                      style={{ color: ADMIN_COLOR }}
+                    >
+                      {adminSuiteLabel}
+                    </span>
+                    <ChevronsRight
+                      size={12}
+                      className={`${VH_NAV_CHEVRON} ${suitePickerOpen ? 'rotate-90' : 'rotate-0'}`}
+                      style={{ color: ADMIN_COLOR }}
+                    />
+                  </button>
+                ) : (
+                  <Link
+                    to={adminSuitePath}
+                    onClick={() => {
+                      if (currentPath !== normalizeAdminPath(adminSuitePath)) markNavigating();
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 py-1 transition hover:opacity-90"
+                    style={{
+                      background: `${ADMIN_COLOR}18`,
+                      borderColor: `${ADMIN_COLOR}22`,
+                    }}
+                  >
+                    <div className="h-[5px] w-[5px] shrink-0 rounded-full" style={{ background: ADMIN_COLOR }} />
+                    <span
+                      className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-left text-[0.6875rem] font-bold uppercase tracking-wider"
+                      style={{ color: ADMIN_COLOR }}
+                    >
+                      {adminSuiteLabel}
+                    </span>
+                  </Link>
+                )}
                 <button
                   type="button"
                   onClick={toggleCollapsed}
@@ -671,6 +770,72 @@ export default function AdminNavigationSidebar() {
               </button>
             )}
           </div>
+
+          <MotionPresence open={suitePickerOpen}>
+            <motion.div
+              key="manage-suite-picker"
+              className="absolute left-2 right-2 top-[calc(100%+4px)] z-[200] overflow-hidden rounded-xl border border-white/10 bg-[#0D0D1A] shadow-2xl vh-motion-respect"
+              role="menu"
+              {...motionPopover}
+            >
+              <div className="px-2.5 pb-1 pt-2 text-[0.575rem] font-bold uppercase tracking-widest text-white/25">
+                {t('nav.chooseSpace')}
+              </div>
+              {allowedSuites.map((sId) => {
+                const isCurrent = sId === 'manage';
+                const labels = {
+                  label: sId === 'manage' ? adminSuiteLabel : t(`nav.suite.${sId}.label`),
+                  sublabel: t(`nav.suite.${sId}.sublabel`),
+                };
+                const sc = SUITE_COLORS[sId] || ADMIN_COLOR;
+                return (
+                  <button
+                    key={sId}
+                    type="button"
+                    onClick={() => {
+                      const suiteMap = {
+                        communicate: SUITE.COMMUNICATE,
+                        company: SUITE.COMPANY,
+                        projects: SUITE.PROJECTS,
+                        manage: SUITE.MANAGE,
+                      };
+                      const targetSuite = suiteMap[sId];
+                      const path =
+                        sId === 'manage' ? adminSuitePath : getDefaultPathForSuite(targetSuite);
+                      navigateToSuite(targetSuite, { path });
+                      setShowSuitePicker(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 border-none px-3 py-2 text-left transition duration-fast ease-enterprise motion-reduce:transition-none"
+                    style={{
+                      background: isCurrent ? `${sc}18` : 'transparent',
+                      borderLeft: `3px solid ${isCurrent ? sc : 'transparent'}`,
+                    }}
+                  >
+                    <div
+                      className="h-[7px] w-[7px] shrink-0 rounded-full"
+                      style={{ background: sc, boxShadow: isCurrent ? `0 0 6px ${sc}` : 'none' }}
+                    />
+                    <div>
+                      <div
+                        className="text-[0.7812rem]"
+                        style={{
+                          fontWeight: isCurrent ? 700 : 500,
+                          color: isCurrent ? sc : 'rgba(255,255,255,0.6)',
+                        }}
+                      >
+                        {labels.label}
+                      </div>
+                      <div className="text-[0.625rem] text-white/25">{labels.sublabel}</div>
+                    </div>
+                    {isCurrent ? (
+                      <ChevronsRight size={11} className="ml-auto" style={{ color: sc }} />
+                    ) : null}
+                  </button>
+                );
+              })}
+              <div className="h-1.5" />
+            </motion.div>
+          </MotionPresence>
         </div>
 
         <nav className={`${FIGMA_SIDEBAR_NAV} relative`}>
@@ -695,18 +860,9 @@ export default function AdminNavigationSidebar() {
               isActivePath={isActivePath}
               badgeForItem={badgeForItem}
               onNavigate={markNavigating}
+              hrefOf={hrefOf}
             />
           ))}
-
-          {!collapsed && !isSystemAdmin ? (
-            <Link
-              to="/collaborate/workspaces"
-              onClick={() => markNavigating()}
-              className="mt-2 block rounded-lg border border-dashed border-white/10 px-2.5 py-2 text-[0.75rem] text-white/45 transition hover:border-white/20 hover:text-white/70"
-            >
-              {t('companyAdmin.backToWork')}
-            </Link>
-          ) : null}
         </nav>
 
         <div className={FIGMA_SIDEBAR_FOOTER}>
@@ -716,7 +872,14 @@ export default function AdminNavigationSidebar() {
 
       <OrgStructureSetupModal
         orgId={orgId}
-        open={Boolean(orgId) && selectedDomainId === 'org-structure' && orgStructureSetupCompleted === false}
+        open={
+          Boolean(orgId) &&
+          selectedDomainId === 'org-structure' &&
+          canViewStructure &&
+          canUpdateStructure &&
+          !orgStructureLevelsError &&
+          orgStructureSetupCompleted === false
+        }
         onCompleted={async (payload) => {
           const levels = Array.isArray(payload?.levels) ? payload.levels : [];
           await reloadOrgStructureLevels();
@@ -725,7 +888,7 @@ export default function AdminNavigationSidebar() {
           const firstItem = filtered?.sections?.flatMap((s) => s.items || []).find((item) => item?.path);
           if (firstItem?.path) {
             markNavigating();
-            navigate(firstItem.path);
+            navigate(hrefOf(firstItem.path));
           }
         }}
       />

@@ -78,7 +78,7 @@ function buildProjections(opts = {}) {
       projections.fr ||
       (opts.proposalFragment
         ? { proposalFragment: opts.proposalFragment }
-        : { items: pack.functionalRequirements || opts.existingFrItems || [] }),
+        : { items: [] }),
     uc: projections.uc || { rows: pack.useCases },
     data: projections.data || { rows: pack.entities || pack.domainEntities },
   };

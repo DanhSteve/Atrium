@@ -272,6 +272,7 @@ async function submitRequirementPack({
   expectedRevisionIds = null,
   withdrawSubmissionId = null,
   requestId = '',
+  note = '',
 }) {
   const pack = await RequirementPack.findOne({ _id: packId, organizationId, isActive: true });
   if (!pack) {
@@ -285,6 +286,13 @@ async function submitRequirementPack({
     permission: 'requirement:submit',
     projectId: pack.projectId,
   });
+  const noteTrim = String(note || '').trim().slice(0, 2000);
+  if (!noteTrim) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi gửi Gate 1');
+    err.statusCode = 400;
+    err.errorCode = 'GATE1_NOTE_REQUIRED';
+    throw err;
+  }
 
   const {
     detectSensitiveGate1Edits,
@@ -384,6 +392,18 @@ async function submitRequirementPack({
     });
   }
 
+  {
+    const shell = pack.aiAnalysis && typeof pack.aiAnalysis === 'object' ? { ...pack.aiAnalysis } : {};
+    shell.gate1 = {
+      ...(shell.gate1 || {}),
+      baSubmitNote: noteTrim,
+      baSubmittedBy: String(userId),
+      baSubmittedAt: new Date().toISOString(),
+    };
+    pack.aiAnalysis = shell;
+    pack.markModified('aiAnalysis');
+  }
+
   pack.status = 'under_review';
   pack.submittedBy = userId;
   pack.submittedAt = new Date();
@@ -401,8 +421,8 @@ async function submitRequirementPack({
         ? 'Gate 1 cần PO xác nhận duyệt lại (BA đã sửa mục nhạy cảm)'
         : 'Gate 1 — BA đã xác nhận, chờ PO',
       content: sensitiveDetection.hasSensitiveEdit
-        ? `BA đã chỉnh: ${(sensitiveDetection.sections || []).join(', ') || 'mục nhạy cảm'}.`
-        : 'Mở tab Duyệt trên AI HITL để PO xác nhận duyệt.',
+        ? `BA đã chỉnh: ${(sensitiveDetection.sections || []).join(', ') || 'mục nhạy cảm'}. ${noteTrim}`
+        : noteTrim,
       kind: 'ai_hitl_gate1_po',
     });
   }
@@ -423,6 +443,12 @@ async function approveRequirementPack({
   if (!pack) {
     const err = new Error('Requirement pack không tồn tại');
     err.statusCode = 404;
+    throw err;
+  }
+  if (!String(note || '').trim()) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi duyệt Gate 1');
+    err.statusCode = 400;
+    err.errorCode = 'GATE1_NOTE_REQUIRED';
     throw err;
   }
   // Prefer HITL context project (FE caps) then pack link
@@ -459,18 +485,21 @@ async function approveRequirementPack({
     );
   }
 
+  // Close GateSubmission only after pack.save(). A later hard-gate (Story SoT, Gate A)
+  // must not leave the submission APPROVED while the pack is still under_review.
+  let gate1Close = null;
   // Wave A: PO must approve against active GateSubmission when srsProposal exists
   {
     const {
       loadActiveGateSubmission,
       isGate1SubmissionRequiredEnabled,
     } = require('../utils/srsProposal/gate1SubmitTrust');
-    const GateReview = require('../models/GateReview');
-    const GateSubmission = require('../models/GateSubmission');
     const proposal = pack.aiAnalysis?.analyses?.srsProposal;
     if (proposal) {
       const packLean = pack.toObject ? pack.toObject() : pack;
-      const activeSub = await loadActiveGateSubmission(packLean, organizationId);
+      const activeSub = await loadActiveGateSubmission(packLean, organizationId, {
+        recoverPrematureApproved: true,
+      });
       const required = isGate1SubmissionRequiredEnabled();
       const gate1Shell = pack.aiAnalysis?.gate1 || {};
       const hadReviewSession = Boolean(
@@ -492,8 +521,7 @@ async function approveRequirementPack({
           throw err;
         }
       } else {
-        // Stamp submission id on gate1 for Approved SRS lineage pointer (Wave A)
-        // Heal stale/missing activeSubmissionId pointer when submission was found by fallback
+        // Pointer on the pack is saved with the pack. Collection status flips after save.
         const shell = pack.aiAnalysis && typeof pack.aiAnalysis === 'object' ? { ...pack.aiAnalysis } : {};
         shell.gate1 = {
           ...(shell.gate1 || {}),
@@ -504,16 +532,10 @@ async function approveRequirementPack({
         };
         pack.aiAnalysis = shell;
         pack.markModified('aiAnalysis');
-        await GateSubmission.updateOne(
-          { submissionId: activeSub.submissionId },
-          { $set: { status: 'APPROVED' } }
-        );
-        if (activeSub.reviewId) {
-          await GateReview.updateOne(
-            { reviewId: activeSub.reviewId },
-            { $set: { status: 'APPROVED' } }
-          );
-        }
+        gate1Close = {
+          submissionId: activeSub.submissionId,
+          reviewId: activeSub.reviewId || null,
+        };
       }
     }
   }
@@ -797,6 +819,21 @@ async function approveRequirementPack({
   }
 
   await pack.save();
+
+  if (gate1Close?.submissionId) {
+    const GateReview = require('../models/GateReview');
+    const GateSubmission = require('../models/GateSubmission');
+    await GateSubmission.updateOne(
+      { submissionId: gate1Close.submissionId },
+      { $set: { status: 'APPROVED' } }
+    );
+    if (gate1Close.reviewId) {
+      await GateReview.updateOne(
+        { reviewId: gate1Close.reviewId },
+        { $set: { status: 'APPROVED' } }
+      );
+    }
+  }
 
   // DEC D8 — PO approve Gate 1 → báo BA (phase WHAT)
   if (pack.projectId) {

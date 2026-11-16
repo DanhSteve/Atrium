@@ -17,8 +17,10 @@ const HOW_TOOL_DEPENDENCIES = Object.freeze({
   RiskToolSource: Object.freeze(['WbsTool']),
   RiskToolDependency: Object.freeze(['DependencyTool']),
   ArchitectureTool: Object.freeze(['WbsTool']),
+  // Giờ leaf: sau Quality và Risk dependency, khi catalog kiểm thử đã nằm trên container.
+  EffortTool: Object.freeze(['WbsTool', 'QualityPlanTool', 'RiskToolDependency']),
   // Lịch và sprint sống trong ScheduleTool (CPM và matching gọi nội bộ).
-  ScheduleTool: Object.freeze(['DependencyTool']),
+  ScheduleTool: Object.freeze(['DependencyTool', 'EffortTool']),
   // Tên catalog cũ: không dispatch nguyên khối trước dependency.
   RiskTool: Object.freeze(['DependencyTool']),
   // ProjectPlanTool removed from ReAct — finalizePlan graph node after required sections.

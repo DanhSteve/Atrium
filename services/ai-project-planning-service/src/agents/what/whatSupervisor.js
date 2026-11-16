@@ -34,7 +34,15 @@ function isDone(state, toolName) {
   return Boolean(match && match.status === 'succeeded' && match.outputValidated === true);
 }
 
+function hasFailedTool(state) {
+  const executions = Array.isArray(state.toolExecutions) ? state.toolExecutions : [];
+  if (executions.some((item) => item && item.status === 'failed')) return true;
+  const results = Array.isArray(state.toolResults) ? state.toolResults : [];
+  return results.some((row) => row && row.error);
+}
+
 function nextLayer(state = {}) {
+  if (hasFailedTool(state)) return { nodes: [], finalize: false };
   const nodes = [];
   for (const toolName of CANONICAL_ORDER) {
     if (isDone(state, toolName)) continue;
@@ -58,4 +66,5 @@ module.exports = {
   nextLayer,
   manifestFor,
   isDone,
+  hasFailedTool,
 };

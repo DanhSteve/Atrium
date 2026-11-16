@@ -86,18 +86,22 @@ function resolveDependencyExecutionStatus(result) {
     const assessment = assessDependencyResult(result, {
       allowTaskIds: result?.meta?.analyzedTaskIds || null,
     });
-    if (assessment.status === 'incomplete') {
-      return { status: 'blocked', assessment };
-    }
     if (assessment.status === 'skipped') {
       return { status: 'skipped', assessment };
     }
-    // FAILED / INVALID / PARTIAL are terminal analysis outcomes (executionTerminal).
+    // Incomplete with no terminal flag can be retried. A terminal incomplete
+    // (0 edges, coverage gap) must not stay blocked — that reschedules the same
+    // LLM result until the graph recursion limit and cancels Risk/Effort/Schedule.
+    if (assessment.status === 'incomplete' && !assessment.executionTerminal) {
+      return { status: 'blocked', assessment };
+    }
+    // FAILED / INVALID / PARTIAL / terminal INCOMPLETE are analysis outcomes.
     // Do NOT emit TOOL_FAILED — that hard-stops HOW and blocks Risk/Schedule.
     // Schedulable edges remain optional for Schedule; analysisStatus stays for Gate2 UI.
     if (
       assessment.status === 'failed' ||
       assessment.status === 'partial' ||
+      assessment.status === 'incomplete' ||
       assessment.executionTerminal
     ) {
       return { status: 'succeeded', assessment };
@@ -164,6 +168,19 @@ function makeApplySharedNode(toolName) {
           code: ERROR_CODES.TOOL_RESULT_MISSING,
           retryable: true,
           message: `${toolName} subgraph returned undefined result`,
+        },
+      });
+    } else if (result?.ok === false && result?.error) {
+      execution = createToolExecution({
+        toolName,
+        status: 'failed',
+        attempt,
+        inputHash,
+        outputValidated: false,
+        error: {
+          code: result.error.code || ERROR_CODES.TOOL_FAILED,
+          retryable: false,
+          message: String(result.error.message || 'tool_failed'),
         },
       });
     } else if (toolName === 'DependencyTool') {
@@ -258,6 +275,9 @@ function makeApplySharedNode(toolName) {
     }
     if (state.requirementIntegrityGate != null) {
       update.requirementIntegrityGate = state.requirementIntegrityGate;
+    }
+    if (toolName === 'WhatFrTool' && execution.status === 'failed') {
+      update.stopReason = 'TOOL_FAILED';
     }
     return update;
   };
@@ -492,6 +512,7 @@ function buildWhatSectionToolSubgraph(engineId, hooks = {}) {
       engineResultsById: field(),
       semanticStatuses: field(),
       generateJsonFn: field(),
+      stopReason: field(),
     });
 
     const graph = new StateGraph(State);
@@ -511,7 +532,9 @@ function buildWhatSectionToolSubgraph(engineId, hooks = {}) {
         contextPackage: state.contextPackage || state.frOpts?.reuseContextPackage || null,
         corpus: state.corpus,
       });
+      const { frProposeFailure } = require('../semantic/frProposeFailure');
       const applied = applyFrToolToState(state, frSem);
+      const failure = frProposeFailure(frSem);
       const containerBase =
         state.container && typeof state.container === 'object' ? state.container : {};
       let containerPatch = null;
@@ -526,17 +549,30 @@ function buildWhatSectionToolSubgraph(engineId, hooks = {}) {
       return {
         ...applied,
         engineId: 'fr',
-        result: {
-          ok: true,
-          status: frSem?.status || 'run',
-          items: frSem?.items || [],
-          proposalFragment: frSem?.proposalFragment || null,
-          meta: {
-            ...(frSem?.meta || {}),
-            fromTool: WHAT_FR_TOOL,
-            pipeline: 'semantic_fr_section_v1',
-          },
-        },
+        result: failure
+          ? {
+              ok: false,
+              status: 'failed',
+              error: failure,
+              items: [],
+              proposalFragment: frSem?.proposalFragment || null,
+              meta: {
+                ...(frSem?.meta || {}),
+                fromTool: WHAT_FR_TOOL,
+                pipeline: 'semantic_fr_section_v1',
+              },
+            }
+          : {
+              ok: true,
+              status: frSem?.status || 'run',
+              items: frSem?.items || [],
+              proposalFragment: frSem?.proposalFragment || null,
+              meta: {
+                ...(frSem?.meta || {}),
+                fromTool: WHAT_FR_TOOL,
+                pipeline: 'semantic_fr_section_v1',
+              },
+            },
         containerPatch,
       };
     });
@@ -649,6 +685,7 @@ module.exports = {
   buildSecSharedAnnotations,
   makeApplySharedNode,
   isHowSecResultIncomplete,
+  resolveDependencyExecutionStatus,
   buildArchitectureToolSubgraph,
   getHowSecToolSubgraph,
   buildWhatSectionToolSubgraph,

@@ -321,8 +321,8 @@ async function transitionArtifact({ userId, projectId, artifactId, toStatus, not
     }
   }
 
-  if (isPlanningReviewNoteRequired(to) && !String(note || '').trim() && !bypass) {
-    const err = new Error('Ghi chú bắt buộc khi yêu cầu chỉnh sửa hoặc từ chối');
+  if (isPlanningReviewNoteRequired(from, to) && !String(note || '').trim() && !bypass) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi đóng dấu cổng duyệt');
     err.statusCode = 400;
     err.errorCode = 'PLANNING_NOTE_REQUIRED';
     throw err;
@@ -491,6 +491,12 @@ async function bulkTransitionArtifacts({
   const { assertGateStampSoD } = require('../utils/phase1GatePolicy');
 
   const gateNote = String(note || '').trim().slice(0, 1000);
+  if (isPlanningReviewNoteRequired(from, to) && !gateNote && !bypass) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi đóng dấu cổng duyệt');
+    err.statusCode = 400;
+    err.errorCode = 'PLANNING_NOTE_REQUIRED';
+    throw err;
+  }
   const stamp = { userId, at: new Date(), note: gateNote };
   const filter = { projectId, isActive: true, status: from };
   const k = normalizePlanningKind(kind);

@@ -42,12 +42,13 @@ export const HOW_MACRO_STEPS = Object.freeze([
     fallback: 'Engines',
     descriptionKey: 'requirements.aiHitlHowMacroDesc2',
     descriptionFallback:
-      'Running planning tools by soft dependency order. Schedule owns timeline (no separate Sequencing/Matching tools).',
+      'Running planning tools by soft dependency order. Effort estimates task hours before Schedule.',
     substeps: [
       'WbsTool',
       'DependencyTool',
       'RiskTool',
       'QualityPlanTool',
+      'EffortTool',
       'ScheduleTool',
     ],
   },
@@ -75,14 +76,14 @@ export const HOW_MONITOR_STEPS = Object.freeze(
 
 /**
  * Soft HOW tool layers — same Kahn layers as howToolDag.HOW_TOOL_DEPENDENCIES
- * (Risk ∥ Schedule after Dependency; Quality after Risk).
+ * (Effort after Quality and dependency-scoped Risk so task hours are not overwritten; Schedule last).
  * UX checklist only: ReAct may pick a subset; graph does not force whole-layer Send.
  */
 export const HOW_PLANNING_LAYERS = Object.freeze([
   Object.freeze(['WbsTool']),
-  Object.freeze(['DependencyTool']),
-  Object.freeze(['RiskTool', 'ScheduleTool']),
-  Object.freeze(['QualityPlanTool']),
+  Object.freeze(['DependencyTool', 'RiskTool', 'QualityPlanTool']),
+  Object.freeze(['EffortTool']),
+  Object.freeze(['ScheduleTool']),
 ]);
 
 /** Execution status labels for Monitor (BE toolExecutions). */
@@ -354,6 +355,11 @@ export function resolveHowActiveStepId(liveRun = null, phaseMeta = null) {
   const running = resolveHowRunningToolIds(liveRun, phaseMeta);
   if (running.length) return earliestCatalogId(running);
 
+  if (nodeLower.startsWith('context:')) {
+    const tool = nodeRaw.slice(nodeRaw.indexOf(':') + 1).trim();
+    return catalogId(tool) || tool || null;
+  }
+
   if (!nodeRaw) return null;
 
   if (SELECT_LOOP_NODES.has(nodeLower)) {
@@ -449,7 +455,27 @@ function resolveHowActivity(liveRun, state, runningToolIds = []) {
     return { kind: null, toolName: null, toolNames: [], labelKey: null };
   }
   const tool = String(liveRun?.currentTool || liveRun?.currentToolName || '').trim() || null;
-  const node = norm(liveRun?.currentNode || liveRun?.stage || '');
+  const rawNode = String(liveRun?.currentNode || liveRun?.stage || '');
+  const contextTool = rawNode.toLowerCase().startsWith('context:')
+    ? rawNode.slice(rawNode.indexOf(':') + 1).trim()
+    : '';
+  if (contextTool) {
+    const reported = (Array.isArray(liveRun?.currentToolNames) ? liveRun.currentToolNames : [])
+      .map((id) => catalogId(id) || String(id || '').trim())
+      .filter(Boolean);
+    const names = runningToolIds.length
+      ? [...runningToolIds]
+      : reported.length
+        ? reported
+        : [catalogId(contextTool) || contextTool].filter(Boolean);
+    return {
+      kind: 'context',
+      toolName: names[0] || null,
+      toolNames: names,
+      labelKey: 'requirements.aiHitlMonitorPreparingForParts',
+    };
+  }
+  const node = norm(rawNode);
   const inToolNode = !node || TOOL_ACTIVITY_NODES.has(node);
   const toolNames = runningToolIds.length ? [...runningToolIds] : inToolNode && tool ? [tool] : [];
 
@@ -538,6 +564,41 @@ function resolveHowActivity(liveRun, state, runningToolIds = []) {
 }
 
 /**
+ * True when liveRun is a newer HOW epoch than a still-stamped phase ready/completed.
+ * Covers re-run race: BE already running while pack.phase_how still says completed.
+ * False for zombie liveRun left "running" after the same phase succeeded.
+ */
+export function isLiveNewerThanCompletedHowPhase(liveRun, phaseHow) {
+  if (!liveRun || !isInFlightStatus(liveRun?.status)) return false;
+  const liveRunId = String(liveRun?.runId || '').trim();
+  const phaseRunId = String(phaseHow?.remoteRunId || phaseHow?.runId || '').trim();
+  if (liveRunId && phaseRunId && liveRunId !== phaseRunId) return true;
+  // Optimistic local clear (onHowStarted) nulls runId while status is queued/running.
+  if (!liveRunId && isInFlightStatus(liveRun?.status)) return true;
+  const liveStarted = liveRun?.startedAt ? new Date(liveRun.startedAt).getTime() : NaN;
+  const phaseEndedRaw =
+    phaseHow?.completedAt || phaseHow?.finishedAt || phaseHow?.endedAt || null;
+  const phaseEnded = phaseEndedRaw ? new Date(phaseEndedRaw).getTime() : NaN;
+  if (Number.isFinite(liveStarted) && Number.isFinite(phaseEnded) && liveStarted > phaseEnded) {
+    return true;
+  }
+  return false;
+}
+
+function resolveHowInFlightUxState(live, phase, liveRun, phaseHow, now) {
+  const maxLive = Number(WHAT_MONITOR_CONFIG.howRunMaxLiveMs) || 0;
+  if (maxLive > 0) {
+    // Wall from startedAt only — progress heartbeats must not keep a zombie clock alive.
+    const startedRaw = liveRun?.startedAt || phaseHow?.startedAt || null;
+    const startedAt = startedRaw ? new Date(startedRaw).getTime() : NaN;
+    if (Number.isFinite(startedAt) && now - startedAt > maxLive) {
+      return 'failed';
+    }
+  }
+  return live === 'queued' || phase === 'queued' ? 'queued' : 'running';
+}
+
+/**
  * Map liveRun + phase_how status → Monitor UX state.
  * incomplete/stopped ≠ failed (RULE-FE-01).
  * @param {object|null} liveRun
@@ -549,8 +610,17 @@ export function normalizeHowRunStatus(liveRun, phaseHow, now = Date.now()) {
   const live = norm(liveRun?.status);
   const phase = norm(phaseHow?.status);
   if (live === 'waiting_human' || phase === 'waiting_human') return 'waiting_human';
-  if (['ready', 'completed', 'confirmed', 'succeeded'].includes(live) ||
-      ['ready', 'completed', 'confirmed'].includes(phase)) {
+
+  const phaseSucceeded = ['ready', 'completed', 'confirmed'].includes(phase);
+  const liveSucceeded = ['ready', 'completed', 'confirmed', 'succeeded'].includes(live);
+
+  // Live in-flight wins over stale phase ready/completed (re-run / poll lag).
+  // Same-epoch zombie liveRun after phase success still falls through to succeeded.
+  if (isInFlightStatus(live) && (!phaseSucceeded || isLiveNewerThanCompletedHowPhase(liveRun, phaseHow))) {
+    return resolveHowInFlightUxState(live, phase, liveRun, phaseHow, now);
+  }
+
+  if (liveSucceeded || phaseSucceeded) {
     return 'succeeded';
   }
   // Prefer phase terminal over a stale liveRun still marked running.
@@ -568,17 +638,8 @@ export function normalizeHowRunStatus(liveRun, phaseHow, now = Date.now()) {
   ) {
     return 'finalizing';
   }
-  if (isInFlightStatus(live) || isInFlightStatus(phase)) {
-    const maxLive = Number(WHAT_MONITOR_CONFIG.howRunMaxLiveMs) || 0;
-    if (maxLive > 0) {
-      // Wall from startedAt only — progress heartbeats must not keep a zombie clock alive.
-      const startedRaw = liveRun?.startedAt || phaseHow?.startedAt || null;
-      const startedAt = startedRaw ? new Date(startedRaw).getTime() : NaN;
-      if (Number.isFinite(startedAt) && now - startedAt > maxLive) {
-        return 'failed';
-      }
-    }
-    return live === 'queued' || phase === 'queued' ? 'queued' : 'running';
+  if (isInFlightStatus(phase)) {
+    return resolveHowInFlightUxState(live, phase, liveRun, phaseHow, now);
   }
   return 'idle';
 }

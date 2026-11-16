@@ -19,6 +19,7 @@ const LAYER_NODES = Object.freeze([
   'RiskToolSource',
   'ArchitectureTool',
   'RiskToolDependency',
+  'EffortTool',
   'ScheduleTool',
 ]);
 
@@ -28,6 +29,7 @@ const REQUIRED_NODES = Object.freeze([
   'QualityPlanTool',
   'RiskToolSource',
   'RiskToolDependency',
+  'EffortTool',
   'ScheduleTool',
 ]);
 
@@ -39,6 +41,7 @@ const GRAPH_NODE = Object.freeze({
   RiskToolSource: { graphNode: 'RiskTool', plain: false, riskScope: 'source' },
   RiskToolDependency: { graphNode: 'RiskTool', plain: false, riskScope: 'dependency' },
   ArchitectureTool: { graphNode: 'ArchitectureTool', plain: false },
+  EffortTool: { graphNode: 'EffortTool', plain: false },
 });
 
 function architectureInputReady(state = {}) {
@@ -109,7 +112,7 @@ function isDone(state, nodeId) {
 function attemptsExhausted(state, nodeId) {
   const executions = Array.isArray(state.toolExecutions) ? state.toolExecutions : [];
   const failed = executions.filter((row) => {
-    if (!row || row.status !== 'failed') return false;
+    if (!row || (row.status !== 'failed' && row.status !== 'blocked')) return false;
     if (row.toolName === nodeId) return true;
     if (row.toolName === 'RiskTool' && nodeId === 'RiskToolSource' && row.riskScope === 'source') {
       return true;

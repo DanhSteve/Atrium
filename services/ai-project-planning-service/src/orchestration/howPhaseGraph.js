@@ -14,6 +14,7 @@ const {
 } = require('@langchain/langgraph');
 const { AIMessage } = require('@langchain/core/messages');
 const { nextLayer } = require('../agents/how/howSupervisor');
+const { runWithHowToolActivity } = require('./howActivityProgress');
 const { assembleContextPackageAsync } = require('../retrieval/contextAssembly');
 const { buildCorpusFromSnapshot } = require('../retrieval/buildCorpusFromSnapshot');
 const {
@@ -194,10 +195,12 @@ function buildHowEmit(state, { ready }) {
   const durationMs = Math.max(0, completedMs - startedMs);
   const startedAtIso = new Date(startedMs).toISOString();
   const completedAtIso = new Date(completedMs).toISOString();
-  const container =
+  const { joinRiskScopes } = require('./finalizePlanNode');
+  const source =
     state.container && typeof state.container === 'object'
-      ? { ...state.container }
+      ? joinRiskScopes(state.container)
       : { planning: {}, resource: {}, analyses: {}, phaseRuns: {} };
+  const container = { ...source };
   if (container.jobs != null) delete container.jobs;
   const phaseStatus = ready ? 'ready' : hardFail ? 'failed' : 'stopped';
   const phaseError = ready
@@ -347,7 +350,10 @@ function buildHowPhaseGraph(hooks = {}) {
         tool: toolName,
         tools: [toolName],
       });
-      const out = await secCompiled.invoke(state, config);
+      const out = await runWithHowToolActivity(
+        { onProgress, tool: toolName, tools: [toolName], phase: 'how' },
+        () => secCompiled.invoke(state, config)
+      );
       const {
         detectParentResultMiss,
         executionToLegacyToolResult,

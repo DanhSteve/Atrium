@@ -444,9 +444,31 @@ exports.getMyOrganizations = async (req, res, next) => {
     if (!userRef) {
       return orgUnauthorized(res);
     }
-    const memberships = await Membership.find({ user: userRef, status: 'active' })
+    let memberships = await Membership.find({ user: userRef, status: 'active' })
       .select('organization role')
       .lean();
+
+    // ?mutualWith=<userId> — chỉ org cả hai đều active (FriendChat panel; tránh N× getMembers).
+    const mutualWithRaw = String(req.query?.mutualWith || '').trim();
+    if (mutualWithRaw) {
+      const peerRef = toObjectId(mutualWithRaw);
+      if (!peerRef) {
+        return orgValidation(res, 'mutualWith không hợp lệ');
+      }
+      const myOrgIds = memberships.map((m) => m.organization).filter(Boolean);
+      if (!myOrgIds.length) {
+        return res.json({ status: 'success', data: [] });
+      }
+      const peerRows = await Membership.find({
+        user: peerRef,
+        organization: { $in: myOrgIds },
+        status: 'active',
+      })
+        .select('organization')
+        .lean();
+      const peerOrgSet = new Set(peerRows.map((r) => String(r.organization)));
+      memberships = memberships.filter((m) => peerOrgSet.has(String(m.organization)));
+    }
 
     const orgIds = memberships.map((m) => m.organization).filter(Boolean);
     const orgDocs = orgIds.length
@@ -811,6 +833,46 @@ exports.getDocumentsOverview = async (req, res, next) => {
   } catch (error) {
     const handled = orgOperationalError(res, error);
     if (handled) return handled;
+    return next(error);
+  }
+};
+
+/** Identity + placement + scope nhẹ cho sidebar / personal overview (không kèm structure tree). */
+exports.getOrgMyProfile = async (req, res, next) => {
+  try {
+    const userId = getUserId(req);
+    const { orgId } = req.params;
+    if (!userId) {
+      return orgUnauthorized(res);
+    }
+    const access = await resolveOrgAccess(userId, orgId);
+    if (!access.ok) {
+      return orgAccessDenied(res);
+    }
+
+    const { buildOrgMyProfile } = require('../services/orgMyProfile.service');
+    const {
+      weakEtagFromPayload,
+      etagMatches,
+    } = require('../utils/orgMyProfileHelpers');
+
+    const data = await buildOrgMyProfile({
+      userId,
+      orgId,
+      access,
+      include: req.query?.include,
+    });
+
+    const etag = weakEtagFromPayload(data);
+    res.set('ETag', etag);
+    res.set('Cache-Control', 'private, max-age=0, must-revalidate');
+
+    if (etagMatches(req.get('If-None-Match'), etag)) {
+      return res.status(304).end();
+    }
+
+    return res.json({ status: 'success', data });
+  } catch (error) {
     return next(error);
   }
 };

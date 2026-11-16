@@ -19,26 +19,21 @@ function run(input = {}) {
   try {
     // Prefer precomputed fragment from FR analyze
     const fragment = input.ownedSectionProjection?.proposalFragment || input.proposalFragment;
-    const existingItems =
-      input.ownedSectionProjection?.items ||
-      input.context?.pack?.functionalRequirements ||
-      input.upstreamFragments?.functionalRequirements?.items;
 
     let rawItems = [];
-    // Empty fragment.items must not block pack/upstream FR.
+    // FR list is the LLM proposal only. Sheet rows on the pack are intake, not a Gate1 FR dump.
     if (
       fragment?.section === 'functionalRequirements' &&
       Array.isArray(fragment.items) &&
       fragment.items.length
     ) {
       rawItems = fragment.items;
-    } else if (Array.isArray(existingItems) && existingItems.length) {
-      rawItems = existingItems;
     } else if (
-      Array.isArray(input.ownedSectionProjection?.rows) &&
-      input.ownedSectionProjection.rows.length
+      Array.isArray(input.ownedSectionProjection?.items) &&
+      input.ownedSectionProjection.items.length &&
+      input.ownedSectionProjection.fromProposal === true
     ) {
-      rawItems = input.ownedSectionProjection.rows;
+      rawItems = input.ownedSectionProjection.items;
     }
 
     if (!rawItems.length) {

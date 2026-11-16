@@ -83,6 +83,14 @@
   --sidebar-border: rgba(255, 255, 255, 0.06);
   --sidebar-ring: #3b82f6;
 
+  /* Suite manage/admin chrome — sync client/src/config/adminSuiteTokens.js */
+  --admin-suite-accent: #2563eb;
+  --admin-suite-accent-hover: #1d4ed8;
+  --admin-suite-accent-soft: rgba(37, 99, 235, 0.14);
+  --admin-suite-accent-border: rgba(37, 99, 235, 0.35);
+  --admin-control-radius: var(--radius-md);
+  --admin-control-focus: var(--ring);
+
   --success: #10b981;
   --success-bg: rgba(16, 185, 129, 0.1);
   --warning: #f59e0b;
@@ -155,6 +163,12 @@ html.light {
   --sidebar-accent-foreground: #93c5fd;
   --sidebar-border: rgba(255, 255, 255, 0.06);
   --sidebar-ring: #3b82f6;
+  --admin-suite-accent: #2563eb;
+  --admin-suite-accent-hover: #1d4ed8;
+  --admin-suite-accent-soft: rgba(37, 99, 235, 0.14);
+  --admin-suite-accent-border: rgba(37, 99, 235, 0.35);
+  --admin-control-radius: var(--radius-md);
+  --admin-control-focus: var(--ring);
   --success: #10b981;
   --success-bg: rgba(16, 185, 129, 0.1);
   --warning: #f59e0b;
@@ -223,6 +237,12 @@ html.dark {
   --sidebar-accent-foreground: #93c5fd;
   --sidebar-border: rgba(255, 255, 255, 0.06);
   --sidebar-ring: #60a5fa;
+  --admin-suite-accent: #60a5fa;
+  --admin-suite-accent-hover: #3b82f6;
+  --admin-suite-accent-soft: rgba(96, 165, 250, 0.16);
+  --admin-suite-accent-border: rgba(96, 165, 250, 0.4);
+  --admin-control-radius: var(--radius-md);
+  --admin-control-focus: var(--ring);
   --success: #34d399;
   --success-bg: rgba(52, 211, 153, 0.1);
   --warning: #fbbf24;
@@ -422,7 +442,14 @@ html.dark {
   }
 
   .vh-presence-popover {
-    animation: vh-fade-in var(--vh-motion-base) var(--vh-motion-ease-out) forwards;
+    transform-origin: top center;
+    animation: vh-popover-in var(--vh-motion-slow) var(--vh-motion-ease-out) forwards;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vh-presence-popover {
+      animation: vh-fade-in-fast var(--vh-motion-fast) linear forwards;
+    }
   }
 
   /* Suite sidebar submenu / accordion */
@@ -460,13 +487,16 @@ html.dark {
     border-radius: var(--radius-sm);
   }
 
-  .vh-input-focus {
+  .vh-input-focus,
+  .vh-motion-field {
     transition:
       border-color var(--vh-motion-base) var(--vh-motion-ease),
-      box-shadow var(--vh-motion-base) var(--vh-motion-ease);
+      box-shadow var(--vh-motion-base) var(--vh-motion-ease),
+      background-color var(--vh-motion-base) var(--vh-motion-ease);
   }
 
-  .vh-input-focus:focus {
+  .vh-input-focus:focus,
+  .vh-motion-field:focus {
     border-color: var(--primary);
     box-shadow: 0 0 0 3px var(--ring);
   }
@@ -574,6 +604,29 @@ html.dark {
   }
   to {
     opacity: 1;
+  }
+}
+
+/* Dropdown / popover CSS-only — đồng bộ motionPopover (opacity + y + scale) */
+@keyframes vh-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vh-popover-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
   }
 }
 

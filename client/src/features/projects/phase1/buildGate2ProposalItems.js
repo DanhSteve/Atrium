@@ -33,7 +33,7 @@ const SECTION_LABELS = {
   assignments: 'Assignments',
   schedule: 'Schedule',
   releases: 'Sprint / Release',
-  risks: 'Risks / Assumptions',
+  risks: 'Risks',
   quality: 'Quality / Testing',
 };
 
@@ -1162,22 +1162,45 @@ function diagnoseScheduleEmptyReason(container) {
 }
 
 /**
- * §9 Risk + Assumptions + Constraints.
- * HOW risks from container; assumptions/constraints rollup from Gate1 pack.
+ * Items the risk tab renders. Prefer analyses.risk; fall back to riskByScope
+ * when a blocked finalize saved scopes without publishing the joined view.
  * @param {object} container
- * @param {object|null|undefined} pack
+ * @param {object} riskAnalysis
  */
-function riskRows(container, pack) {
+function riskItemsForTab(container, riskAnalysis) {
+  if (Array.isArray(riskAnalysis.items) && riskAnalysis.items.length) return riskAnalysis.items;
+  if (Array.isArray(container?.planning?.risks) && container.planning.risks.length) {
+    return container.planning.risks;
+  }
+  const byScope = container?.analyses?.riskByScope;
+  if (!byScope || typeof byScope !== 'object') {
+    return Array.isArray(riskAnalysis.items) ? riskAnalysis.items : [];
+  }
+  const items = [];
+  for (const scope of ['source', 'dependency']) {
+    const rows = Array.isArray(byScope[scope]?.items) ? byScope[scope].items : [];
+    for (const item of rows) {
+      if (!item || typeof item !== 'object') continue;
+      items.push(item.sourceScope ? item : { ...item, sourceScope: scope });
+    }
+  }
+  items.sort((left, right) =>
+    String(left.riskId || left.title || '').localeCompare(String(right.riskId || right.title || ''))
+  );
+  return items;
+}
+
+/**
+ * HOW risks only. The screen reads analyses.risk (joined from riskByScope).
+ * @param {object} container
+ */
+function riskRows(container) {
   const riskAnalysis =
     container?.analyses?.risk && typeof container.analyses.risk === 'object'
       ? container.analyses.risk
       : {};
   const sectionSource = riskAnalysis.meta?.source || '';
-  const items = Array.isArray(riskAnalysis.items)
-    ? riskAnalysis.items
-    : Array.isArray(container?.planning?.risks)
-      ? container.planning.risks
-      : [];
+  const items = riskItemsForTab(container, riskAnalysis);
   let rows = items.map((r, i) => {
     const id = String(r.id || r.riskId || `risk-${i}`);
     const trigger = clip(r.trigger || '', 200);
@@ -1243,48 +1266,6 @@ function riskRows(container, pack) {
         band: '',
         status: 'OPEN_QUESTION',
         source: sectionSource || undefined,
-      })
-    );
-  }
-
-  const assumptions = Array.isArray(pack?.assumptions) ? pack.assumptions : [];
-  for (let i = 0; i < assumptions.length; i += 1) {
-    const a = assumptions[i];
-    if (!a || typeof a !== 'object') continue;
-    const id = String(a.externalId || a.id || `asm-${i}`);
-    const title = pickText(a.assumption, a.text, a.description, a.title, id) || id;
-    const impact = pickText(a.impactIfInvalid, a.impact);
-    rows.push(
-      withGate1Provenance({
-        logicalId: `risk:assumption:${id}`,
-        id,
-        section: 'risks',
-        sectionLabel: SECTION_LABELS.risks,
-        title,
-        summary: impact || undefined,
-        level: 'assumption',
-        band: '',
-        status: 'READY',
-      })
-    );
-  }
-
-  const constraints = Array.isArray(pack?.constraints) ? pack.constraints : [];
-  for (let i = 0; i < constraints.length; i += 1) {
-    const c = constraints[i];
-    if (!c || typeof c !== 'object') continue;
-    const id = String(c.externalId || c.id || `cst-${i}`);
-    const title = pickText(c.description, c.text, c.title, c.type, id) || id;
-    rows.push(
-      withGate1Provenance({
-        logicalId: `risk:constraint:${id}`,
-        id,
-        section: 'risks',
-        sectionLabel: SECTION_LABELS.risks,
-        title,
-        level: 'constraint',
-        band: pickText(c.type, 'constraint'),
-        status: 'READY',
       })
     );
   }
@@ -2112,7 +2093,7 @@ export function buildGate2ProposalItems({
     dependencies: dependencyRows,
     assignments: (c, p) => assignmentRows(c, { nameByUserId, t, pack: p }),
     releases: (c) => releaseRows(c, loc),
-    risks: (c, p) => riskRows(c, p),
+    risks: (c) => riskRows(c),
     quality: (c) => qualityRows(c),
   };
   for (const key of SECTION_ORDER) {

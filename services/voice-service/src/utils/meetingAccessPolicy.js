@@ -10,7 +10,7 @@ const MEETING_ERROR_CODES = Object.freeze({
   VALIDATION: 'MEETING_VALIDATION_ERROR',
 });
 
-/** Field nặng/nhạy cảm — không trả trong list toàn org (admin xem qua GET /:id/recording). */
+/** Field ghi âm/transcript còn trên document cũ — không trả trong list toàn org. */
 const MEETING_LIST_SENSITIVE_FIELDS = Object.freeze([
   'transcript',
   'transcriptChunks',
@@ -54,7 +54,7 @@ function buildMeetingListScope({ userOid, organizationId, adminLevel }) {
   };
 }
 
-/** Gọi sau khi enrich ghi âm — các cờ hasAudio/hasTranscript/hasSummary đã được tính từ những field này. */
+/** Bỏ field ghi âm còn sót trên document cũ. */
 function omitMeetingListSensitiveFields(meetings) {
   if (!Array.isArray(meetings)) return meetings;
   return meetings.map((meeting) => {

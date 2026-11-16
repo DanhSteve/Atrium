@@ -11,10 +11,9 @@ import {
   LayoutDashboard,
   MessageCircle,
   Mic,
-  Shield,
 } from 'lucide-react';
 import SidebarPositionFooter from './SidebarPositionFooter';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import useUiRole from '../../hooks/useUiRole';
 import { getRoleMeta } from '../../config/roleMeta';
 import { useWorkspace } from '../../context/WorkspaceContext';
@@ -46,15 +45,16 @@ import {
   getDefaultPathForSuite,
 } from '../../utils/suitePathUtils';
 import { COMPANY_SPACE_LEVEL } from '../../utils/companySpaceLevel';
+import { motion } from 'motion/react';
 import { VH_NAV_CHEVRON } from '../../motion/classes';
-import useMotionPresence from '../../motion/useMotionPresence';
-import { VH_MOTION_BASE_MS } from '../../motion/tokens';
+import MotionPresence from '../../motion/primitives/MotionPresence';
+import { motionPopover } from '../../motion/overlayMotion';
+
 import {
   FIGMA_SIDEBAR,
   FIGMA_SIDEBAR_COLLAPSED,
   FIGMA_SIDEBAR_EXPANDED,
   FIGMA_SIDEBAR_NAV,
-  FIGMA_SIDEBAR_SECTION_LABEL,
   FIGMA_SIDEBAR_SUITE_STRIP,
   SUITE_COLORS,
   figmaNavItemBg,
@@ -240,7 +240,6 @@ function segmentFromProp(suiteProp) {
 
 export default function FigmaNavigationSidebar({
   suite: suiteProp = 'communicate',
-  landingDemo = false,
   contextSwitch = null,
 }) {
   const [collapsed, setCollapsed] = useState(() => {
@@ -252,7 +251,6 @@ export default function FigmaNavigationSidebar({
   });
   const [showSuitePicker, setShowSuitePicker] = useState(false);
   const location = useLocation();
-  const navigate = useNavigate();
   const { t } = useAppStrings();
   const { navigateToSuite } = useWorkspaceSuite();
   const { activeWorkspace, singleOrgMode, company } = useWorkspace();
@@ -279,7 +277,7 @@ export default function FigmaNavigationSidebar({
   const { unreadCount } = useNotificationBadge({
     scope: suiteProp === 'collaborate' || suiteProp === 'company' ? 'organization' : 'personal',
     organizationId: activeOrgId,
-    enabled: !landingDemo,
+    enabled: true,
   });
   useEffect(() => {
     closeMobileNav();
@@ -312,13 +310,15 @@ export default function FigmaNavigationSidebar({
   const { role, meta } = useUiRole();
   const isSingleCompany = singleOrgMode || readSingleOrgModeFlag();
   const { isSystemAdmin, myOrgRole, canAccessHub, adminSuiteNav } = useCompanyAdminAccess();
-  // Cửa admin: systemAdmin hoặc grant opener — nhãn/path theo persona (Enterprise / Provider / HR / Audit).
-  const showAdminSuite = Boolean(canAccessHub);
+  // Suite Quản trị (/manage): grant opener — không phải system admin (system admin chỉ /admin).
+  const showManageSuite = Boolean(canAccessHub) && !isSystemAdmin;
   const adminNavLabel = t(adminSuiteNav.labelKey);
-  const adminNavPath = adminSuiteNav.path || '/admin';
+  const adminNavPath = adminSuiteNav.path || '/manage';
   const suiteLabels = {
     label:
-      suiteSegment === 'admin' ? adminNavLabel : t(`nav.suite.${suiteSegment}.label`),
+      suiteSegment === 'manage' || suiteSegment === 'admin'
+        ? adminNavLabel
+        : t(`nav.suite.${suiteSegment}.label`),
     sublabel: t(`nav.suite.${suiteSegment}.sublabel`),
   };
   // Approvers include IC project roles (TL/QA) — inbox ACL is server-side (canAct / requester)
@@ -359,7 +359,7 @@ export default function FigmaNavigationSidebar({
           icon: Bell,
           label: t('nav.notifications'),
           path: '/communicate/notifications',
-          badge: landingDemo ? 0 : unreadCount,
+          badge: unreadCount,
         },
         {
           key: 'friends',
@@ -376,17 +376,6 @@ export default function FigmaNavigationSidebar({
           badge: 0,
         },
       ];
-      if (showAdminSuite) {
-        items.push({
-          key: 'company-admin',
-          icon: Shield,
-          label: adminNavLabel,
-          externalNavigate: true,
-          onClick: () => navigate(adminNavPath),
-          path: adminNavPath,
-          badge: 0,
-        });
-      }
       return items;
     }
     if (suiteProp === 'collaborate' || suiteProp === 'company') {
@@ -427,17 +416,6 @@ export default function FigmaNavigationSidebar({
             badge: 0,
           },
         ];
-        if (showAdminSuite) {
-          items.push({
-            key: 'company-admin',
-            icon: Shield,
-            label: adminNavLabel,
-            externalNavigate: true,
-            onClick: () => navigate(adminNavPath),
-            path: adminNavPath,
-            badge: 0,
-          });
-        }
         return items;
       }
       const items = [
@@ -499,24 +477,12 @@ export default function FigmaNavigationSidebar({
           badge: 0,
         });
       }
-      if (showAdminSuite) {
-        items.push({
-          key: 'company-admin',
-          icon: Shield,
-          label: adminNavLabel,
-          externalNavigate: true,
-          onClick: () => navigate(adminNavPath),
-          path: adminNavPath,
-          badge: 0,
-        });
-      }
       return items;
     }
     return [];
   }, [
     suiteProp,
     t,
-    landingDemo,
     unreadCount,
     activeOrgId,
     spaceDeptId,
@@ -524,10 +490,6 @@ export default function FigmaNavigationSidebar({
     isTeamLevel,
     isSingleCompany,
     showApprovalInbox,
-    showAdminSuite,
-    adminNavLabel,
-    adminNavPath,
-    navigate,
   ]);
 
   const visibleNavItems = useMemo(
@@ -546,6 +508,7 @@ export default function FigmaNavigationSidebar({
       );
     }
     if (base === '/admin') return location.pathname === '/admin' || location.pathname.startsWith('/admin/');
+    if (base === '/manage') return location.pathname === '/manage' || location.pathname.startsWith('/manage/');
     if (base === '/collaborate/approvals' || base === '/company/approvals') {
       return (
         location.pathname === '/collaborate/approvals' ||
@@ -608,18 +571,16 @@ export default function FigmaNavigationSidebar({
 
   const allowedSuites = useMemo(() => {
     const base = ['communicate', 'company', 'projects'];
-    if (showAdminSuite) return ['communicate', 'company', 'projects', 'admin'];
+    if (showManageSuite) return ['communicate', 'company', 'projects', 'manage'];
     return base;
-  }, [showAdminSuite]);
+  }, [showManageSuite]);
   const railCollapsed = collapsed && !mobileNavOpen;
   const widthClass = railCollapsed ? FIGMA_SIDEBAR_COLLAPSED : FIGMA_SIDEBAR_EXPANDED;
   const sidebarTranslate = mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0';
-  const { mounted: suitePickerMounted, phase: suitePickerPhase } = useMotionPresence(
-    showSuitePicker && !railCollapsed,
-    { durationMs: VH_MOTION_BASE_MS }
-  );
+  const suitePickerOpen = showSuitePicker && !railCollapsed;
 
   return (
+
     <>
       {mobileNavOpen ? (
         <button
@@ -694,20 +655,20 @@ export default function FigmaNavigationSidebar({
           )}
         </div>
 
-        {suitePickerMounted ? (
-          <div
-            className="absolute left-2 right-2 top-[calc(100%+4px)] z-[200] overflow-hidden rounded-xl border border-white/10 bg-[#0D0D1A] shadow-2xl vh-presence-overlay vh-motion-respect"
-            data-motion-phase={suitePickerPhase || 'enter'}
+        <MotionPresence open={suitePickerOpen}>
+          <motion.div
+            key="suite-picker"
+            className="absolute left-2 right-2 top-[calc(100%+4px)] z-[200] overflow-hidden rounded-xl border border-white/10 bg-[#0D0D1A] shadow-2xl vh-motion-respect"
             role="menu"
+            {...motionPopover}
           >
-            <div className="vh-presence-panel px-0 py-0">
               <div className="px-2.5 pb-1 pt-2 text-[0.575rem] font-bold uppercase tracking-widest text-white/25">
                 {t('nav.chooseSpace')}
               </div>
               {allowedSuites.map((sId) => {
                 const isCurrent = sId === suiteSegment;
                 const labels = {
-                  label: sId === 'admin' ? adminNavLabel : t(`nav.suite.${sId}.label`),
+                  label: sId === 'manage' ? adminNavLabel : t(`nav.suite.${sId}.label`),
                   sublabel: t(`nav.suite.${sId}.sublabel`),
                 };
                 const sc = SUITE_COLORS[sId];
@@ -722,11 +683,11 @@ export default function FigmaNavigationSidebar({
                         projects: SUITE.PROJECTS,
                         collaborate: SUITE.COMPANY,
                         me: SUITE.ME,
-                        admin: SUITE.ADMIN,
+                        manage: SUITE.MANAGE,
                       };
                       const targetSuite = suiteMap[sId];
                       const path =
-                        sId === 'admin' ? adminNavPath : getDefaultPathForSuite(targetSuite);
+                        sId === 'manage' ? adminNavPath : getDefaultPathForSuite(targetSuite);
                       navigateToSuite(targetSuite, { path });
                       setShowSuitePicker(false);
                     }}
@@ -757,9 +718,8 @@ export default function FigmaNavigationSidebar({
                 );
               })}
               <div className="h-1.5" />
-            </div>
-          </div>
-        ) : null}
+          </motion.div>
+        </MotionPresence>
       </div>
 
       {contextSwitch
@@ -767,10 +727,6 @@ export default function FigmaNavigationSidebar({
           ? cloneElement(contextSwitch, { collapsed: railCollapsed })
           : contextSwitch
         : null}
-
-      {!railCollapsed && visibleNavItems.length > 0 ? (
-        <div className={FIGMA_SIDEBAR_SECTION_LABEL}>{t('nav.mainMenu')}</div>
-      ) : null}
 
       <nav className={FIGMA_SIDEBAR_NAV}>
         {visibleNavItems.map((item) => (

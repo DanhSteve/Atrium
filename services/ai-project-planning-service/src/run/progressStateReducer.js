@@ -130,13 +130,21 @@ function reduceProgressState(current, rawEvt, opts = {}) {
   }
 
   // HOW ReAct: event.tools = tools actually started this tick (may be 1+ parallel Sends).
+  // context:<Tool> unions parts still gathering context; call_tool replaces with that tick.
   const layerNames = toolNameList(event.tools);
-  if (layerNames.length) {
+  const contextNode = String(event.node || '').startsWith('context:');
+  if (layerNames.length && contextNode) {
+    const merged = toolNameList([...(next.currentToolNames || []), ...layerNames]);
+    if (!sameToolNames(next.currentToolNames, merged)) {
+      next.currentToolNames = merged;
+      metaChanged = true;
+    }
+  } else if (layerNames.length) {
     if (!sameToolNames(next.currentToolNames, layerNames)) {
       next.currentToolNames = layerNames;
       metaChanged = true;
     }
-  } else if (event.node && event.node !== 'call_tool' && event.node !== 'execute') {
+  } else if (event.node && event.node !== 'call_tool' && event.node !== 'execute' && !contextNode) {
     if (next.currentToolNames.length) {
       next.currentToolNames = [];
       metaChanged = true;

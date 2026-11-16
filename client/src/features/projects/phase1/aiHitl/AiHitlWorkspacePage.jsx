@@ -29,6 +29,8 @@ import { resolveHitlRequirementFlags } from './resolveHitlRequirementFlags';
 import {
   isPhaseInFlightStatus,
   protectPackDuringFreshRunAwait,
+  readStoredAwaitingFreshRun,
+  writeStoredAwaitingFreshRun,
 } from './freshRunUiGuard';
 import { isHowRunWallTimedOut } from './WHAT_MONITOR_CONFIG';
 import {
@@ -47,6 +49,9 @@ import { mergeCanonicalSearch } from '../../../../utils/canonicalSearchParams';
 import { queryKeys } from '../../../../lib/queryKeys';
 
 const LINKED_PACK_STALE_MS = 30_000;
+
+/** Module-level — remount of AiHitlWorkspacePage must not re-auto-open Review. */
+let __aiHitlAutoOpenedReviewKey = '';
 
 function unwrap(res) {
   return res?.data?.data ?? res?.data ?? res;
@@ -177,9 +182,12 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   const [packId, setPackId] = useState(packIdFromQuery);
   const [pack, setPack] = useState(null);
   const [liveRun, setLiveRun] = useState(null);
-  /** 'what' | 'how' — hide stale Monitor results until poll shows a real new run. */
-  const [awaitingFreshRun, setAwaitingFreshRun] = useState(null);
-  const awaitingFreshRunRef = useRef(null);
+  /** 'what' | 'how' — hide stale Monitor results until poll shows a real new run.
+   * Restored from sessionStorage so navigate review→monitor remount cannot drop the overlay. */
+  const [awaitingFreshRun, setAwaitingFreshRun] = useState(() =>
+    readStoredAwaitingFreshRun(packIdFromQuery)
+  );
+  const awaitingFreshRunRef = useRef(readStoredAwaitingFreshRun(packIdFromQuery));
   const packRef = useRef(null);
   const liveRunRef = useRef(null);
   /** Keep packId out of refresh deps — setPackId must not re-trigger the load effect. */
@@ -223,6 +231,11 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   useEffect(() => {
     packIdRef.current = packIdFromQuery;
     setPackId(packIdFromQuery);
+    const stored = readStoredAwaitingFreshRun(packIdFromQuery);
+    if (stored && awaitingFreshRunRef.current !== stored) {
+      awaitingFreshRunRef.current = stored;
+      setAwaitingFreshRun(stored);
+    }
   }, [projectId, organizationId, packIdFromQuery]);
 
   const resolvePackId = useCallback(async () => {
@@ -242,12 +255,14 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     const next = phase === 'how' ? 'how' : phase === 'what' ? 'what' : null;
     awaitingFreshRunRef.current = next;
     setAwaitingFreshRun(next);
-  }, []);
+    writeStoredAwaitingFreshRun(packIdRef.current || packIdFromQuery, next);
+  }, [packIdFromQuery]);
 
   const clearAwaitingFreshRun = useCallback(() => {
     awaitingFreshRunRef.current = null;
     setAwaitingFreshRun(null);
-  }, []);
+    writeStoredAwaitingFreshRun(packIdRef.current || packIdFromQuery, null);
+  }, [packIdFromQuery]);
 
   // Keep refs aligned for refresh() races (optimistic clear vs poll).
   useEffect(() => {
@@ -282,6 +297,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     if (guarded.release && awaiting) {
       awaitingFreshRunRef.current = null;
       setAwaitingFreshRun(null);
+      writeStoredAwaitingFreshRun(id, null);
     }
 
     const prevLive = liveRunRef.current;
@@ -363,7 +379,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   /** Exclude zombie wall-timeout so poll / canRerunHow unlock. */
   const howInFlight = howStatusInFlight && !howWallStaleEarly;
   // HITL pause: do not poll while waiting_human — refresh() replaces gatePreview every 2s
-  // and Phase1DataGateReviewPanel resets the table (visible flicker).
+  // and the data-gate review table resets (visible flicker).
   const shouldPollWhat =
     !shouldPausePolling &&
     liveStatus !== 'waiting_human' &&
@@ -413,8 +429,9 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   /** HOW start → Monitor handoff (same pattern as WHAT start). */
   const onHowStarted = useCallback(
     ({ clearResults = false, packStatus = '' } = {}) => {
-      goMonitorTab();
+      // Persist awaiting BEFORE navigate — remount on /review→/ai-hitl must restore it.
       markAwaitingFreshRun('how');
+      goMonitorTab();
       const epochStartedAt = new Date().toISOString();
       // Clear prior liveRun epoch (esp. wall-stale startedAt) so howInFlight + poll unlock.
       setLiveRun((prev) => {
@@ -774,13 +791,30 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     setTab(tabFromPath);
   }, [tabFromPath]);
 
-  // Only auto-open Review when Gate ready — never yank off Monitor while WHAT/HOW is starting/running.
+  // Auto-open Review once per gate readiness (module-level so remount cannot re-yank).
   useEffect(() => {
     if (busy || whatInFlight || howInFlight) return;
+    if (awaitingFreshRun) return;
     if (reviewMode !== 'gate1' && reviewMode !== 'gate2') return;
     if (tabFromPath === AI_HITL_TAB.REVIEW) return;
+    const gateKey = `${packIdRef.current || packIdFromQuery}:${reviewMode}:${String(
+      reviewMode === 'gate2' ? howStatusNorm : whatStatusNorm
+    )}`;
+    if (__aiHitlAutoOpenedReviewKey === gateKey) return;
+    __aiHitlAutoOpenedReviewKey = gateKey;
     goHitlTab(AI_HITL_TAB.REVIEW);
-  }, [reviewMode, busy, whatInFlight, howInFlight, tabFromPath, goHitlTab]);
+  }, [
+    reviewMode,
+    busy,
+    whatInFlight,
+    howInFlight,
+    awaitingFreshRun,
+    tabFromPath,
+    goHitlTab,
+    packIdFromQuery,
+    howStatusNorm,
+    whatStatusNorm,
+  ]);
 
   // RULE-R07: legacy Data Gate pause — cancel + free activeKey, then user starts WHAT again
   useEffect(() => {
@@ -940,7 +974,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       goMonitorTab();
       await refresh();
     } catch (err) {
-      toast.error(resolveApiErrorMessage(err, { fallback: 'Data Gate pass failed' }));
+      toast.error(resolveApiErrorMessage(err, { fallback: t('requirements.phase1DataGatePassFail') }));
     } finally {
       setBusy(false);
     }
@@ -957,7 +991,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       toast.success(t('requirements.phase1DataGateRejectToast'));
       await refresh();
     } catch (err) {
-      toast.error(resolveApiErrorMessage(err, { fallback: 'Data Gate reject failed' }));
+      toast.error(resolveApiErrorMessage(err, { fallback: t('requirements.phase1DataGateRejectFail') }));
     } finally {
       setBusy(false);
     }
@@ -977,7 +1011,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.phase1Gate1ConfirmNotePlaceholder'),
       submitLabel: t('requirements.phase1Gate1ConfirmCta'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -989,7 +1022,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         expectedReviewVersion: reviewVersion,
         expectedRevisionIds: expectedRevisionIds || undefined,
         withdrawSubmissionId: withdrawSubmissionId || undefined,
-        note: note || undefined,
+        note: String(note).trim().slice(0, 1000),
       });
       const submittedPack = unwrap(submitRes);
       const submissionId = submittedPack?.aiAnalysis?.gate1?.activeSubmissionId;
@@ -1009,7 +1042,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       clearGate1DecisionsForReseed();
       await refresh();
     } catch (err) {
-      toast.error(resolveApiErrorMessage(err, { fallback: 'Submit Gate 1 failed' }));
+      toast.error(resolveApiErrorMessage(err, { fallback: t('requirements.phase1Gate1SubmitFail') }));
     } finally {
       setBusy(false);
       setGateActionLabel('');
@@ -1025,7 +1058,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.phase1Gate1ConfirmNotePlaceholder'),
       submitLabel: t('requirements.phase1Gate1PoConfirmCta'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1038,9 +1070,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         packId,
         t,
         body: {
-          ...(String(note || '').trim()
-            ? { note: String(note).trim().slice(0, 1000) }
-            : {}),
+          note: String(note).trim().slice(0, 1000),
           ...(projectId ? { projectId: String(projectId) } : {}),
         },
         requestForceReason: async ({ title, message }) =>
@@ -1071,7 +1101,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       });
     } catch (err) {
       toast.error(
-        formatGate1ApproveError(err, { t, fallback: 'Approve Gate 1 failed' }) ||
+        formatGate1ApproveError(err, { t, fallback: t('requirements.phase1Gate1ApproveFail') }) ||
           resolveApiErrorMessage(err)
       );
     } finally {
@@ -1143,7 +1173,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.gate2SubmitNotePlaceholder'),
       submitLabel: t('requirements.gate2TrackSubmit'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1156,7 +1185,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         action: 'track_submit',
         track: meta.track,
         reviewDecisions: decisions,
-        ...(String(note || '').trim() ? { note: String(note).trim().slice(0, 1000) } : {}),
+        note: String(note).trim().slice(0, 1000),
       },
       {
         ok: t('requirements.gate2TrackSubmitOk'),
@@ -1280,14 +1309,13 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       placeholder: t('requirements.gate2SubmitNotePlaceholder'),
       submitLabel: t('requirements.gate2PmConfirmPlan'),
       variant: 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
     await postGate2(
       {
         action: 'pm_confirm_plan',
-        ...(String(note || '').trim() ? { note: String(note).trim().slice(0, 1000) } : {}),
+        note: String(note).trim().slice(0, 1000),
       },
       {
         ok: t('requirements.gate2PmConfirmPlanOk'),
@@ -1409,7 +1437,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         ? t('requirements.gate2PoApproveAnyway')
         : t('requirements.gate2PoApprove'),
       variant: warnParts.length ? 'warning' : 'generic',
-      noteOptional: true,
       maxLength: 1000,
     });
     if (note === null) return;
@@ -1426,7 +1453,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       if (howSt !== 'confirmed') {
         const confirmBody = {
           action: 'po_approve',
-          ...(noteTrimmed ? { note: noteTrimmed.slice(0, 1000) } : {}),
+          note: noteTrimmed.slice(0, 1000),
           ...(forceApprove
             ? { forceApprove: true, overrideReason: overrideReason.slice(0, 2000) }
             : {}),
@@ -1692,7 +1719,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
               type="button"
               role="tab"
               aria-selected={tab === id}
-              onClick={() => setTab(id)}
+              onClick={() => goHitlTab(id)}
               className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-medium transition-colors sm:px-4 ${
                 tab === id
                   ? 'border-primary text-foreground'

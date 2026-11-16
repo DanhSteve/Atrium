@@ -397,8 +397,8 @@ async function transitionArtifactStatus({
     err.errorCode = 'ARTIFACT_RESUBMIT_GATE';
     throw err;
   }
-  if (isReviewNoteRequired(to) && !String(note || '').trim()) {
-    const err = new Error('Bắt buộc ghi lý do khi yêu cầu chỉnh sửa hoặc từ chối');
+  if (isReviewNoteRequired(from, to) && !String(note || '').trim()) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi đóng dấu cổng duyệt');
     err.statusCode = 400;
     err.errorCode = 'ARTIFACT_NOTE_REQUIRED';
     throw err;
@@ -886,6 +886,12 @@ async function bulkTransitionArtifacts({
   }
 
   const gateNote = String(note || '').trim().slice(0, 1000);
+  if (isReviewNoteRequired(from, to) && !gateNote) {
+    const err = new Error('Nội dung ghi chú là bắt buộc khi đóng dấu cổng duyệt');
+    err.statusCode = 400;
+    err.errorCode = 'ARTIFACT_NOTE_REQUIRED';
+    throw err;
+  }
   const stamp = { userId, at: new Date(), note: gateNote };
   const filter = { projectId, isActive: true, status: from };
   let skippedFourEyes = 0;

@@ -21,9 +21,8 @@ export function unwrapFriendsList(resp) {
   return Array.isArray(list) ? list : [];
 }
 
-export async function fetchFriendsList(status = 'accepted') {
-  const params = status && status !== 'accepted' ? { status } : {};
-  const resp = await friendService.getFriends(params);
+export async function fetchFriendsList(_status = 'accepted') {
+  const resp = await friendService.getFriends();
   return unwrapFriendsList(resp);
 }
 

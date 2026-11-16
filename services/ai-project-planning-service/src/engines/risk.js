@@ -14,11 +14,13 @@ function bandFromScore(score) {
   return 'low';
 }
 
+/**
+ * Analyses-only patch. Risk runs in parallel with Quality; echoing
+ * `planning` copied `qualityPlan: null` from the layer base and the merge
+ * then wiped the catalog Quality had just written.
+ */
 function applyRiskToContainer(container, riskResult, riskScope = null) {
-  const next = {
-    ...container,
-    analyses: { ...(container?.analyses || {}) },
-  };
+  void container;
   const items = (riskResult.items || riskResult.risks || []).map((item) =>
     riskScope ? { ...item, sourceScope: riskScope } : item
   );
@@ -38,14 +40,19 @@ function applyRiskToContainer(container, riskResult, riskScope = null) {
     meta: riskResult.meta || {},
   };
   if (riskScope === 'source' || riskScope === 'dependency') {
-    next.analyses.riskByScope = {
-      ...(container?.analyses?.riskByScope || {}),
-      [riskScope]: record,
+    return {
+      analyses: {
+        riskByScope: {
+          [riskScope]: record,
+        },
+      },
     };
-    return next;
   }
-  next.analyses.risk = record;
-  return next;
+  return {
+    analyses: {
+      risk: record,
+    },
+  };
 }
 
 module.exports = {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { VH_MOTION_BTN, VH_MOTION_CARD } from '../../../motion/classes';
 import toast from 'react-hot-toast';
 import { AdminLoadErrorState } from '../../../components/adminUsers/adminPanelStates';
 import { useQueryClient } from '@tanstack/react-query';
@@ -675,22 +676,18 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'identity',
             title: t('workspace.projectHubSettingsIdentityTitle'),
-            hint: t('workspace.projectHubSettingsGroupIdentityHint'),
           },
           {
             id: 'profile',
             title: t('workspace.projectHubSettingsProfileTitle'),
-            hint: t('workspace.projectHubSettingsProfileHint'),
           },
           {
             id: 'visibility',
             title: t('workspace.projectHubSettingsGroupVisibilityTitle'),
-            hint: t('workspace.projectHubSettingsGroupVisibilityHint'),
           },
           {
             id: 'staffing',
             title: t('workspace.projectHubSettingsStaffingTitle'),
-            hint: t('workspace.projectHubSettingsGroupStaffingHint'),
           },
         ]
       : []),
@@ -699,7 +696,6 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'rolePermissions',
             title: t('workspace.projectHubRoleMatrixTitle'),
-            hint: t('workspace.projectHubRoleMatrixGroupHint'),
           },
         ]
       : []),
@@ -708,22 +704,18 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'workflow',
             title: t('workspace.projectHubWorkflowTitle'),
-            hint: t('workspace.projectHubSettingsGroupWorkflowHint'),
           },
           {
             id: 'statusPriority',
             title: t('workspace.projectHubSettingsStatusPriorityTitle'),
-            hint: t('workspace.projectHubSettingsStatusPriorityHint'),
           },
           {
             id: 'approval',
             title: t('workspace.projectHubApprovalTitle'),
-            hint: t('workspace.projectHubSettingsGroupApprovalHint'),
           },
           {
             id: 'workTypes',
             title: t('workspace.projectHubSettingsWorkTypesTitle'),
-            hint: t('workspace.projectHubSettingsWorkTypesIndexHint'),
           },
         ]
       : []),
@@ -732,7 +724,6 @@ export default function ProjectHubSettingsPanel({
           {
             id: 'delegation',
             title: t('workspace.projectHubDelegationTitle'),
-            hint: t('workspace.projectHubDelegationGroupHint'),
           },
         ]
       : []),
@@ -1413,11 +1404,12 @@ export default function ProjectHubSettingsPanel({
     Boolean(canArchiveProject) && projectStillActive && Boolean(resolvedProjectId);
 
   return (
-    <div className="scrollbar-overlay min-h-0 flex-1 overflow-y-auto">
+    <div className="scrollbar-overlay flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background">
       <div className="mx-auto w-full max-w-3xl px-4 py-4 sm:px-6 sm:py-5">
         <header className="mb-5 border-b border-border/60 pb-4">
-          <h3 className={`text-base font-bold ${titleCls}`}>{t('workspace.projectHubTabSettings')}</h3>
-          <p className={`mt-0.5 max-w-xl text-xs leading-relaxed ${muted}`}>{t('workspace.projectHubSettingsHint')}</p>
+          <h3 className={`text-base font-bold ${titleCls}`}>
+            {t('workspace.projectHubTabSettings')}
+          </h3>
         </header>
 
         {catalogLoadError ? (
@@ -1429,20 +1421,19 @@ export default function ProjectHubSettingsPanel({
           />
         ) : null}
 
-        <ul className="grid gap-2 sm:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {groups.map((group) => (
             <li key={group.id}>
               <button
                 type="button"
                 onClick={() => setOpenSection(group.id)}
-                className="flex w-full items-start gap-2 rounded-xl border border-border bg-surface px-3 py-3 text-left text-foreground transition-colors motion-reduce:transition-none hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={`flex w-full items-center gap-2 rounded-xl border border-border bg-surface px-3 py-3 text-left text-foreground transition-colors motion-reduce:transition-none hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${VH_MOTION_CARD}`}
                 aria-label={t('workspace.projectHubSettingsOpenAria', { title: group.title })}
               >
-                <div className="min-w-0 flex-1">
-                  <p className={`text-sm font-semibold ${titleCls}`}>{group.title}</p>
-                  <p className={`mt-0.5 text-[11px] leading-snug ${muted}`}>{group.hint}</p>
-                </div>
-                <ChevronRight size={16} className={`mt-0.5 shrink-0 ${muted}`} aria-hidden />
+                <p className={`min-w-0 flex-1 truncate text-sm font-semibold ${titleCls}`}>
+                  {group.title}
+                </p>
+                <ChevronRight size={16} className={`shrink-0 ${muted}`} aria-hidden />
               </button>
             </li>
           ))}
@@ -1480,7 +1471,7 @@ export default function ProjectHubSettingsPanel({
               type="button"
               disabled={!canArchiveNow}
               onClick={() => onRequestArchive?.()}
-              className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm font-semibold text-destructive hover:bg-destructive/15 disabled:cursor-not-allowed disabled:opacity-50"
+              className={`mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm font-semibold text-destructive hover:bg-destructive/15 disabled:cursor-not-allowed disabled:opacity-50 ${VH_MOTION_BTN}`}
             >
               {isDraftProject
                 ? t('workspace.projectHubDeleteDraft')

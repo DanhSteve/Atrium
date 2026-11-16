@@ -217,7 +217,6 @@ export default function SettingsProfilePanel() {
     const fromMe = pickAvatarValue(meProfile.avatar || meProfile.avatarUrl);
     if (fromMe) setAvatarUrl(fromMe);
     // Chỉ hydrate khi meProfile đổi — tránh vòng updateUser.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [meProfile]);
 
   const handleAvatarChange = async (event) => {

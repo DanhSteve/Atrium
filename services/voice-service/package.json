@@ -29,7 +29,7 @@
     "ioredis": "^5.9.0",
     "mediasoup": "^3.19.3",
     "mongoose": "^9.1.6",
-    "multer": "^2.4.0",
+    "multer": "^2.5.0",
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
@@ -55,6 +55,10 @@
     "form-data@2": "2.5.6",
     "form-data@4": "4.0.6",
     "picomatch@2": "2.3.2",
-    "picomatch@4": "4.0.4"
+    "picomatch@4": "4.0.4",
+    "body-parser@1": "1.20.9",
+    "body-parser@2": "2.4.0",
+    "follow-redirects": "1.16.2",
+    "node-forge": "1.4.3"
   }
 }

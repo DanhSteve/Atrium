@@ -1,6 +1,6 @@
 # CI — Continuous Integration (Atrium)
-# branch push / PR→main: Lint → Test → Scan(fs) → Build (push=false) → ci-gate
-# main push:             Lint → Test → Scan(fs) → Build+Push → Scan(image) → Manifest → ci-gate
+# Mọi push / PR: Lint + Test + Scan + Build verify đều chạy (không skip theo path).
+# main push: cùng các bước verify, rồi Publish + Manifest (không build verify lần hai).
 # Không dual CI / không release.yml — publish chỉ trên main trong workflow này.
 # CD không rebuild (xem cd.yml); CD chỉ lắng nghe CI trên main.
 
@@ -18,11 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "On main-like run: publish images + release manifest"
-        type: boolean
-        default: false
-      force_all_images:
-        description: "Force build/publish all Swarm app images"
+        description: "On main: publish images + release manifest"
         type: boolean
         default: false
 
@@ -40,37 +36,11 @@ permissions:
 
 jobs:
   changes:
-    name: Detect changes
+    name: CI meta
     runs-on: ubuntu-latest
     outputs:
-      shared: ${{ steps.filter.outputs.shared }}
-      client: ${{ steps.filter.outputs.client }}
-      api_gateway: ${{ steps.filter.outputs.api_gateway }}
-      services: ${{ steps.filter.outputs.services }}
-      docker: ${{ steps.filter.outputs.docker }}
       is_main_publish: ${{ steps.meta.outputs.is_main_publish }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            shared:
-              - 'shared/**'
-            client:
-              - 'client/**'
-            api_gateway:
-              - 'api-gateway/**'
-            services:
-              - 'services/**'
-            docker:
-              - 'api-gateway/Dockerfile'
-              - 'services/*/Dockerfile'
-              - 'client/Dockerfile'
-              - '.github/swarm-app-images.json'
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/cd.yml'
-              - '.github/scripts/**'
       - id: meta
         env:
           EVENT: ${{ github.event_name }}
@@ -164,8 +134,6 @@ jobs:
   # ── Lint ──────────────────────────────────────────────
   lint-client:
     name: "Lint — client"
-    needs: changes
-    if: needs.changes.outputs.client == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -192,8 +160,6 @@ jobs:
   # ── Test ──────────────────────────────────────────────
   test-shared:
     name: "Test — shared"
-    needs: changes
-    if: needs.changes.outputs.shared == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -214,11 +180,6 @@ jobs:
 
   test-api-gateway:
     name: "Test — api-gateway"
-    needs: changes
-    if: >-
-      needs.changes.outputs.api_gateway == 'true' ||
-      needs.changes.outputs.shared == 'true' ||
-      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -243,9 +204,7 @@ jobs:
           fi
 
   test-services:
-    name: "Test — changed services"
-    needs: changes
-    if: needs.changes.outputs.services == 'true' || github.event_name == 'workflow_dispatch'
+    name: "Test — services"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -259,7 +218,7 @@ jobs:
       - name: Detect & test service packages
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-          FORCE_SWARM_APP: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          FORCE_SWARM_APP: "true"
         run: |
           set -euo pipefail
           # RULE-05: only packages under services/ (exclude api-gateway + client SPA).
@@ -305,29 +264,6 @@ jobs:
   resolve-docker-matrix:
     name: "Docker — resolve matrix"
     needs: changes
-    if: >-
-      (
-        (
-          github.event_name == 'pull_request' ||
-          (github.event_name == 'push' && needs.changes.outputs.is_main_publish != 'true')
-        ) && (
-          needs.changes.outputs.docker == 'true' ||
-          needs.changes.outputs.shared == 'true' ||
-          needs.changes.outputs.api_gateway == 'true' ||
-          needs.changes.outputs.services == 'true' ||
-          needs.changes.outputs.client == 'true'
-        )
-      ) || (
-        needs.changes.outputs.is_main_publish == 'true' && (
-          needs.changes.outputs.docker == 'true' ||
-          needs.changes.outputs.shared == 'true' ||
-          needs.changes.outputs.api_gateway == 'true' ||
-          needs.changes.outputs.services == 'true' ||
-          needs.changes.outputs.client == 'true' ||
-          github.event.inputs.force_all_images == 'true' ||
-          github.event_name == 'workflow_dispatch'
-        )
-      )
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
@@ -344,7 +280,6 @@ jobs:
         env:
           IS_MAIN: ${{ needs.changes.outputs.is_main_publish }}
           EVENT_NAME: ${{ github.event_name }}
-          FORCE_ALL_INPUT: ${{ github.event.inputs.force_all_images || 'false' }}
           PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
           BEFORE: ${{ github.event.before || '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -365,11 +300,7 @@ jobs:
               BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"
             fi
           fi
-          EXTRA=()
-          # Only explicit force_all — shared/docker path uses script FORCE_SHARED_DOCKER (RULE-04).
-          if [[ "${FORCE_ALL_INPUT}" == "true" ]]; then
-            EXTRA+=(--force-all)
-          fi
+          EXTRA=(--force-all)
           # RULE-03: main publish — bootstrap catalog keys missing from previous release.
           if [[ "${IS_MAIN}" == "true" ]]; then
             mkdir -p prev-manifest
@@ -452,11 +383,11 @@ jobs:
       needs.changes.outputs.is_main_publish == 'true' &&
       needs.resolve-docker-matrix.result == 'success' &&
       needs.resolve-docker-matrix.outputs.has_images == 'true' &&
-      needs.scan.result != 'failure' && needs.scan.result != 'cancelled' &&
-      (needs.lint-client.result == 'success' || needs.lint-client.result == 'skipped') &&
-      (needs.test-shared.result == 'success' || needs.test-shared.result == 'skipped') &&
-      (needs.test-api-gateway.result == 'success' || needs.test-api-gateway.result == 'skipped') &&
-      (needs.test-services.result == 'success' || needs.test-services.result == 'skipped')
+      needs.scan.result == 'success' &&
+      needs.lint-client.result == 'success' &&
+      needs.test-shared.result == 'success' &&
+      needs.test-api-gateway.result == 'success' &&
+      needs.test-services.result == 'success'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -707,9 +638,13 @@ jobs:
         run: |
           set -euo pipefail
           check() {
-            local name="$1" result="$2"
+            local name="$1" result="$2" allow_skip="${3:-false}"
             echo "$name=$result"
             if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
+              exit 1
+            fi
+            if [[ "$allow_skip" != "true" && "$result" == "skipped" ]]; then
+              echo "ERROR: $name was skipped"
               exit 1
             fi
           }
@@ -718,11 +653,13 @@ jobs:
           check test-shared "${{ needs.test-shared.result }}"
           check test-api-gateway "${{ needs.test-api-gateway.result }}"
           check test-services "${{ needs.test-services.result }}"
-          check build-docker "${{ needs.build-docker.result }}"
           if [[ "${IS_MAIN}" == "true" ]]; then
+            # Main publish thay build verify — job build được phép skipped.
+            check build-docker "${{ needs.build-docker.result }}" true
             check publish-docker "${{ needs.publish-docker.result }}"
             check release-manifest "${{ needs.release-manifest.result }}"
             echo "CI gate PASS (main: Lint | Test | Scan | Publish | Manifest)"
           else
+            check build-docker "${{ needs.build-docker.result }}"
             echo "CI gate PASS (PR: Lint | Test | Build verify | Scan)"
           fi

@@ -9015,7 +9015,6 @@ export const pageStrings = {
       phase1RollbackDiffHint:
         'Restores the set from trash in-app (not an admin DB/MinIO backup restore). Manual edits on the current ACTIVE set are not overwritten.',
       phase1RollbackManualEdited: '{count} manually edited artifacts on current set',
-      phase1ColSource: 'Import source',
       phase1ColImportSet: 'Import set',
       phase1SetQueueTitle: 'Import Set review queue (3 gates)',
       phase1SetQueueEmpty: 'No sets pending review',

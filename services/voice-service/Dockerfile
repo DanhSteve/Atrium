@@ -1,7 +1,7 @@
 # Build context: repo root
 #   docker build -f services/voice-service/Dockerfile -t atrium-voice-service:latest .
 # mediasoup yêu cầu Node >= 22.
-# bookworm: bullseye-security apt 404 (ffmpeg/python3-pip) làm CI build exit 100.
+# bookworm: bullseye-security apt 404 (python3-pip) làm CI build exit 100.
 # Stage cuối (runtime) là image CI publish: không npm CLI, không compiler.
 # Stage dev giữ npm và toolchain để entrypoint còn fallback npm ci (target: dev).
 
@@ -25,8 +25,7 @@ RUN apt-get update && \
       make \
       g++ \
       pkg-config \
-      libssl-dev \
-      ffmpeg && \
+      libssl-dev && \
     rm -rf /var/lib/apt/lists/*
 
 COPY services/voice-service/package*.json ./
@@ -56,7 +55,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && \
     apt-get upgrade -y --no-install-recommends && \
-    apt-get install -y --no-install-recommends ca-certificates ffmpeg && \
+    apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \
     rm -rf /usr/local/lib/node_modules/npm \
            /usr/local/lib/node_modules/corepack && \

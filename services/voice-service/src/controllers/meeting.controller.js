@@ -496,7 +496,7 @@ class MeetingController {
         success: true,
         data: {
           ...result,
-          meetings: listScope?.scope === 'org' ? omitMeetingListSensitiveFields(withRecording) : withRecording,
+          meetings: listScope?.scope === 'org' ? omitMeetingListSensitiveFields(enrichedMeetings) : enrichedMeetings,
         },
       });
     } catch (error) {

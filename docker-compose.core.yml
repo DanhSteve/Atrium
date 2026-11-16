@@ -431,31 +431,11 @@ services:
 
       GATEWAY_INTERNAL_TOKEN: ${GATEWAY_INTERNAL_TOKEN}
 
-      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672
-
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
-
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
-
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
-
-      MINIO_BUCKET: ${MINIO_BUCKET}
-
-      MINIO_REGION: ${MINIO_REGION}
-
-      MINIO_USE_SSL: ${MINIO_USE_SSL}
-
-      VOICE_RECORDING_ENABLED: ${VOICE_RECORDING_ENABLED}
-
     depends_on:
 
       - mongodb
 
       - redis
-
-      - rabbitmq
-
-      - minio
 
       - socket-service
 

@@ -13,10 +13,10 @@ ENV npm_config_fetch_retries=10 \
 
 COPY services/auth-service/package*.json ./
 
-# bcrypt cần toolchain lúc cài. Không đưa sang image runtime.
-RUN apk add --no-cache --virtual .build-deps python3 make g++ \
- && npm ci --omit=dev --ignore-scripts \
- && apk del .build-deps
+RUN apk upgrade --no-cache \
+  && apk add --no-cache --virtual .build-deps python3 make g++ \
+  && npm install --ignore-scripts && npm install -g nodemon \
+  && apk del .build-deps
 
 COPY shared /shared
 RUN cd /shared && npm ci --omit=dev --ignore-scripts

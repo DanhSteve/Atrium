@@ -11,6 +11,8 @@ ENV npm_config_fetch_retries=10 \
     npm_config_fetch_retry_mintimeout=20000 \
     npm_config_fetch_retry_maxtimeout=120000
 
+RUN apk upgrade --no-cache
+
 COPY services/project-service/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts
 

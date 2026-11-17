@@ -9,12 +9,12 @@ alwaysApply: true
 
 | Runtime | File / lệnh | Services |
 |---------|-------------|----------|
-| **Docker Swarm** | `docker-stack.yml` + `bash devops/swarm/deploy-stack.sh` | App microservices **và** infra AI: `ollama`, `minio`, `minio-init`, `qdrant`, `api-gateway`, `auth-service`, … |
+| **Docker Swarm** | `docker-stack.yml` + `bash devops/swarm/deploy-stack.sh` | App microservices **và** infra: `redis`, `rabbitmq`, `ollama`, `minio`, `minio-init`, `qdrant`, `api-gateway`, `auth-service`, … |
 | **Docker Compose extra** | `docker-compose.swarm-extra.yml` | **Deprecated** (trống) — không còn runtime; giữ file để script cũ `down` leftover |
 
 **Không** dùng `docker compose up` cho `api-gateway`, `user-service`, `ollama`, `minio`, hay bất kỳ service trong `docker-stack.yml`.
 
-DNS trên overlay (cùng stack): `http://ollama:11434`, `http://minio:9000`, `http://qdrant:6333`.
+DNS trên overlay (cùng stack): `http://ollama:11434`, `http://minio:9000`, `http://qdrant:6333`, `redis:6379`, `amqp://rabbitmq:5672`.
 
 ## Swarm — cập nhật sau khi sửa code
 
@@ -38,6 +38,6 @@ bash devops/swarm/dev-enable-profile.sh
 ## Khi agent gợi ý lệnh Docker
 
 - Sửa một microservice → **build đúng service đó** + `service update --force`; tránh `build-local-images.sh` không tham số.
-- Sửa/restart ollama/minio/qdrant → Swarm `docker service update --force atrium_<name>` (không `compose up`).
+- Sửa/restart ollama/minio/qdrant/redis/rabbitmq → Swarm `docker service update --force atrium_<name>` (không `compose up`).
 - Không nhầm `docker compose up` root/stack yml cho microservices đã deploy Swarm.
 - Tránh redeploy toàn stack khi chỉ cần rolling một service.

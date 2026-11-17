@@ -129,7 +129,6 @@ docker-compose.override.yml
 # ========================
 # Misc
 # ========================
-*.pem
 .vercel
 *.tsbuildinfo
 

@@ -8,10 +8,10 @@ RUN npm ci
 
 COPY . .
 
-ARG VITE_API_URL=https://api.atrium.dev/api
-ARG VITE_SOCKET_URL=https://api.atrium.dev
+ARG VITE_API_URL=https://api.atrium.io.vn/api
+ARG VITE_SOCKET_URL=https://api.atrium.io.vn
 ARG VITE_SOCKET_USE_GATEWAY=true
-ARG VITE_VOICE_SIGNAL_URL=https://api.atrium.dev
+ARG VITE_VOICE_SIGNAL_URL=https://api.atrium.io.vn
 ARG VITE_VOICE_SIGNAL_PATH=/voice-socket
 
 ENV VITE_API_URL=$VITE_API_URL \

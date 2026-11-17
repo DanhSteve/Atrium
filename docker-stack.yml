@@ -34,6 +34,18 @@ services:
     networks:
       - enterprise-network
       - edge-public
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${API_GATEWAY_REPLICAS:-1}
       labels:
@@ -50,6 +62,7 @@ services:
       update_config:
         parallelism: 1
         order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.75"
@@ -64,6 +77,12 @@ services:
     networks:
       - enterprise-network
       - edge-public
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${WEB_CLIENT_REPLICAS:-1}
       labels:
@@ -78,6 +97,7 @@ services:
       update_config:
         parallelism: 1
         order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.25"
@@ -97,10 +117,26 @@ services:
       - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${AUTH_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -129,10 +165,26 @@ services:
       - user_service_uploads:/app/uploads
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${USER_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -161,10 +213,26 @@ services:
       - VOICE_SERVICE_URL=${VOICE_SERVICE_URL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3013/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${ORGANIZATION_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -186,10 +254,26 @@ services:
       - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3015/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${ROLE_PERMISSION_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -224,12 +308,26 @@ services:
       - MINIO_USE_SSL=${MINIO_USE_SSL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${CHAT_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
       update_config:
         parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.75"
@@ -264,10 +362,26 @@ services:
       - LLM_CHAT_FALLBACK_MODELS=${LLM_CHAT_FALLBACK_MODELS:-}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3009/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${PROJECT_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.75"
@@ -395,10 +509,26 @@ services:
       - REDIS_USE_AUTH=${REDIS_USE_AUTH:-true}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3025/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${AI_PROJECT_PLANNING_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "1.50"
@@ -448,6 +578,10 @@ services:
       replicas: ${AI_PROJECT_PLANNING_LLM_JOBS_WORKER_REPLICAS:-0}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "1.00"
@@ -769,10 +903,26 @@ services:
       VOICE_MEETING_MIN_PERSIST_SEC: ${VOICE_MEETING_MIN_PERSIST_SEC:-60}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${VOICE_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
       placement:
         constraints:
           - node.labels.voice == true
@@ -797,10 +947,26 @@ services:
       - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${NOTIFICATION_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -836,10 +1002,26 @@ services:
       - ENABLE_DASHBOARD_PROJECTION_CONSUMER=${ENABLE_DASHBOARD_PROJECTION_CONSUMER:-false}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3026/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${REPORT_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -945,6 +1127,18 @@ services:
       - SOCKET_IO_REDIS_ADAPTER=${SOCKET_IO_REDIS_ADAPTER:-true}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3017/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       # Scale >=2 cần SOCKET_IO_REDIS_ADAPTER=true + socket-edge sticky (host :3017).
       replicas: ${SOCKET_SERVICE_REPLICAS:-1}

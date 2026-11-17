@@ -216,7 +216,7 @@ jobs:
     name: "CD Deploy — development"
     needs: [cd-preflight, artifact-ready]
     if: needs.cd-preflight.outputs.should_run == 'true' && needs.artifact-ready.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ATRIUM_CD_DEV_ACTIVE == 'true' && fromJSON('["self-hosted","linux","atrium-swarm"]') || 'ubuntu-latest' }}
     environment:
       name: development
       url: https://atrium.dev
@@ -228,48 +228,72 @@ jobs:
         with:
           name: cd-release-manifest
           path: .
-      - name: Wave 1 gate — development
+      - name: Validate manifest
         env:
           SHA: ${{ needs.artifact-ready.outputs.sha }}
           RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
-          OWNER: ${{ github.repository_owner }}
-          CD_ACTIVE: ${{ vars.ATRIUM_CD_DEV_ACTIVE || 'false' }}
         run: |
           set -euo pipefail
-          node -e 'const m=require("./release-manifest.json"); console.log("release", m.releaseId, "commit", m.commit); console.log("services", Object.keys(m.services).length);'
+          node -e 'const m=require("./release-manifest.json"); console.log("release", m.releaseId, "commit", m.commit); console.log("services", Object.keys(m.services).length); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)} console.log("client", m.services.client.digest)'
+      - name: Gate — development (manual when flag off)
+        if: vars.ATRIUM_CD_DEV_ACTIVE != 'true'
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
           cat <<EOF
           === CD Deploy development ===
           releaseId=${RELEASE_ID}
           commit=${SHA}
-          SoT: release-manifest.json (digests) — không dùng :latest làm promote pin
-          deployed_auto=false (Wave 1)
+          SoT: release-manifest.json (digests) — không dùng :latest
+          deployed_auto=false
 
-          Runner không gọi script trong devops/ (thư mục không có trên GitHub).
-          Swarm trên máy dev, sau khi tải release-manifest.json:
-            eval "$(bash .github/scripts/export-release-manifest-env.sh ./release-manifest.json)"
-            echo "CLIENT_IMAGE=\${CLIENT_IMAGE}"   # web-client pin digest (SPA)
-            ATRIUM_RELEASE_MANIFEST=./release-manifest.json SKIP_SECURITY_ENV_CHECK=1 bash devops/swarm/deploy-stack.sh
+          Roll tay trên máy Swarm:
+            bash .github/scripts/roll-release.sh --dry-run ./release-manifest.json
+            bash .github/scripts/roll-release.sh ./release-manifest.json
 
-          Wave 2: self-hosted + ATRIUM_CD_DEV_ACTIVE=true
+          Bật auto: self-hosted label atrium-swarm + vars.ATRIUM_CD_DEV_ACTIVE=true
           EOF
-          node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)} console.log("client", m.services.client.digest)'
-          if [[ "${CD_ACTIVE}" == "true" ]]; then
-            echo "::error::ATRIUM_CD_DEV_ACTIVE=true nhưng job vẫn chạy trên ubuntu-latest — gắn self-hosted (Wave 2)."
-            exit 1
-          fi
           echo "delivery_gate=recorded deployed=false"
+      - name: Roll Swarm (digest diff)
+        if: vars.ATRIUM_CD_DEV_ACTIVE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p prev-manifest
+          PREV_ARGS=()
+          CURRENT_TAG="atrium-${RELEASE_ID}"
+          PREV_TAG="$(gh release list --limit 40 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft==false) | .tagName] | map(select(startswith("atrium-R"))) | .[]' 2>/dev/null \
+            | grep -vxF "${CURRENT_TAG}" | head -n1 || true)"
+          if [[ -n "${PREV_TAG}" ]]; then
+            if gh release download "${PREV_TAG}" --pattern release-manifest.json --dir prev-manifest 2>/dev/null; then
+              PREV_ARGS+=(--prev prev-manifest/release-manifest.json)
+              echo "Previous release for diff: ${PREV_TAG}"
+            fi
+          else
+            echo "No previous atrium-R* release — roll all digests in current manifest"
+          fi
+          echo "=== Auto roll development releaseId=${RELEASE_ID} sha=${SHA} ==="
+          bash .github/scripts/roll-release.sh "${PREV_ARGS[@]}" ./release-manifest.json
+          echo "deployed_auto=true"
 
   smoke-development:
     name: "CD Smoke — development"
     needs: [cd-preflight, deploy-development, artifact-ready]
     if: needs.deploy-development.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ATRIUM_CD_DEV_ACTIVE == 'true' && fromJSON('["self-hosted","linux","atrium-swarm"]') || 'ubuntu-latest' }}
     environment: development
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.artifact-ready.outputs.sha }}
-      - name: Smoke checklist (Wave 1 — manual on LAN)
+      - name: Smoke checklist (flag off)
+        if: vars.ATRIUM_CD_DEV_ACTIVE != 'true'
         env:
           SHA: ${{ needs.artifact-ready.outputs.sha }}
           RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
@@ -278,9 +302,28 @@ jobs:
           === Smoke development ===
           releaseId=${RELEASE_ID} SHA=${SHA}
           1) Security env: bước CI đã kiểm tra RBAC_TEST_UNLOCK
-          2) Mở https://atrium.dev trên máy dev (SPA web-client từ CLIENT_IMAGE digest)
+          2) Mở https://atrium.dev trên máy Swarm (SPA web-client)
           3) Kiểm tra /assets/* 200 sau promote FE
           EOF
+      - name: Smoke Swarm (flag on)
+        if: vars.ATRIUM_CD_DEV_ACTIVE == 'true'
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+          SMOKE_ORIGIN: ${{ vars.ATRIUM_CD_DEV_SMOKE_ORIGIN || 'https://atrium.dev' }}
+          SMOKE_API_ORIGIN: ${{ vars.ATRIUM_CD_DEV_SMOKE_API_ORIGIN || 'https://api.atrium.dev' }}
+        run: |
+          set -euo pipefail
+          echo "=== Smoke development releaseId=${RELEASE_ID} ==="
+          docker service ls --format '{{.Name}} {{.Replicas}}' | grep -E '^atrium_' || true
+          for svc in atrium_api-gateway atrium_web-client atrium_auth-service; do
+            docker service ps --no-trunc "${svc}" 2>/dev/null | head -n 5 || true
+          done
+          curl -skf "${SMOKE_ORIGIN}/" >/dev/null
+          if ! curl -skf "${SMOKE_API_ORIGIN}/health" >/dev/null; then
+            echo "::warning::Gateway /health smoke failed (${SMOKE_API_ORIGIN}/health)"
+          fi
+          echo "smoke_ok"
 
   deploy-staging:
     name: "CD Deploy — staging"
@@ -311,16 +354,16 @@ jobs:
           releaseId=${RELEASE_ID} commit=${SHA}
           Pin digests from manifest (không :latest)
 
-          Runner không gọi script trong devops/.
-          Swarm trên máy dev:
-            eval "$(bash .github/scripts/export-release-manifest-env.sh ./release-manifest.json)"
-            ATRIUM_RELEASE_MANIFEST=./release-manifest.json SKIP_SECURITY_ENV_CHECK=1 bash devops/swarm/deploy-stack.sh
+          Staging không auto-roll trong plan này.
+          Roll tay trên Swarm (chỉ service digest đổi):
+            bash .github/scripts/roll-release.sh --dry-run ./release-manifest.json
+            bash .github/scripts/roll-release.sh ./release-manifest.json
 
-          Rollback: deploy lại manifest của releaseId trước (cùng lệnh, file manifest cũ)
+          Rollback: roll lại release-manifest của releaseId trước
           EOF
           node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)}'
           if [[ "${CD_ACTIVE}" == "true" ]]; then
-            echo "::error::Staging auto-deploy flag bật nhưng runner chưa self-hosted."
+            echo "::error::ATRIUM_CD_STAGING_ACTIVE=true — staging auto-deploy chưa bật trong plan này."
             exit 1
           fi
           echo "delivery_gate=recorded deployed=false"
@@ -370,16 +413,16 @@ jobs:
           CHỈ pin digest từ release-manifest (releaseId=${RELEASE_ID})
           Required: Environment production approval.
 
-          Runner không gọi script trong devops/.
-          Swarm trên máy dev:
-            eval "$(bash .github/scripts/export-release-manifest-env.sh ./release-manifest.json)"
-            ATRIUM_RELEASE_MANIFEST=./release-manifest.json SKIP_SECURITY_ENV_CHECK=1 bash devops/swarm/deploy-stack.sh
+          Production không auto-roll trong plan này.
+          Roll tay trên Swarm (chỉ service digest đổi):
+            bash .github/scripts/roll-release.sh --dry-run ./release-manifest.json
+            bash .github/scripts/roll-release.sh ./release-manifest.json
 
           Rollback: manifest của releaseId trước — không docker build
           EOF
           node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)}'
           if [[ "${CD_ACTIVE}" == "true" ]]; then
-            echo "::error::Prod auto-deploy flag bật nhưng runner chưa self-hosted."
+            echo "::error::ATRIUM_CD_PROD_ACTIVE=true — production auto-deploy chưa bật trong plan này."
             exit 1
           fi
           echo "delivery_gate=recorded deployed=false"

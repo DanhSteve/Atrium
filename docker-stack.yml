@@ -13,8 +13,19 @@ services:
       - REDIS_SENTINEL_NAME=${REDIS_SENTINEL_NAME:-mymaster}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USE_AUTH=${REDIS_USE_AUTH:-true}
-      - PROJECT_SERVICE_URL=http://project-service:3009
-      - REPORT_SERVICE_URL=${REPORT_SERVICE_URL:-http://report-service:3026}
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
+      - REPORT_SERVICE_URL=${REPORT_SERVICE_URL}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - ROLE_PERMISSION_SERVICE_URL=${ROLE_PERMISSION_SERVICE_URL}
+      - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
+      - VOICE_SERVICE_URL=${VOICE_SERVICE_URL}
+      - DOCUMENT_SERVICE_URL=${DOCUMENT_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
+      - AI_PROJECT_PLANNING_SERVICE_URL=${AI_PROJECT_PLANNING_SERVICE_URL}
       - REPORT_AGGREGATOR_MODE=${REPORT_AGGREGATOR_MODE:-c2_api}
       - CORS_ORIGIN=${CORS_ORIGIN:-https://atrium.dev}
       - FRONTEND_URL=${FRONTEND_URL:-https://atrium.dev}
@@ -82,6 +93,8 @@ services:
       - ./services/auth-service/.env
     environment:
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
     networks:
       - enterprise-network
     deploy:
@@ -103,6 +116,8 @@ services:
       - ./services/user-service/.env
     environment:
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
       - MINIO_ENDPOINT=${MINIO_ENDPOINT}
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
@@ -136,9 +151,14 @@ services:
       - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
       - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
       - GATEWAY_INTERNAL_TOKEN=${GATEWAY_INTERNAL_TOKEN}
-      - PROJECT_SERVICE_URL=http://project-service:3009
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
       - USER_SERVICE_URL=${USER_SERVICE_URL}
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
+      - ROLE_PERMISSION_SERVICE_URL=${ROLE_PERMISSION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
+      - VOICE_SERVICE_URL=${VOICE_SERVICE_URL}
     networks:
       - enterprise-network
     deploy:
@@ -163,6 +183,7 @@ services:
     environment:
       - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
     networks:
       - enterprise-network
     deploy:
@@ -190,6 +211,10 @@ services:
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
       - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
       - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
       - CHAT_UPLOAD_STORAGE=${CHAT_UPLOAD_STORAGE:-auto}
       - MINIO_ENDPOINT=${MINIO_ENDPOINT}
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
@@ -222,6 +247,13 @@ services:
       - RABBITMQ_URL=${RABBITMQ_URL}
       - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
       - CHAT_INTERNAL_TOKEN=${CHAT_INTERNAL_TOKEN}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - ROLE_PERMISSION_SERVICE_URL=${ROLE_PERMISSION_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
+      - AI_PROJECT_PLANNING_SERVICE_URL=${AI_PROJECT_PLANNING_SERVICE_URL}
       - TASK_FROM_FILE_WORKER=false
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3.8-max}
@@ -254,6 +286,13 @@ services:
       - RABBITMQ_URL=${RABBITMQ_URL}
       - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
       - CHAT_INTERNAL_TOKEN=${CHAT_INTERNAL_TOKEN}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - ROLE_PERMISSION_SERVICE_URL=${ROLE_PERMISSION_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
+      - AI_PROJECT_PLANNING_SERVICE_URL=${AI_PROJECT_PLANNING_SERVICE_URL}
       - TASK_FROM_FILE_WORKER=true
       - EXECUTION_CONTROL=${EXECUTION_CONTROL:-1}
       - EXECUTION_CONTROL_WORKER=${EXECUTION_CONTROL_WORKER:-1}
@@ -295,7 +334,7 @@ services:
     environment:
       # LangGraph WHAT + FR pack (~65) needs >512M; OOM → exit 139 mid-run
       - NODE_OPTIONS=--max-old-space-size=1280
-      - PROJECT_SERVICE_URL=http://project-service:3009
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
       - GATEWAY_INTERNAL_TOKEN=${GATEWAY_INTERNAL_TOKEN}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-}
@@ -379,6 +418,7 @@ services:
       - ./services/ai-project-planning-service/.env
     environment:
       - WORKER_ROLE=llm_jobs
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
       - LLM_JOBS_ENABLED=${LLM_JOBS_ENABLED:-0}
       - LLM_JOBS_INLINE=0
       - LLM_JOBS_TRANSPORT=rabbit
@@ -705,6 +745,7 @@ services:
       REDIS_USE_AUTH: ${REDIS_USE_AUTH:-true}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       USER_SERVICE_URL: ${USER_SERVICE_URL}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL}
       CHAT_SERVICE_URL: ${CHAT_SERVICE_URL}
       CHAT_SERVICE_DIRECT_URL: ${CHAT_SERVICE_DIRECT_URL}
       FRIEND_SERVICE_URL: ${FRIEND_SERVICE_URL}
@@ -752,6 +793,8 @@ services:
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
       - NOTIFICATION_ASYNC_DISPATCH=${NOTIFICATION_ASYNC_DISPATCH:-false}
       - NOTIFICATION_DISPATCH_WORKER=false
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
     networks:
       - enterprise-network
     deploy:
@@ -770,14 +813,16 @@ services:
     image: ${REPORT_SERVICE_IMAGE}
     env_file:
       - .env
+      - ./services/report-service/.env
     environment:
       - PORT=3026
       - GATEWAY_INTERNAL_TOKEN=${GATEWAY_INTERNAL_TOKEN}
-      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL:-http://organization-service:3013}
-      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL:-http://organization-service:3013}
-      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL:-http://notification-service:3003}
-      - VOICE_SERVICE_URL=${VOICE_SERVICE_URL:-http://voice-service:3005}
-      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL:-http://project-service:3009}
+      - REPORT_SERVICE_URL=${REPORT_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - VOICE_SERVICE_URL=${VOICE_SERVICE_URL}
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
       - DASHBOARD_RM_MAX_AGE_SEC=${DASHBOARD_RM_MAX_AGE_SEC:-120}
       - DASHBOARD_STATS_MAX_ORGS=${DASHBOARD_STATS_MAX_ORGS:-1}
       - REDIS_HOST=${REDIS_HOST}
@@ -813,6 +858,8 @@ services:
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
       - NOTIFICATION_ASYNC_DISPATCH=true
       - NOTIFICATION_DISPATCH_WORKER=true
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
       - RABBITMQ_URL=${RABBITMQ_URL}
     networks:
       - enterprise-network
@@ -881,6 +928,9 @@ services:
       - ./services/socket-service/.env
     environment:
       - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
+      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
       - REDIS_HOST=${REDIS_HOST}
       - REDIS_PORT=${REDIS_PORT}
@@ -933,6 +983,37 @@ services:
         reservations:
           cpus: "0.10"
           memory: 64M
+
+  # Single-node RabbitMQ (Plan A / desktop). HA: stack atrium-rabbit (chưa có trong repo).
+  # DNS: rabbitmq — khớp RABBITMQ_URL=@rabbitmq:5672. Hostname cố định để node name khớp volume.
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - enterprise-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 40s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+        reservations:
+          cpus: "0.10"
+          memory: 128M
 
   # --- Infra / AI (trước đây Compose extra) — DNS: ollama, minio, qdrant ---
   # Ollama local — mặc định tắt (OLLAMA_REPLICAS=0). Bật lại: OLLAMA_REPLICAS=1 + OLLAMA_BASE_URL.
@@ -1058,6 +1139,7 @@ networks:
 
 volumes:
   user_service_uploads:
+  rabbitmq_data:
   # Reuse Compose-extra volume names so existing models/objects survive cutover.
   ollama_data:
     external: true

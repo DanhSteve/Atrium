@@ -10,11 +10,11 @@ pnpm-lock.yaml
 # ========================
 # Environment Variables
 # ========================
-# Không commit secret
-.env
-.env.*
+# Repo private: track .env để server pull là có config, không copy tay.
+# Backup xoay secret vẫn không commit. Image không nhận .env nhờ .dockerignore.
+env-backup-*/
 
-# Thư mục nội bộ — không đưa vào source public
+# Thư mục nội bộ — không đưa vào source (docs lớn; devops có log nginx ~1GB)
 /docs/
 /devops/
 /scripts/
@@ -125,7 +125,6 @@ data/db/
 # Docker
 # ========================
 docker-compose.override.yml
-.dockerignore
 
 # ========================
 # Misc
@@ -144,5 +143,3 @@ docker-compose.override.yml
 .cursor/plans/*.plan.md
 !.cursor/plans/.gitkeep
 
-# Local secret rotation backups (never commit)
-env-backup-*/

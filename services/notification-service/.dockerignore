@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log*
+yarn-error.log*
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.md
+coverage
+.nyc_output
+dist
+build
+.DS_Store
+.vscode
+.idea

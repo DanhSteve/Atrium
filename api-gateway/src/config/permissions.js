@@ -3,13 +3,13 @@
  * Route pattern -> Action mapping
  */
 const routeActionMap = {
-  // Chat Service
-  'GET /api/messages': 'chat:read',
-  'GET /api/messages/search': 'chat:read',
-  'POST /api/messages': 'chat:write',
-  'POST /api/messages/storage/signed-upload': 'chat:write',
-  'PATCH /api/messages': 'chat:write',
-  'DELETE /api/messages': 'chat:delete',
+  // Chat Service — đúng mã catalog (không gộp channel/announcement vào chat:write).
+  'GET /api/messages': 'communication.chat.view',
+  'GET /api/messages/search': 'communication.chat.view',
+  'POST /api/messages': 'communication.chat.send',
+  'POST /api/messages/storage/signed-upload': 'communication.chat.send',
+  'PATCH /api/messages': 'communication.chat.send',
+  'DELETE /api/messages': 'communication.chat.delete',
 
   // Task Service
   'GET /api/tasks': 'task:read',
@@ -23,18 +23,12 @@ const routeActionMap = {
   'POST /api/tasks/project-briefs/:briefId/accept': 'task:write',
   'POST /api/tasks/project-briefs/:briefId/cancel': 'task:write',
 
-  // Document Service
-  'GET /api/documents': 'document:read',
-  'POST /api/documents': 'document:write',
-  'PUT /api/documents': 'document:write',
-  'PATCH /api/documents': 'document:write',
-  'DELETE /api/documents': 'document:delete',
-
-  // Voice Service
-  'GET /api/voice': 'voice:read',
-  'POST /api/voice': 'voice:write',
-  'GET /api/meetings': 'voice:read',
-  'POST /api/meetings': 'voice:write',
+  // Document Service — đúng mã file.* (upload không còn đi cùng download).
+  'GET /api/documents': 'file.file.download',
+  'POST /api/documents': 'file.file.upload',
+  'PUT /api/documents': 'file.file.upload',
+  'PATCH /api/documents': 'file.file.upload',
+  'DELETE /api/documents': 'file.file.delete',
 
   // Role & Permission Service
   'GET /api/roles/server/:serverId': 'role:read',
@@ -115,9 +109,9 @@ const routeActionMap = {
   'GET /api/organizations/:orgId/documents-overview': 'organization:read',
 
   // Historical Performance (report-service / project-service C2)
-  'GET /api/reports/v1/performance': 'task:read',
-  'GET /api/reports/v1/performance/users/:userId': 'task:read',
-  'GET /api/reports/v1/performance/estimate-hints': 'task:read',
+  'GET /api/reports/v1/performance': 'project.report.view',
+  'GET /api/reports/v1/performance/users/:userId': 'project.report.view',
+  'GET /api/reports/v1/performance/estimate-hints': 'project.report.view',
 };
 
 /**
@@ -422,6 +416,42 @@ function matchOrgMasterAction(method, apiPath) {
   return null;
 }
 
+/**
+ * Họp: khóa đúng việc. Không dùng voice:write (create OR end).
+ * Room/bootstrap/mute/kick không có org trên query — để voice-service tự authorize.
+ */
+const MEETING_ROUTE_ACTIONS = [
+  {
+    method: 'POST',
+    regex: /^\/api\/meetings\/?$/,
+    action: 'meeting.meeting.create',
+  },
+  {
+    method: 'POST',
+    regex: /^\/api\/meetings\/[^/]+\/end\/?$/,
+    action: 'meeting.meeting.end',
+  },
+  {
+    method: 'GET',
+    regex: /^\/api\/meetings\/?$/,
+    action: 'meeting.meeting.view',
+  },
+  {
+    method: 'GET',
+    regex: /^\/api\/meetings\/[^/]+\/?$/,
+    action: 'meeting.meeting.view',
+  },
+];
+
+function matchMeetingAction(method, apiPath) {
+  const m = String(method || '').toUpperCase();
+  const path = String(apiPath || '');
+  for (const row of MEETING_ROUTE_ACTIONS) {
+    if (row.method === m && row.regex.test(path)) return row.action;
+  }
+  return null;
+}
+
 const normalizeToApiPath = (path = '') => {
   const sanitized = String(path || '').split('?')[0] || '/';
   return sanitized.startsWith('/api') ? sanitized : `/api${sanitized}`;
@@ -495,6 +525,9 @@ const getAction = (method, path) => {
   // Org fine-grained (team/dept/channel) trước fallback organization:write
   const orgMaster = matchOrgMasterAction(method, apiPath);
   if (orgMaster) return orgMaster;
+
+  const meetingAction = matchMeetingAction(method, apiPath);
+  if (meetingAction) return meetingAction;
 
   // Mọi route /api/organizations/:orgId/... (trừ /my) — organization-service tự kiểm tra membership/RBAC
   const orgScoped = apiPath.match(/^\/api\/organizations\/([^/]+)(?:\/|$)/);

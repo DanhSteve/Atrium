@@ -7,7 +7,7 @@ import { useOrgMyProfile } from '../../hooks/queries/useOrgMyProfile';
 import { useAppStrings } from '../../locales/appStrings';
 import { coalesceJobTitle } from '../../utils/jobTitleProfile';
 import {
-  formatOrgRoleRowsLabel,
+  listOrgRoleRowLabels,
   memberIsSystemAdmin,
 } from '../../utils/effectiveOrgRoleLabel';
 import { FIGMA_SIDEBAR_FOOTER } from './figmaShellClasses';
@@ -49,16 +49,17 @@ export function useSidebarOrgIdentity() {
   });
   const profile = profileQuery.data || null;
 
-  const orgRoleLabel = useMemo(() => {
+  const orgRoleLabels = useMemo(() => {
     if (isSystemAdmin || memberIsSystemAdmin(user)) {
-      return t('adminUsers.roleVendor');
+      const vendor = String(t('adminUsers.roleVendor') || '').trim();
+      return vendor ? [vendor] : [];
     }
     const rows =
       profile?.myOrganizationRoles ||
       company?.myOrganizationRoles ||
       activeWorkspace?.myOrganizationRoles ||
       [];
-    return formatOrgRoleRowsLabel(rows, t);
+    return listOrgRoleRowLabels(rows, t);
   }, [
     isSystemAdmin,
     user,
@@ -80,7 +81,7 @@ export function useSidebarOrgIdentity() {
     return localizedPositionLabel(raw, formatSidebarPositionLabel(raw), t);
   }, [user, t]);
 
-  const primary = orgRoleLabel || '';
+  const primary = orgRoleLabels.join(', ');
   const positionLabel = orgPositionLabel || '';
   const showPosition =
     Boolean(positionLabel) &&
@@ -92,6 +93,7 @@ export function useSidebarOrgIdentity() {
 
   return {
     primary,
+    orgRoleLabels,
     positionLabel: showPosition ? positionLabel : '',
     displayPositionLabel: positionLabel,
     showPosition,

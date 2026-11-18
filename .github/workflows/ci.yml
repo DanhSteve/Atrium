@@ -300,8 +300,8 @@ jobs:
               BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"
             fi
           fi
-          EXTRA=(--force-all)
-          # RULE-03: main publish — bootstrap catalog keys missing from previous release.
+          # Path matrix only — không --force-all. Main: bootstrap digest thiếu từ release trước.
+          EXTRA=()
           if [[ "${IS_MAIN}" == "true" ]]; then
             mkdir -p prev-manifest
             PREV_TAG="$(gh release list --limit 20 --json tagName,isDraft \

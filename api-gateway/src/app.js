@@ -14,6 +14,11 @@ require('dotenv').config();
 const app = express();
 const swaggerOn = isSwaggerEnabled();
 
+/** Health — Swarm/probe; đăng ký trước middleware/proxy. */
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', service: 'api-gateway' });
+});
+
 /** Metrics — đăng ký trước middleware/proxy để vẫn trả lời khi upstream chết. */
 app.get('/metrics', (req, res) => {
   res.json({

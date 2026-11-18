@@ -38,6 +38,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useShellLayout } from '../../context/ShellLayoutContext';
 import { useFriendCallSession } from '../../context/FriendCallSessionContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import useGrantScopes from '../../hooks/useGrantScopes';
+import { RBAC_GRANT } from '../../config/rbacUiGrantMap';
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStrings } from '../../locales/appStrings';
 import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
@@ -385,20 +387,6 @@ function teamMatchesMember(m, teamId) {
   return String(tid || '') === String(teamId || '');
 }
 
-function hasPermissionAction(permissions, resource, action) {
-  if (!Array.isArray(permissions)) return false;
-  const resKey = String(resource || '').trim();
-  const actionKey = String(action || '').trim();
-  if (!resKey || !actionKey) return false;
-  return permissions.some((perm) => {
-    const permRes = String(perm?.resource || '').trim();
-    if (!permRes) return false;
-    if (permRes !== resKey && permRes !== '*') return false;
-    const actions = Array.isArray(perm?.actions) ? perm.actions : [];
-    return actions.includes(actionKey) || actions.includes('*') || actions.includes('admin');
-  });
-}
-
 function VoiceRoomPage({ suiteLayout = false } = {}) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -463,8 +451,7 @@ function VoiceRoomPage({ suiteLayout = false } = {}) {
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [teams, setTeams] = useState([]);
 
-  const [orgPermissions, setOrgPermissions] = useState([]);
-  const [orgPermissionsLoaded, setOrgPermissionsLoaded] = useState(false);
+  const { hasGrant: hasOrgGrant, loading: orgGrantsLoading } = useGrantScopes(activeOrgIdForPermissions);
 
   const [rightPanel, setRightPanel] = useState(null); // null | 'chat' | 'people'
   const [sidePanelWidth, setSidePanelWidth] = useState(
@@ -654,46 +641,10 @@ function VoiceRoomPage({ suiteLayout = false } = {}) {
     setDisplayNameInput((prev) => (prev.trim() ? prev : localDisplayName));
   }, [localDisplayName]);
 
-  useEffect(() => {
-    if (!currentUserId || !activeOrgIdForPermissions) {
-      setOrgPermissions([]);
-      setOrgPermissionsLoaded(false);
-      return undefined;
-    }
-
-    let cancelled = false;
-    (async () => {
-      setOrgPermissionsLoaded(false);
-      try {
-        const res = await api.get(
-          `/permissions/user/${encodeURIComponent(String(currentUserId))}/server/${encodeURIComponent(
-            String(activeOrgIdForPermissions)
-          )}`,
-          { skipPermissionDeniedToast: true }
-        );
-        const raw = res?.data ?? res;
-        const list = Array.isArray(raw?.data) ? raw.data : Array.isArray(raw) ? raw : [];
-        if (!cancelled) setOrgPermissions(list);
-      } catch {
-        if (!cancelled) setOrgPermissions([]);
-      } finally {
-        if (!cancelled) setOrgPermissionsLoaded(true);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [currentUserId, activeOrgIdForPermissions]);
-
   const canCreateVoiceRoom = useMemo(() => {
-    if (!orgPermissionsLoaded) return false;
-    return (
-      hasPermissionAction(orgPermissions, 'voice', 'create_room') ||
-      hasPermissionAction(orgPermissions, 'voice', 'manage_room') ||
-      hasPermissionAction(orgPermissions, 'meeting', 'create')
-    );
-  }, [orgPermissionsLoaded, orgPermissions]);
+    if (orgGrantsLoading) return false;
+    return hasOrgGrant(RBAC_GRANT.MEETING_CREATE);
+  }, [orgGrantsLoading, hasOrgGrant]);
 
   useEffect(() => {
     const prefs = loadVoiceAudioPrefs(currentUserId);
@@ -2564,6 +2515,7 @@ function VoiceRoomPage({ suiteLayout = false } = {}) {
   }, [viewStage, hasLocalVideoTrack, isCameraOff, joining]);
 
   const handleNewMeeting = () => {
+    if (orgGrantsLoading) return;
     if (!canCreateVoiceRoom) {
       toast.error(t('errors.forbidden'));
       return;

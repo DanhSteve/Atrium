@@ -268,17 +268,34 @@ async function proposeDependencyWithLlm({
     }
   }
 
-  const chunkResults = [];
-  for (const chunk of chunks) {
-    const result = await invokeOneDependencyPrompt({
-      system: chunk.prompt.system,
-      user: chunk.prompt.user,
-      env,
-      generateJsonFn,
-      timeoutMs,
-    });
-    chunkResults.push(result);
+  // Parallel by index — merge still walks slots in chunk order (RULE-04 / RULE-05).
+  // Cap at LLM_MAX_INFLIGHT so waiters do not die on the 60s default queue timeout.
+  const { readLimit } = require('../../runtime/llmInflightSemaphore');
+  const concurrency = Math.max(
+    1,
+    Math.min(4, readLimit(env), chunks.length)
+  );
+  const slots = new Array(chunks.length);
+  let nextIndex = 0;
+  async function worker() {
+    for (;;) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= chunks.length) return;
+      const chunk = chunks[index];
+      slots[index] = await invokeOneDependencyPrompt({
+        system: chunk.prompt.system,
+        user: chunk.prompt.user,
+        env,
+        generateJsonFn,
+        timeoutMs,
+      });
+    }
   }
+  await Promise.all(
+    Array.from({ length: concurrency }, () => worker())
+  );
+  const chunkResults = slots;
 
   const merged = mergeDependencyLlmChunkResults(chunkResults);
 

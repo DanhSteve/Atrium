@@ -148,12 +148,6 @@ const permissionMiddleware = async (req, res, next) => {
       return next();
     }
 
-    // Voice/WebRTC MVP hiện chưa gắn role-context theo organization/server cho từng event.
-    // Cho phép gateway bỏ qua permission check để tránh chặn bootstrap/join room.
-    if (action.startsWith('voice:')) {
-      return next();
-    }
-
     // Role CRUD/assign: ủy quyền xuống role-service (gateway không parse JSON body → không lấy được serverId từ body).
     if (
       isSelfRoleReadRequest(req, action) ||
@@ -208,6 +202,12 @@ const permissionMiddleware = async (req, res, next) => {
       // Một số actions không cần serverId
       const globalActions = ['friend:', 'user:read', 'user:write'];
       if (globalActions.some((prefix) => action.startsWith(prefix))) {
+        return next();
+      }
+
+      // Lobby / join / end theo meetingId không gửi organizationId.
+      // Có organizationId trên query thì check đúng meeting.meeting.*.
+      if (String(action).startsWith('meeting.meeting.')) {
         return next();
       }
       

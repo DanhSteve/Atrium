@@ -57,6 +57,7 @@ export const RBAC_GRANT = {
   CR_VIEW: 'project.change_request.view',
   AUDIT_VIEW: 'system.audit.view',
   MEETING_VIEW: 'meeting.meeting.view',
+  MEETING_CREATE: 'meeting.meeting.create',
   MEETING_END: 'meeting.meeting.end',
   MEETING_RECORDING: 'meeting.meeting.view_recording',
   FILE_DOWNLOAD: 'file.file.download',

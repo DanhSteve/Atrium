@@ -8,7 +8,7 @@
     "dev": "nodemon src/server.js",
     "openapi:build": "node scripts/run-openapi-build.cjs",
     "openapi:lint": "node scripts/run-openapi-lint.cjs",
-    "test": "node --test src/swagger/*.test.js",
+    "test": "node --test src/swagger/*.test.js src/config/*.test.js",
     "postinstall": "node ../shared/postinstall-link.cjs"
   },
   "keywords": [

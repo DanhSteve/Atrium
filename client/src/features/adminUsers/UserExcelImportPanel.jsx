@@ -51,10 +51,13 @@ function statusPill(status, errorMessage, t) {
 }
 
 function rowLine(detail, t) {
-  return t('adminUsers.importRowLine', {
-    row: detail.rowNumber || '?',
-    message: detail.message || detail.errorCode || '',
-  });
+  const row = detail?.rowNumber || '?';
+  const message = detail?.message || detail?.errorCode || '';
+  const line = t('adminUsers.importRowLine', { row, message });
+  if (!line || line === 'adminUsers.importRowLine') {
+    return `Dòng ${row}: ${message}`;
+  }
+  return line;
 }
 
 function toastValidationDetails(error, t) {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Building2, CheckCircle2, Link2, Plus, Search, ShieldCheck, Users, Zap } from 'lucide-react';
+import { Building2, CheckCircle2, Link2, Search, ShieldCheck, Users, Zap } from 'lucide-react';
 import { useAppStrings } from '../../locales/appStrings';
 import OrgPickerCard from './OrgPickerCard';
 import { FIGMA_WS_GRID, FIGMA_WS_INNER, FIGMA_WS_PAGE, FIGMA_WS_TITLE } from './figmaOrganizationClasses';
@@ -14,7 +14,6 @@ const PRIMARY_ROLE_KEYS = {
 export default function OrgPickerView({
   organizations = [],
   onEnterOrg,
-  onCreateOrg,
   quickInviteValue = '',
   onQuickInviteChange,
   onQuickInviteSubmit,
@@ -141,15 +140,6 @@ export default function OrgPickerView({
               className="h-10 w-full rounded-lg border border-border bg-[var(--input-background)] pl-9 pr-3 text-sm text-foreground outline-none transition-colors duration-150 focus:border-primary focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
             />
           </div>
-
-          <button
-            type="button"
-            onClick={onCreateOrg}
-            className="ml-auto inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-gradient-to-br from-primary to-primary-hover px-4 text-sm font-semibold text-primary-foreground shadow-md shadow-primary/20 transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-primary/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-reduce:transition-none motion-reduce:hover:translate-y-0"
-          >
-            <Plus size={16} aria-hidden />
-            {t('workspace.createOrg')}
-          </button>
         </div>
 
         <div className="mb-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">

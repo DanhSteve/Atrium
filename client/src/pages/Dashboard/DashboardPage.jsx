@@ -1336,27 +1336,6 @@ function DashboardPage({
     });
   }, [upcomingMeetings]);
 
-  const workspacesUi = useMemo(
-    () =>
-      workspaceEntries.map((ws) => {
-        const color = hashColorForSeed(ws.name);
-        return {
-          id: ws.id,
-          name: ws.name,
-          slug: ws.slug,
-          members: ws.memberCount ?? metrics.totalMembers ?? 0,
-          channels: 0,
-          unread: 0,
-          color,
-          initial: getInitials(ws.name).slice(0, 1),
-          desc: t('dashboard.workspaceRoleDesc', {
-            role: String(ws.myRole || 'member').toUpperCase(),
-          }),
-        };
-      }),
-    [workspaceEntries, metrics.totalMembers]
-  );
-
   const metricCardsUi = useMemo(() => {
     const source = suiteLayout ? enterpriseStats : stats;
     return source.map((stat) => {
@@ -1516,19 +1495,10 @@ function DashboardPage({
       recentMessages={recentMessagesUi}
       upcomingMeetings={upcomingMeetingsUi}
       meetingsEmptyLabel={t('dashboard.noMeetingsWeek')}
-      workspaces={workspacesUi}
-      hideWorkspacesPanel={isSingleCompany}
       onCreateRoom={() => {
         toast.success(t('dashboard.toastCreatingRoom'));
         setTimeout(() => navigate('/communicate/voice'), 600);
       }}
-      onCreateWorkspace={() => {
-        toast.success(t('dashboard.toastGotoWorkspace'));
-        navigate(buildCompanyWorkspacePath());
-      }}
-      onWorkspaceClick={(ws) =>
-        navigate(ws.slug ? buildCommunicateChannelsPath() : buildCompanyWorkspacePath())
-      }
     />
   );
 

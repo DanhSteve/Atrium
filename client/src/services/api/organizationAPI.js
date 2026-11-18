@@ -18,17 +18,6 @@ export const organizationAPI = {
     return response;
   },
 
-  // Create organization
-  createOrganization: async (data) => {
-    const response = await apiClient.post('/organizations', data);
-    return response;
-  },
-
-  createWorkspace: async (data) => {
-    const response = await apiClient.post('/organizations', data);
-    return response;
-  },
-
   getOrgMyProfile: async (orgId, { include = '', ifNoneMatch = '' } = {}) => {
     const params = {};
     if (include) params.include = include;

@@ -140,23 +140,42 @@ trap cleanup EXIT
 
 KEY_FILE="${TMPDIR_SSH}/id_ed25519"
 KNOWN_FILE="${TMPDIR_SSH}/known_hosts"
+# Private key: keep exact PEM body (ensure trailing newline for OpenSSH).
 printf '%s\n' "${PRIVATE_KEY}" > "${KEY_FILE}"
 chmod 600 "${KEY_FILE}"
+# known_hosts: accept one or more lines from ssh-keyscan (rsa/ecdsa/ed25519).
+# Hostname in each line MUST match ATRIUM_SSH_HOST exactly (IP vs DNS).
 printf '%s\n' "${KNOWN_HOSTS}" > "${KNOWN_FILE}"
 chmod 600 "${KNOWN_FILE}"
+
+KH_LINES="$(grep -cE '^\s*[^#[:space:]]' "${KNOWN_FILE}" || true)"
+KH_TYPES="$(awk 'NF && $1 !~ /^#/ {print $2}' "${KNOWN_FILE}" | sort -u | tr '\n' ' ')"
+echo "known_hosts_lines=${KH_LINES} types=${KH_TYPES}"
+if [[ "${KH_LINES}" -lt 1 ]]; then
+  echo "ATRIUM_SSH_KNOWN_HOSTS is empty after write — paste full ssh-keyscan output" >&2
+  exit 1
+fi
 
 SSH_OPTS=(
   -i "${KEY_FILE}"
   -o "UserKnownHostsFile=${KNOWN_FILE}"
+  -o "GlobalKnownHostsFile=/dev/null"
   -o "StrictHostKeyChecking=yes"
   -o "IdentitiesOnly=yes"
   -o "BatchMode=yes"
   -o "Port=${PORT}"
+  # Prefer ed25519 when present; still allow rsa/ecdsa if secret has those lines.
+  -o "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
 )
 
 echo "Preparing remote directories..."
-ssh "${SSH_OPTS[@]}" "${USER_NAME}@${HOST}" \
-  "mkdir -p '${REMOTE_DIR}' '${REMOTE_SCRIPTS}'"
+if ! ssh "${SSH_OPTS[@]}" "${USER_NAME}@${HOST}" \
+  "mkdir -p '${REMOTE_DIR}' '${REMOTE_SCRIPTS}'"; then
+  echo "::error::SSH host key check failed. Re-set ATRIUM_SSH_KNOWN_HOSTS with:" >&2
+  echo "  ssh-keyscan -p ${PORT} -T 5 ${HOST}" >&2
+  echo "Paste ALL non-comment lines; host name/IP must equal ATRIUM_SSH_HOST." >&2
+  exit 255
+fi
 
 echo "Uploading roll-release scripts..."
 scp "${SSH_OPTS[@]}" \

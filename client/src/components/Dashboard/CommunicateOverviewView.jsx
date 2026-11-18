@@ -1,6 +1,5 @@
 import DashboardAIHero from './DashboardAIHero';
 import DashboardBoardHealth from './DashboardBoardHealth';
-import DashboardBottomRow from './DashboardBottomRow';
 import DashboardOverdueList from './DashboardOverdueList';
 import DashboardPendingBanner from './DashboardPendingBanner';
 import DashboardQuickNav from './DashboardQuickNav';
@@ -51,10 +50,6 @@ export default function CommunicateOverviewView({
   onNavigate,
   pendingBannerLabel,
   onPendingClick,
-  recentMessages,
-  upcomingMeetings,
-  meetingsEmptyLabel,
-  onCreateRoom,
   productivity30d = [],
   productivityTrends,
   metricsLoading = false,
@@ -121,17 +116,6 @@ export default function CommunicateOverviewView({
           <DashboardQuickNav items={quickNavItems} columnCount={quickNavCols} onNavigate={onNavigate} />
 
           <DashboardPendingBanner label={pendingBannerLabel} onClick={onPendingClick} />
-
-          <DashboardBottomRow
-            messages={recentMessages}
-            meetings={upcomingMeetings}
-            meetingsEmptyLabel={meetingsEmptyLabel}
-            onMessagesViewAll={() => onNavigate('/communicate/chat/friends')}
-            onMessageClick={() => onNavigate('/communicate/chat/friends')}
-            onCalendarClick={() => onNavigate('/me/calendar')}
-            onMeetingClick={() => onNavigate('/communicate/voice')}
-            onCreateRoom={onCreateRoom}
-          />
         </section>
       </div>
     </div>

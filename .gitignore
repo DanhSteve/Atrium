@@ -22,6 +22,10 @@ env-backup-*/
 # Local analysis cache (false-positive noise for secret scanners)
 .grapuco/
 
+# Local CD SSH keypair (never commit)
+/atrium-cd-deploy
+/atrium-cd-deploy.pub
+
 # ========================
 # Build Outputs
 # ========================

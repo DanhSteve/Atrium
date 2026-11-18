@@ -17,13 +17,13 @@ import {
 } from './figmaDashboardClasses';
 import { useAppStrings } from '../../locales/appStrings';
 import { AdminLoadErrorState } from '../adminUsers/adminPanelStates';
-import { buildCompanyWorkspacePath, buildProjectsPickerPath } from '../../utils/suitePathUtils';
+import { buildProjectsPickerPath } from '../../utils/suitePathUtils';
 
 /**
  * Blueprint 3 cấp theo thiết kế Figma:
  * - Level 1: Role banner + AI Insight Hero
  * - Level 2: 4 thẻ KPI (metric cards)
- * - Level 3: Chart + Analytics + Quick Nav + Pending + 3 cột (Messages/Meetings/Workspaces)
+ * - Level 3: Chart + Analytics + Quick Nav + Pending + 2 cột (Messages/Meetings)
  */
 export default function DashboardFigmaView({
   isGuest,
@@ -59,11 +59,7 @@ export default function DashboardFigmaView({
   recentMessages,
   upcomingMeetings,
   meetingsEmptyLabel,
-  workspaces,
-  hideWorkspacesPanel = false,
   onCreateRoom,
-  onCreateWorkspace,
-  onWorkspaceClick,
 }) {
   const { t } = useAppStrings();
 
@@ -131,16 +127,11 @@ export default function DashboardFigmaView({
             messages={recentMessages}
             meetings={upcomingMeetings}
             meetingsEmptyLabel={meetingsEmptyLabel}
-            workspaces={workspaces}
-            hideWorkspacesPanel={hideWorkspacesPanel}
             onMessagesViewAll={() => onNavigate('/communicate/chat/friends')}
             onMessageClick={() => onNavigate('/communicate/chat/friends')}
             onCalendarClick={() => onNavigate('/me/calendar')}
             onMeetingClick={() => onNavigate('/communicate/voice')}
             onCreateRoom={onCreateRoom}
-            onWorkspacesViewAll={() => onNavigate(buildCompanyWorkspacePath())}
-            onWorkspaceClick={onWorkspaceClick}
-            onCreateWorkspace={onCreateWorkspace}
           />
         </section>
       </div>

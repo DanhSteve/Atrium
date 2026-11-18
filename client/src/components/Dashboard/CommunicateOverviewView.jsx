@@ -15,7 +15,7 @@ import {
 } from './figmaDashboardClasses';
 import { useAppStrings } from '../../locales/appStrings';
 import { AdminLoadErrorState } from '../adminUsers/adminPanelStates';
-import { buildCompanyWorkspacePath, buildProjectsPickerPath } from '../../utils/suitePathUtils';
+import { buildProjectsPickerPath } from '../../utils/suitePathUtils';
 
 /**
  * Tổng quan suite Giao tiếp: cùng dữ liệu dashboard, đọc bằng biểu đồ.
@@ -54,11 +54,7 @@ export default function CommunicateOverviewView({
   recentMessages,
   upcomingMeetings,
   meetingsEmptyLabel,
-  workspaces,
-  hideWorkspacesPanel = false,
   onCreateRoom,
-  onCreateWorkspace,
-  onWorkspaceClick,
   productivity30d = [],
   productivityTrends,
   metricsLoading = false,
@@ -130,16 +126,11 @@ export default function CommunicateOverviewView({
             messages={recentMessages}
             meetings={upcomingMeetings}
             meetingsEmptyLabel={meetingsEmptyLabel}
-            workspaces={workspaces}
-            hideWorkspacesPanel={hideWorkspacesPanel}
             onMessagesViewAll={() => onNavigate('/communicate/chat/friends')}
             onMessageClick={() => onNavigate('/communicate/chat/friends')}
             onCalendarClick={() => onNavigate('/me/calendar')}
             onMeetingClick={() => onNavigate('/communicate/voice')}
             onCreateRoom={onCreateRoom}
-            onWorkspacesViewAll={() => onNavigate(buildCompanyWorkspacePath())}
-            onWorkspaceClick={onWorkspaceClick}
-            onCreateWorkspace={onCreateWorkspace}
           />
         </section>
       </div>

@@ -522,7 +522,7 @@ jobs:
           printf '%s\n' "${ATRIUM_SSH_PRIVATE_KEY}" > "${KEY_FILE}"
           chmod 600 "${KEY_FILE}"
           printf '%s\n' "${ATRIUM_SSH_KNOWN_HOSTS}" > "${KNOWN_FILE}"
-          SSH_OPTS=(-i "${KEY_FILE}" -o "UserKnownHostsFile=${KNOWN_FILE}" -o "StrictHostKeyChecking=yes" -o "IdentitiesOnly=yes" -o "BatchMode=yes" -o "Port=${ATRIUM_SSH_PORT}")
+          SSH_OPTS=(-i "${KEY_FILE}" -o "UserKnownHostsFile=${KNOWN_FILE}" -o "GlobalKnownHostsFile=/dev/null" -o "StrictHostKeyChecking=yes" -o "IdentitiesOnly=yes" -o "BatchMode=yes" -o "Port=${ATRIUM_SSH_PORT}" -o "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa")
           if [[ -n "${ROLLED}" ]]; then
             IFS=',' read -r -a SERVICES <<< "${ROLLED}"
             for SVC in "${SERVICES[@]}"; do

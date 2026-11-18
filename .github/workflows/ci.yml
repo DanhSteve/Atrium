@@ -628,6 +628,7 @@ jobs:
     name: CI gate
     needs:
       - changes
+      - resolve-docker-matrix
       - scan
       - lint-client
       - test-shared
@@ -642,6 +643,7 @@ jobs:
       - name: Aggregate Lint | Test | Build | Scan | Publish
         env:
           IS_MAIN: ${{ needs.changes.outputs.is_main_publish }}
+          HAS_IMAGES: ${{ needs.resolve-docker-matrix.outputs.has_images }}
         run: |
           set -euo pipefail
           check() {
@@ -661,12 +663,23 @@ jobs:
           check test-api-gateway "${{ needs.test-api-gateway.result }}"
           check test-services "${{ needs.test-services.result }}"
           if [[ "${IS_MAIN}" == "true" ]]; then
-            # Main publish thay build verify — job build được phép skipped.
+            # Main: build verify luôn skip. Publish/manifest chỉ bắt buộc khi matrix có image.
             check build-docker "${{ needs.build-docker.result }}" true
-            check publish-docker "${{ needs.publish-docker.result }}"
-            check release-manifest "${{ needs.release-manifest.result }}"
-            echo "CI gate PASS (main: Lint | Test | Scan | Publish | Manifest)"
+            if [[ "${HAS_IMAGES}" == "true" ]]; then
+              check publish-docker "${{ needs.publish-docker.result }}"
+              check release-manifest "${{ needs.release-manifest.result }}"
+              echo "CI gate PASS (main: Lint | Test | Scan | Publish | Manifest)"
+            else
+              check publish-docker "${{ needs.publish-docker.result }}" true
+              check release-manifest "${{ needs.release-manifest.result }}" true
+              echo "CI gate PASS (main: no docker paths — publish/manifest skipped OK)"
+            fi
           else
-            check build-docker "${{ needs.build-docker.result }}"
-            echo "CI gate PASS (PR: Lint | Test | Build verify | Scan)"
+            # PR/feature: build verify chỉ bắt buộc khi có image trong matrix.
+            if [[ "${HAS_IMAGES}" == "true" ]]; then
+              check build-docker "${{ needs.build-docker.result }}"
+            else
+              check build-docker "${{ needs.build-docker.result }}" true
+            fi
+            echo "CI gate PASS (PR: Lint | Test | Scan | Build verify if matrix)"
           fi

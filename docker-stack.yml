@@ -501,7 +501,7 @@ services:
       - REDIS_HOST=${REDIS_HOST}
       - REDIS_PORT=${REDIS_PORT}
       - REDIS_URL=${REDIS_URL:-}
-      # Optional Redis Stack (RedisJSON) for LangGraph checkpointer — see devops/swarm/redis-stack-lg/
+      # LangGraph checkpointer — service redis-lg (Redis Stack / RedisJSON), không phải redis alpine.
       - LG_REDIS_URL=${LG_REDIS_URL:-}
       - REDIS_SENTINELS=${REDIS_SENTINELS:-}
       - REDIS_SENTINEL_NAME=${REDIS_SENTINEL_NAME:-mymaster}
@@ -1178,25 +1178,29 @@ services:
           cpus: "0.10"
           memory: 64M
 
-  # Single-node RabbitMQ (Plan A / desktop). HA: stack atrium-rabbit (chưa có trong repo).
-  # DNS: rabbitmq — khớp RABBITMQ_URL=@rabbitmq:5672. Hostname cố định để node name khớp volume.
-  rabbitmq:
-    image: rabbitmq:3-management-alpine
-    hostname: rabbitmq
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
-      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE}
+  # LangGraph checkpointer + artifact cache. DNS: redis-lg — khớp LG_REDIS_URL.
+  # Không publish port. Không mật khẩu (URL hiện tại không có auth) — protected-mode no, chỉ overlay.
+  # redis:7-alpine phía trên không có JSON.SET / RediSearch; RedisSaver cần image này.
+  redis-lg:
+    image: redis/redis-stack-server:7.4.0-v1
+    command:
+      - redis-stack-server
+      - --protected-mode
+      - "no"
+      - --appendonly
+      - "yes"
+      - --dir
+      - /data
     volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
+      - redis_lg_data:/data
     networks:
       - enterprise-network
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
-      interval: 10s
-      timeout: 10s
-      retries: 12
-      start_period: 40s
+      test: ["CMD-SHELL", "redis-cli JSON.SET __vh_health $$ '\"ok\"' && redis-cli JSON.DEL __vh_health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     deploy:
       replicas: 1
       restart_policy:
@@ -1204,7 +1208,7 @@ services:
       resources:
         limits:
           cpus: "0.50"
-          memory: 512M
+          memory: 768M
         reservations:
           cpus: "0.10"
           memory: 128M
@@ -1344,3 +1348,4 @@ volumes:
   qdrant_data:
     external: true
     name: atrium-extra_qdrant_data
+  redis_lg_data:

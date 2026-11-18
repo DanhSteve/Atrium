@@ -47,16 +47,20 @@ if [[ ! -f "${MANIFEST}" ]]; then
   fi
 fi
 
+HAS_DOCKER="false"
+if command -v docker >/dev/null 2>&1; then
+  HAS_DOCKER="true"
+fi
+
 EXISTING_CSV=""
-if [[ "${DRY_RUN}" != "true" ]]; then
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "docker not found on PATH" >&2
-    exit 1
-  fi
+if [[ "${HAS_DOCKER}" == "true" ]]; then
   mapfile -t EXISTING < <(docker service ls --format '{{.Name}}' 2>/dev/null | grep -E '^atrium_' || true)
   if [[ ${#EXISTING[@]} -gt 0 ]]; then
     EXISTING_CSV="$(IFS=,; echo "${EXISTING[*]}")"
   fi
+elif [[ "${DRY_RUN}" != "true" ]]; then
+  echo "docker not found on PATH" >&2
+  exit 1
 fi
 
 PLAN_ARGS=(--next "${MANIFEST}" --json)
@@ -80,17 +84,47 @@ for (const u of p.updates) {
 }
 ' "${PLAN_JSON}"
 
-if [[ "${DRY_RUN}" == "true" ]]; then
-  echo "=== dry-run: docker commands ==="
-  node "${ROOT}/.github/scripts/roll-release.mjs" --next "${MANIFEST}" ${PREV:+--prev "${PREV}"} ${EXISTING_CSV:+--existing "${EXISTING_CSV}"}
-  exit 0
-fi
-
+# Apply or dry-run: skip services whose live Swarm image digest already matches.
 node -e '
 const { spawnSync } = require("child_process");
 const p = JSON.parse(process.argv[1]);
+const dryRun = process.argv[2] === "true";
+const hasDocker = process.argv[3] === "true";
+
+function digestKey(d) {
+  const s = String(d || "").trim();
+  const at = s.lastIndexOf("@");
+  if (at >= 0) return s.slice(at + 1);
+  return s;
+}
+function digestsEqual(a, b) {
+  const ka = digestKey(a);
+  const kb = digestKey(b);
+  return Boolean(ka && kb && ka === kb);
+}
+function liveImage(fullName) {
+  if (!hasDocker) return "";
+  const r = spawnSync(
+    "docker",
+    ["service", "inspect", fullName, "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}"],
+    { encoding: "utf8" }
+  );
+  if (r.status !== 0) return "";
+  return String(r.stdout || "").trim();
+}
+
 let failed = 0;
+let updated = 0;
+let skipped = 0;
+
 for (const u of p.updates) {
+  const current = liveImage(u.fullName);
+  if (current && digestsEqual(current, u.digest)) {
+    console.log(`skip ${u.fullName} (digest already live)`);
+    skipped += 1;
+    continue;
+  }
+
   const args = [
     "service", "update",
     "--image", u.digest,
@@ -100,12 +134,26 @@ for (const u of p.updates) {
     "--with-registry-auth",
     u.fullName,
   ];
+
+  if (dryRun) {
+    console.log("+ docker", args.join(" "));
+    updated += 1;
+    continue;
+  }
+
   console.log("+ docker", args.join(" "));
   const r = spawnSync("docker", args, { stdio: "inherit" });
   if (r.status !== 0) {
     console.error(`FAILED ${u.fullName} exit=${r.status}`);
     failed += 1;
+  } else {
+    updated += 1;
   }
 }
+
+console.log(`roll_summary updated=${updated} skipped=${skipped} failed=${failed}`);
+if (!dryRun && updated === 0 && failed === 0) {
+  console.log("No services to roll (live digests already match).");
+}
 process.exit(failed > 0 ? 1 : 0);
-' "${PLAN_JSON}"
+' "${PLAN_JSON}" "${DRY_RUN}" "${HAS_DOCKER}"

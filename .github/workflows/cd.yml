@@ -1,8 +1,9 @@
 # CD — Continuous Delivery / Deployment (Atrium)
 # Chuẩn: CI PASS (main publish + manifest) → Resolve Release → Promote
-# Wave 1: gate Environment + manual Swarm; Wave 2: self-hosted runners.
+# development/staging: gate Environment (ghi nhận). production: SSH roll
+# chỉ service lệch digest (roll-release.sh) khi ATRIUM_CD_PROD_ACTIVE != false.
 #
-# INVARIANT: CD không docker build / không push GHCR.
+# INVARIANT: CD không docker build / không push GHCR / không stack deploy full.
 # Artifact SoT = release-manifest.json từ CI (GitHub Release / artifact).
 
 name: CD
@@ -394,35 +395,149 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production
+    outputs:
+      deployed: ${{ steps.promote.outputs.deployed }}
+      rolled_services: ${{ steps.promote.outputs.rolled_services }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: cd-release-manifest
           path: .
-      - name: Wave 1 / Wave 3 gate — production
+      - name: Resolve previous release-manifest
+        id: prev
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p .release
+          CURRENT_TAG="atrium-${RELEASE_ID}"
+          mapfile -t TAGS < <(gh release list --limit 40 --json tagName \
+            --jq '[.[] | .tagName] | map(select(startswith("atrium-R"))) | .[]')
+          PREV_TAG=""
+          FOUND_CURRENT="false"
+          for TAG in "${TAGS[@]:-}"; do
+            if [[ "${TAG}" == "${CURRENT_TAG}" ]]; then
+              FOUND_CURRENT="true"
+              continue
+            fi
+            if [[ "${FOUND_CURRENT}" == "true" ]]; then
+              PREV_TAG="${TAG}"
+              break
+            fi
+          done
+          if [[ -z "${PREV_TAG}" ]]; then
+            # Current not in list (manual resolve) — take newest that is not current.
+            for TAG in "${TAGS[@]:-}"; do
+              if [[ "${TAG}" != "${CURRENT_TAG}" ]]; then
+                PREV_TAG="${TAG}"
+                break
+              fi
+            done
+          fi
+          if [[ -z "${PREV_TAG}" ]]; then
+            echo "::error::No previous atrium-R* release-manifest (RULE-04). Refuse full-catalog roll."
+            exit 1
+          fi
+          echo "Downloading prev ${PREV_TAG}"
+          gh release download "${PREV_TAG}" --pattern release-manifest.json --dir .release
+          mv .release/release-manifest.json prev-release-manifest.json
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          node -e 'const m=require("./prev-release-manifest.json"); console.log("prev", m.releaseId, m.commit);'
+      - name: Promote production via SSH (changed digests only)
+        id: promote
         env:
           SHA: ${{ needs.artifact-ready.outputs.sha }}
           RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
-          OWNER: ${{ github.repository_owner }}
-          CD_ACTIVE: ${{ vars.ATRIUM_CD_PROD_ACTIVE || 'false' }}
+          CD_ACTIVE: ${{ vars.ATRIUM_CD_PROD_ACTIVE || 'true' }}
+          ATRIUM_SSH_HOST: ${{ secrets.ATRIUM_SSH_HOST }}
+          ATRIUM_SSH_USER: ${{ secrets.ATRIUM_SSH_USER }}
+          ATRIUM_SSH_PRIVATE_KEY: ${{ secrets.ATRIUM_SSH_PRIVATE_KEY }}
+          ATRIUM_SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
+          ATRIUM_SSH_PORT: ${{ vars.ATRIUM_SSH_PORT || '22' }}
+          ATRIUM_DEPLOY_PATH: ${{ vars.ATRIUM_DEPLOY_PATH || '/root/app/Atrium' }}
         run: |
           set -euo pipefail
-          node -e 'const m=require("./release-manifest.json"); console.log(JSON.stringify({releaseId:m.releaseId,commit:m.commit,services:Object.keys(m.services).length},null,2));'
-          cat <<EOF
-          === CD Deploy production ===
-          CHỈ pin digest từ release-manifest (releaseId=${RELEASE_ID})
-          Required: Environment production approval.
-
-          Production không auto-roll trong plan này.
-          Roll tay trên Swarm (chỉ service digest đổi):
-            bash .github/scripts/roll-release.sh --dry-run ./release-manifest.json
-            bash .github/scripts/roll-release.sh ./release-manifest.json
-
-          Rollback: manifest của releaseId trước — không docker build
-          EOF
-          node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)}'
-          if [[ "${CD_ACTIVE}" == "true" ]]; then
-            echo "::error::ATRIUM_CD_PROD_ACTIVE=true — production auto-deploy chưa bật trong plan này."
-            exit 1
+          node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)}; console.log(JSON.stringify({releaseId:m.releaseId,commit:m.commit,services:Object.keys(m.services).length},null,2));'
+          if [[ "${CD_ACTIVE}" == "false" ]]; then
+            echo "ATRIUM_CD_PROD_ACTIVE=false — skip SSH"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            echo "rolled_services=" >> "$GITHUB_OUTPUT"
+            echo "delivery_gate=recorded deployed=false"
+            exit 0
           fi
-          echo "delivery_gate=recorded deployed=false"
+          chmod +x .github/scripts/cd-ssh-deploy.sh .github/scripts/roll-release.sh
+          bash .github/scripts/cd-ssh-deploy.sh \
+            --manifest ./release-manifest.json \
+            --prev ./prev-release-manifest.json
+          # Best-effort list of planned rolls (prev vs next) for smoke.
+          ROLLED="$(node -e '
+            const { spawnSync } = require("child_process");
+            const r = spawnSync("node", [".github/scripts/roll-release.mjs", "--next", "release-manifest.json", "--prev", "prev-release-manifest.json", "--json"], { encoding: "utf8" });
+            if (r.status !== 0) { process.exit(0); }
+            const p = JSON.parse(r.stdout || "{}");
+            process.stdout.write((p.updates || []).map((u) => u.fullName).join(","));
+          ')"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "rolled_services=${ROLLED}" >> "$GITHUB_OUTPUT"
+          echo "delivery_gate=recorded deployed=true rolled=${ROLLED}"
+
+  smoke-production:
+    name: "CD Smoke — production"
+    needs: [deploy-production, artifact-ready]
+    if: needs.deploy-production.result == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
+      - name: Smoke production (SSH when deployed)
+        env:
+          CD_ACTIVE: ${{ vars.ATRIUM_CD_PROD_ACTIVE || 'true' }}
+          DEPLOYED: ${{ needs.deploy-production.outputs.deployed }}
+          ROLLED: ${{ needs.deploy-production.outputs.rolled_services }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          ATRIUM_SSH_HOST: ${{ secrets.ATRIUM_SSH_HOST }}
+          ATRIUM_SSH_USER: ${{ secrets.ATRIUM_SSH_USER }}
+          ATRIUM_SSH_PRIVATE_KEY: ${{ secrets.ATRIUM_SSH_PRIVATE_KEY }}
+          ATRIUM_SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
+          ATRIUM_SSH_PORT: ${{ vars.ATRIUM_SSH_PORT || '22' }}
+          ATRIUM_DEPLOY_PATH: ${{ vars.ATRIUM_DEPLOY_PATH || '/root/app/Atrium' }}
+        run: |
+          set -euo pipefail
+          echo "=== Smoke production releaseId=${RELEASE_ID} SHA=${SHA} deployed=${DEPLOYED} ==="
+          if [[ "${CD_ACTIVE}" == "false" || "${DEPLOYED}" != "true" ]]; then
+            echo "Skip live smoke (deployed=${DEPLOYED} CD_ACTIVE=${CD_ACTIVE})"
+            exit 0
+          fi
+          TMPDIR_SSH="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR_SSH}"' EXIT
+          KEY_FILE="${TMPDIR_SSH}/id_ed25519"
+          KNOWN_FILE="${TMPDIR_SSH}/known_hosts"
+          printf '%s\n' "${ATRIUM_SSH_PRIVATE_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+          printf '%s\n' "${ATRIUM_SSH_KNOWN_HOSTS}" > "${KNOWN_FILE}"
+          SSH_OPTS=(-i "${KEY_FILE}" -o "UserKnownHostsFile=${KNOWN_FILE}" -o "StrictHostKeyChecking=yes" -o "IdentitiesOnly=yes" -o "BatchMode=yes" -o "Port=${ATRIUM_SSH_PORT}")
+          if [[ -n "${ROLLED}" ]]; then
+            IFS=',' read -r -a SERVICES <<< "${ROLLED}"
+            for SVC in "${SERVICES[@]}"; do
+              [[ -n "${SVC}" ]] || continue
+              echo "Checking ${SVC}"
+              ssh "${SSH_OPTS[@]}" "${ATRIUM_SSH_USER}@${ATRIUM_SSH_HOST}" \
+                "docker service ps --no-trunc --filter desired-state=running '${SVC}' | head -n 5"
+            done
+          else
+            echo "No rolled services listed (digest unchanged or skip-only)."
+          fi
+          if [[ ",${ROLLED}," == *",atrium_web-client,"* ]]; then
+            CODE="$(ssh "${SSH_OPTS[@]}" "${ATRIUM_SSH_USER}@${ATRIUM_SSH_HOST}" \
+              "curl -fsS -o /dev/null -w '%{http_code}' https://atrium.dev/ || true")"
+            echo "atrium.dev HTTP ${CODE}"
+            [[ "${CODE}" == "200" ]]
+          fi
+          echo "smoke_production=ok"

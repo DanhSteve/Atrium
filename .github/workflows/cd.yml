@@ -508,6 +508,8 @@ jobs:
           ATRIUM_SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
           ATRIUM_SSH_PORT: ${{ vars.ATRIUM_SSH_PORT || '22' }}
           ATRIUM_DEPLOY_PATH: ${{ vars.ATRIUM_DEPLOY_PATH || '/root/app/Atrium' }}
+          # Khớp DOMAIN / FRONTEND_URL (.env). atrium.dev chỉ là host LAN local, VPS không resolve.
+          SMOKE_ORIGIN: ${{ vars.ATRIUM_CD_PROD_SMOKE_ORIGIN || 'https://atrium.io.vn' }}
         run: |
           set -euo pipefail
           echo "=== Smoke production releaseId=${RELEASE_ID} SHA=${SHA} deployed=${DEPLOYED} ==="
@@ -535,8 +537,8 @@ jobs:
           fi
           if [[ ",${ROLLED}," == *",atrium_web-client,"* ]]; then
             CODE="$(ssh "${SSH_OPTS[@]}" "${ATRIUM_SSH_USER}@${ATRIUM_SSH_HOST}" \
-              "curl -fsS -o /dev/null -w '%{http_code}' https://atrium.dev/ || true")"
-            echo "atrium.dev HTTP ${CODE}"
+              "curl -fsS -o /dev/null -w '%{http_code}' '${SMOKE_ORIGIN}/' || true")"
+            echo "${SMOKE_ORIGIN} HTTP ${CODE}"
             [[ "${CODE}" == "200" ]]
           fi
           echo "smoke_production=ok"

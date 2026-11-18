@@ -54,8 +54,17 @@ const keyTypes = new Set([
   'rsa-sha2-512',
 ]);
 
-const lines = [];
-let kept = 0;
+const preference = [
+  'ssh-ed25519',
+  'ecdsa-sha2-nistp256',
+  'ecdsa-sha2-nistp384',
+  'ecdsa-sha2-nistp521',
+  'rsa-sha2-512',
+  'rsa-sha2-256',
+  'ssh-rsa',
+];
+
+const byType = new Map();
 let remapped = 0;
 
 for (const line of raw.split(/\n/)) {
@@ -81,18 +90,27 @@ for (const line of raw.split(/\n/)) {
   // Drop original host / |1|hash marker; bind key material to ATRIUM_SSH_HOST.
   const originalHost = parts[idx];
   if (originalHost !== marker) remapped += 1;
-  kept += 1;
-  lines.push(`${prefix}${marker} ${type} ${key}`);
+  // Keep first occurrence per type (secret may contain mixed stale lines).
+  if (!byType.has(type)) {
+    byType.set(type, `${prefix}${marker} ${type} ${key}`);
+  }
 }
 
-if (!kept) {
+if (!byType.size) {
   console.error('ATRIUM_SSH_KNOWN_HOSTS has no usable host-key lines');
   process.exit(1);
 }
 
+// One algorithm only: stale ECDSA + current RSA/ed25519 in the same file
+// causes "REMOTE HOST IDENTIFICATION HAS CHANGED" even when another type matches.
+let chosenType = preference.find((t) => byType.has(t));
+if (!chosenType) chosenType = [...byType.keys()][0];
+const lines = [byType.get(chosenType)];
+
 fs.writeFileSync(out, `${lines.join('\n')}\n`, 'utf8');
-const types = [...new Set(lines.map((l) => l.split(/\s+/)[l.startsWith('@') ? 2 : 1]))].join(' ');
-console.log(`known_hosts_lines=${kept} remapped=${remapped} marker=${marker} types=${types}`);
+console.log(
+  `known_hosts_lines=1 remapped=${remapped} marker=${marker} types=${chosenType} skipped_types=${[...byType.keys()].filter((t) => t !== chosenType).join(',') || 'none'}`
+);
 NODE
 
 chmod 600 "${OUT}"

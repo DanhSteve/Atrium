@@ -138,12 +138,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-KEY_FILE="${TMPDIR_SSH}/id_ed25519"
+KEY_FILE="${TMPDIR_SSH}/id_deploy"
 KNOWN_FILE="${TMPDIR_SSH}/known_hosts"
-# Private key: keep exact PEM body (ensure trailing newline for OpenSSH).
-printf '%s\n' "${PRIVATE_KEY}" > "${KEY_FILE}"
-chmod 600 "${KEY_FILE}"
-
+# Normalize private key (CRLF / literal \n / quotes) then validate with ssh-keygen.
+bash "${ROOT}/.github/scripts/lib/write-ssh-private-key.sh" "${KEY_FILE}"
 # Rebind known_hosts key material to ATRIUM_SSH_HOST (fixes IP vs DNS / |1|hash mismatch).
 bash "${ROOT}/.github/scripts/lib/write-ssh-known-hosts.sh" "${KNOWN_FILE}"
 
@@ -154,16 +152,25 @@ SSH_OPTS=(
   -o "StrictHostKeyChecking=yes"
   -o "IdentitiesOnly=yes"
   -o "BatchMode=yes"
+  -o "PreferredAuthentications=publickey"
+  -o "PasswordAuthentication=no"
   -o "Port=${PORT}"
   -o "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
 )
 
 echo "Preparing remote directories..."
+SSH_ERR="${TMPDIR_SSH}/ssh.err"
 if ! ssh "${SSH_OPTS[@]}" "${USER_NAME}@${HOST}" \
-  "mkdir -p '${REMOTE_DIR}' '${REMOTE_SCRIPTS}'"; then
-  echo "::error::SSH host key check failed. Re-set ATRIUM_SSH_KNOWN_HOSTS with:" >&2
-  echo "  ssh-keyscan -p ${PORT} -T 5 ${HOST}" >&2
-  echo "Paste ALL non-comment lines; host name/IP must equal ATRIUM_SSH_HOST." >&2
+  "mkdir -p '${REMOTE_DIR}' '${REMOTE_SCRIPTS}'" 2>"${SSH_ERR}"; then
+  cat "${SSH_ERR}" >&2 || true
+  if grep -qiE 'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|No .+ host key is known' "${SSH_ERR}"; then
+    echo "::error::SSH host key check failed. Re-set ATRIUM_SSH_KNOWN_HOSTS with:" >&2
+    echo "  ssh-keyscan -p ${PORT} -T 5 ${HOST}" >&2
+  elif grep -qiE 'Permission denied|error in libcrypto|Load key' "${SSH_ERR}"; then
+    echo "::error::SSH auth failed. Re-set ATRIUM_SSH_PRIVATE_KEY (full PEM) and ensure .pub is in server authorized_keys for ${USER_NAME}." >&2
+  else
+    echo "::error::SSH failed before deploy (see log above)." >&2
+  fi
   exit 255
 fi
 

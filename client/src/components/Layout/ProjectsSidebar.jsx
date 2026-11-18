@@ -95,9 +95,23 @@ function humanizeRoleKey(key) {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/** Pill trên sidebar tối — chữ sáng, không dùng text-*-800 của theme sáng. */
+const PROJECT_ROLE_CHIP_CLASS = Object.freeze({
+  business_analyst: 'border border-sky-300/40 bg-sky-400/25 !text-sky-50',
+  technical_lead: 'border border-violet-300/40 bg-violet-400/25 !text-violet-50',
+  tech_lead: 'border border-violet-300/40 bg-violet-400/25 !text-violet-50',
+  product_owner: 'border border-amber-300/45 bg-amber-400/25 !text-amber-50',
+  project_manager: 'border border-emerald-300/40 bg-emerald-400/25 !text-emerald-50',
+});
+
+const DEFAULT_PROJECT_ROLE_CHIP_CLASS =
+  'border border-white/20 bg-white/10 !text-white/90';
+
+const ORG_ROLE_CHIP_CLASS = 'border border-sky-300/35 bg-sky-400/25 !text-sky-50';
+
 /**
- * Build display chips for the viewer's project roles (footer).
- * Prefers delivery badges (BA/PO/PM/Tech), then catalog label, then humanized key.
+ * Chip vai trò dự án: tên đầy đủ (không viết tắt BA/PO/PM).
+ * Viết tắt delivery chỉ nằm ở title để khỏi nhầm với vị trí.
  */
 function buildViewerRoleChips(roleKeys, catalog = [], t) {
   const keys = [
@@ -116,35 +130,19 @@ function buildViewerRoleChips(roleKeys, catalog = [], t) {
     labelByKey.set(k, localizedProjectRoleShortLabel(k, row.label || row.name || row.key, t));
   }
 
-  const delivery = resolveDeliveryRoleBadges(keys);
-  const deliveryByKey = new Map(delivery.map((b) => [b.key, b]));
-  const usedShort = new Set(delivery.map((b) => b.short));
+  const deliveryByKey = new Map(
+    resolveDeliveryRoleBadges(keys).map((badge) => [badge.key, badge])
+  );
 
   return keys.map((key) => {
-    const badge = deliveryByKey.get(key);
-    if (badge) {
-      return {
-        key,
-        label: badge.short,
-        title: labelByKey.get(key) || localizedProjectRoleShortLabel(key, '', t) || humanizeRoleKey(key),
-        className: badge.className,
-      };
-    }
-    const label = labelByKey.get(key) || localizedProjectRoleShortLabel(key, '', t) || humanizeRoleKey(key);
-    if (usedShort.has(label)) {
-      return {
-        key,
-        label,
-        title: label,
-        className: 'bg-white/10 text-white/75 border border-white/15',
-      };
-    }
-    usedShort.add(label);
+    const label =
+      labelByKey.get(key) || localizedProjectRoleShortLabel(key, '', t) || humanizeRoleKey(key);
+    const short = deliveryByKey.get(key)?.short;
     return {
       key,
       label,
-      title: label,
-      className: 'bg-white/10 text-white/75 border border-white/15',
+      title: short && short !== label ? `${short} — ${label}` : label,
+      className: PROJECT_ROLE_CHIP_CLASS[key] || DEFAULT_PROJECT_ROLE_CHIP_CLASS,
     };
   });
 }
@@ -526,7 +524,18 @@ export default function ProjectsSidebar() {
     () => buildViewerRoleChips(viewerRoleKeys, roleCatalog, t),
     [viewerRoleKeys, roleCatalog, t]
   );
-  const { primary: orgRoleLabel, positionLabel: orgPositionLabel } = useSidebarOrgIdentity();
+  const { orgRoleLabels, displayPositionLabel: orgPositionLabel } = useSidebarOrgIdentity();
+  const inProject = Boolean(projectId);
+  const orgRoleChips = useMemo(
+    () =>
+      (orgRoleLabels || []).map((label) => ({
+        key: `org-role:${label}`,
+        label,
+        title: label,
+        className: ORG_ROLE_CHIP_CLASS,
+      })),
+    [orgRoleLabels]
+  );
 
   const workspaceOrgId = String(
     activeWorkspace?._id || company?.id || company?._id || ''
@@ -994,10 +1003,15 @@ export default function ProjectsSidebar() {
             variant="sidebar"
             menuPlacement="above"
             compact={railCollapsed}
-            roleBadges={resolveDeliveryRoleBadges(viewerRoleKeys)}
-            roleChips={projectId ? viewerRoleChips : []}
-            orgRoleLabel={!projectId ? orgRoleLabel : ''}
+            roleCaption={inProject ? t('nav.yourProjectRole') : t('nav.yourOrgRole')}
+            roleChips={inProject ? viewerRoleChips : orgRoleChips}
+            roleEmptyLabel={
+              inProject ? t('nav.projectRoleUnassigned') : t('nav.orgRoleUnassigned')
+            }
+            rolePending={inProject && projectRowPending && !projectRow}
+            positionCaption={t('nav.yourPosition')}
             positionLabel={orgPositionLabel}
+            positionEmptyLabel={t('nav.positionUnassigned')}
             className={railCollapsed ? 'flex justify-center' : ''}
           />
         </div>

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Briefcase, Languages, LayoutDashboard, User } from 'lucide-react';
+import { Briefcase, Languages, LayoutDashboard, Shield, User } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
@@ -15,18 +15,47 @@ import { VH_MOTION_BTN, VH_MOTION_ROW } from '../../motion/classes';
 const MENU_WIDTH = 240;
 const MENU_GAP = 6;
 
+/** Một dòng identity: nhãn (vai trò / vị trí) + giá trị. Pill = vai trò, chữ thường = vị trí. */
+function SidebarIdentitySlot({ icon: Icon, caption, tone, pending = false, children }) {
+  if (!caption && !pending && (children == null || children === false)) return null;
+  return (
+    <span className="flex min-w-0 items-start gap-1.5">
+      <Icon size={11} className={`mt-0.5 shrink-0 ${tone}`} aria-hidden />
+      <span className="min-w-0 flex-1">
+        {caption ? (
+          <span className={`block text-[0.5625rem] font-semibold uppercase tracking-wide ${tone}`}>
+            {caption}
+          </span>
+        ) : null}
+        <span className={caption ? 'mt-0.5 block min-w-0' : 'block min-w-0'}>
+          {pending ? <span className="text-[0.625rem] text-white/40">…</span> : children}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 /**
  * Avatar + account dropdown (profile / locale / theme / logout).
  * Sidebar variant: portal menu (tránh clip overflow sidebar) + khung gộp role/position.
  */
 export default function ShellAccountMenu({
   roleBadges = [],
-  /** Project role chips for sidebar card: { key, label, title?, className } */
+  /** Project or org role chips: { key, label, title?, className } */
   roleChips = [],
-  /** Org role label (picker / no project chips) */
+  /** Org role label when chips are not passed */
   orgRoleLabel = '',
+  /** Caption above role chips — «Vai trò tổ chức» or «Vai trò dự án» */
+  roleCaption = '',
+  /** Shown when there is a caption but no role value yet */
+  roleEmptyLabel = '',
+  /** Project membership still loading — keep the role slot, do not fall back to org role */
+  rolePending = false,
   /** Org position label */
   positionLabel = '',
+  /** Caption above position — «Vị trí tổ chức» */
+  positionCaption = '',
+  positionEmptyLabel = '',
   /** surface = light header; sidebar = dark rail */
   variant = 'surface',
   /** Menu opens upward (sidebar footer) or downward (header) */
@@ -121,7 +150,7 @@ export default function ShellAccountMenu({
   const menuBody = (
     <div className="overflow-hidden rounded-xl">
       <div className="border-b border-border px-3.5 py-3">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-start gap-2.5">
           <UserAvatar
             avatar={profileAvatar}
             userId={profileUserId}
@@ -132,22 +161,41 @@ export default function ShellAccountMenu({
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold text-foreground">{displayName}</div>
             <div className="truncate text-[0.6875rem] text-muted-foreground">{user?.email}</div>
+            {roleCaption ? (
+              <p className="mt-1.5 text-[0.5625rem] font-semibold uppercase tracking-wide text-muted-foreground">
+                {roleCaption}
+              </p>
+            ) : null}
             {popupBadges.length ? (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div className={`${roleCaption ? 'mt-0.5' : 'mt-1'} flex flex-wrap gap-1`}>
                 {popupBadges.map((b) => (
                   <span
                     key={b.key}
-                    className={`inline-flex items-center rounded px-1.5 py-0.5 text-[0.625rem] font-bold tracking-wide ${b.className}`}
+                    className="inline-flex max-w-full items-center rounded border border-border bg-muted px-1.5 py-0.5 text-[0.625rem] font-semibold text-foreground"
                   >
                     {b.short}
                   </span>
                 ))}
               </div>
+            ) : rolePending && roleCaption ? (
+              <p className="mt-0.5 text-[0.625rem] text-muted-foreground">…</p>
+            ) : roleEmptyLabel && roleCaption ? (
+              <p className="mt-0.5 text-[0.625rem] text-muted-foreground">{roleEmptyLabel}</p>
+            ) : null}
+            {positionCaption ? (
+              <p className="mt-1.5 text-[0.5625rem] font-semibold uppercase tracking-wide text-muted-foreground">
+                {positionCaption}
+              </p>
             ) : null}
             {positionLabel ? (
-              <p className="mt-1 truncate text-[0.625rem] text-muted-foreground" title={positionLabel}>
+              <p
+                className={`${positionCaption ? '' : 'mt-1'} truncate text-[0.625rem] text-foreground`}
+                title={positionLabel}
+              >
                 {positionLabel}
               </p>
+            ) : positionEmptyLabel && positionCaption ? (
+              <p className="text-[0.625rem] text-muted-foreground">{positionEmptyLabel}</p>
             ) : null}
           </div>
         </div>
@@ -260,7 +308,14 @@ export default function ShellAccountMenu({
   ) : null;
 
   if (isSidebar && compact) {
-    const tip = [displayName, ...roleChips.map((c) => c.label), positionLabel || orgRoleLabel]
+    const roleTip = roleChips.map((c) => c.label).filter(Boolean).join(', ') || orgRoleLabel;
+    const tip = [
+      displayName,
+      roleCaption && roleTip ? `${roleCaption}: ${roleTip}` : roleTip,
+      positionCaption && positionLabel
+        ? `${positionCaption}: ${positionLabel}`
+        : positionLabel,
+    ]
       .filter(Boolean)
       .join(' · ');
     return (
@@ -295,7 +350,15 @@ export default function ShellAccountMenu({
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          aria-label={t('nav.profileAccount')}
+          aria-label={[
+            t('nav.profileAccount'),
+            roleCaption,
+            roleChips.map((chip) => chip.label).join(', ') || orgRoleLabel || (rolePending ? '' : roleEmptyLabel),
+            positionCaption,
+            positionLabel || positionEmptyLabel,
+          ]
+            .filter(Boolean)
+            .join('. ')}
           className={`flex w-full flex-col gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-left hover:bg-white/[0.08] ${VH_MOTION_BTN}`}
           style={open ? { background: 'rgba(255,255,255,0.1)' } : undefined}
         >
@@ -311,34 +374,48 @@ export default function ShellAccountMenu({
               {displayName || user?.email || t('nav.profileAccount')}
             </span>
           </span>
-          {roleChips.length ? (
-            <span className="flex flex-wrap gap-1">
-              {roleChips.map((chip) => (
-                <span
-                  key={chip.key}
-                  title={chip.title || chip.label}
-                  className={`inline-flex max-w-full truncate rounded px-1.5 py-0.5 text-[0.55rem] font-bold tracking-wide ${chip.className}`}
-                >
-                  {chip.label}
-                </span>
-              ))}
-            </span>
-          ) : orgRoleLabel ? (
-            <span
-              title={orgRoleLabel}
-              className="inline-flex max-w-full truncate rounded border border-sky-300/35 bg-sky-400/25 px-1.5 py-0.5 text-[0.55rem] font-bold tracking-wide !text-sky-50"
-            >
-              {orgRoleLabel}
-            </span>
-          ) : null}
-          {positionLabel ? (
-            <span className="flex min-w-0 items-center gap-1 text-[0.55rem] text-white/45">
-              <Briefcase size={9} className="shrink-0" aria-hidden />
-              <span className="truncate" title={positionLabel}>
+          <SidebarIdentitySlot
+            icon={Shield}
+            caption={roleCaption}
+            tone="text-sky-100/75"
+            pending={rolePending}
+          >
+            {roleChips.length ? (
+              <span className="flex flex-wrap gap-1">
+                {roleChips.map((chip) => (
+                  <span
+                    key={chip.key}
+                    title={chip.title || chip.label}
+                    className={`inline-flex max-w-full whitespace-normal break-words rounded px-1.5 py-0.5 text-left text-[0.625rem] font-semibold leading-snug ${chip.className}`}
+                  >
+                    {chip.label}
+                  </span>
+                ))}
+              </span>
+            ) : orgRoleLabel ? (
+              <span
+                title={orgRoleLabel}
+                className="inline-flex max-w-full whitespace-normal break-words rounded border border-sky-300/35 bg-sky-400/25 px-1.5 py-0.5 text-left text-[0.625rem] font-semibold leading-snug !text-sky-50"
+              >
+                {orgRoleLabel}
+              </span>
+            ) : roleEmptyLabel ? (
+              <span className="text-[0.625rem] leading-snug text-white/45">{roleEmptyLabel}</span>
+            ) : null}
+          </SidebarIdentitySlot>
+          <SidebarIdentitySlot
+            icon={Briefcase}
+            caption={positionCaption}
+            tone="text-white/45"
+          >
+            {positionLabel ? (
+              <span className="block whitespace-normal break-words text-[0.625rem] font-medium leading-snug text-white/85" title={positionLabel}>
                 {positionLabel}
               </span>
-            </span>
-          ) : null}
+            ) : positionEmptyLabel ? (
+              <span className="text-[0.625rem] leading-snug text-white/45">{positionEmptyLabel}</span>
+            ) : null}
+          </SidebarIdentitySlot>
         </button>
         {portalMenu}
         {inlineMenu}

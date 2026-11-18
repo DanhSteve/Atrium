@@ -21,13 +21,17 @@ export function canonicalizeOrgRoleLabel(roleKey, roleLabel, t) {
  * @param {Array<{ label?: string, roleKey?: string, roleLabel?: string }>} rows
  * @param {Function} [t]
  */
-export function formatOrgRoleRowsLabel(rows, t) {
+export function listOrgRoleRowLabels(rows, t) {
   const labels = [];
   for (const row of rows || []) {
     const label = canonicalizeOrgRoleLabel(row?.roleKey, row?.label || row?.roleLabel, t);
     if (label && !labels.includes(label)) labels.push(label);
   }
-  return labels.join(', ');
+  return labels;
+}
+
+export function formatOrgRoleRowsLabel(rows, t) {
+  return listOrgRoleRowLabels(rows, t).join(', ');
 }
 
 /**

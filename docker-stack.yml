@@ -348,7 +348,7 @@ services:
       - REDIS_HOST=${REDIS_HOST}
       - REDIS_PORT=${REDIS_PORT}
       - REDIS_URL=${REDIS_URL:-}
-      # Optional Redis Stack (RedisJSON) for LangGraph checkpointer — see devops/swarm/redis-stack-lg/
+      # LangGraph checkpointer — service redis-lg (Redis Stack / RedisJSON), không phải redis alpine.
       - LG_REDIS_URL=${LG_REDIS_URL:-}
       - REDIS_SENTINELS=${REDIS_SENTINELS:-}
       - REDIS_SENTINEL_NAME=${REDIS_SENTINEL_NAME:-mymaster}
@@ -934,6 +934,41 @@ services:
           cpus: "0.10"
           memory: 64M
 
+  # LangGraph checkpointer + artifact cache. DNS: redis-lg — khớp LG_REDIS_URL.
+  # Không publish port. Không mật khẩu (URL hiện tại không có auth) — protected-mode no, chỉ overlay.
+  # redis:7-alpine phía trên không có JSON.SET / RediSearch; RedisSaver cần image này.
+  redis-lg:
+    image: redis/redis-stack-server:7.4.0-v1
+    command:
+      - redis-stack-server
+      - --protected-mode
+      - "no"
+      - --appendonly
+      - "yes"
+      - --dir
+      - /data
+    volumes:
+      - redis_lg_data:/data
+    networks:
+      - enterprise-network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli JSON.SET __vh_health $$ '\"ok\"' && redis-cli JSON.DEL __vh_health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 768M
+        reservations:
+          cpus: "0.10"
+          memory: 128M
+
   # --- Infra / AI (trước đây Compose extra) — DNS: ollama, minio, qdrant ---
   # Ollama local — mặc định tắt (OLLAMA_REPLICAS=0). Bật lại: OLLAMA_REPLICAS=1 + OLLAMA_BASE_URL.
   ollama:
@@ -1068,3 +1103,4 @@ volumes:
   qdrant_data:
     external: true
     name: atrium-extra_qdrant_data
+  redis_lg_data:

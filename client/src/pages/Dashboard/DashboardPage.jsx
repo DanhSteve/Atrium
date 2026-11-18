@@ -18,6 +18,7 @@ import toast from 'react-hot-toast';
 import NavigationSidebar from '../../components/Layout/NavigationSidebar';
 import ShellWaveBackdrop from '../../components/Layout/ShellWaveBackdrop';
 import { GlassCard, GradientButton, Modal } from '../../components/Shared';
+import CommunicateOverviewView from '../../components/Dashboard/CommunicateOverviewView';
 import DashboardFigmaView from '../../components/Dashboard/DashboardFigmaView';
 import PersonalOverviewView from '../../components/Dashboard/PersonalOverviewView';
 import {
@@ -283,6 +284,8 @@ function DashboardPage({
   const { locale } = useLocale();
   const currentUserKey = String(user?.userId || user?._id || user?.id || '').trim();
   const isMeScope = suiteLayout && String(suiteScope || '').toLowerCase() === 'me';
+  const isCommunicateScope =
+    suiteLayout && String(suiteScope || '').toLowerCase() === 'communicate';
   const communicateEnabled = !isMeScope;
   const isSuiteOverview =
     suiteLayout &&
@@ -1421,10 +1424,12 @@ function DashboardPage({
 
   const shellH = 'h-screen';
 
+  const SuiteOverview = isCommunicateScope ? CommunicateOverviewView : DashboardFigmaView;
+
   const dashboardBody = isMeScope ? (
     <PersonalOverviewView onNavigate={navigate} />
   ) : (
-    <DashboardFigmaView
+    <SuiteOverview
       isGuest={isGuest}
       isPersonal={isPersonal}
       isManagerOrAbove={showEnterpriseSections}
@@ -1502,6 +1507,7 @@ function DashboardPage({
       productivityTrends={productivityTrends}
       performanceStats={performanceStats}
       performanceMiniStats={performanceMiniStats}
+      metricsLoading={metrics.loading}
       quickNavItems={filteredQuickNav}
       quickNavCols={quickNavCols}
       onNavigate={navigate}

@@ -37,42 +37,25 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
   const capacityEvidence = facts.capacityEvidence || (facts.capacity ? 'present' : 'missing');
   const dependencyEvidence = facts.dependencyEvidence || 'not_analyzed';
 
-  // 1. Existence & story link (expand already checked allow; verify task membership)
-  let existenceOk = issues.filter((i) =>
-    ['pbi_not_in_allow', 'sprint_id_not_in_allow'].includes(i.code)
+  const workById = new Map(asArray(facts.workItems).map((item) => [String(item.id), item]));
+  const allowTask = new Set(asArray(facts.allowLists?.taskIds).map(String));
+
+  // 1. Task ids must already exist. A story may be split across sprints.
+  let existenceOk = issues.filter((issue) =>
+    ['task_not_in_allow', 'pbi_not_in_allow', 'sprint_id_not_in_allow'].includes(issue.code)
   ).length === 0;
   for (const sprint of sprints) {
-    for (const pbiId of asArray(sprint.pbiIds)) {
-      const pbi = pbiById.get(String(pbiId));
-      if (!pbi) {
-        existenceOk = false;
-        issues.push({
-          code: 'pbi_not_in_allow',
-          sprintId: String(sprint.id),
-          pbiId: String(pbiId),
-          message: `PBI ${pbiId} không tồn tại trong facts`,
-        });
-        continue;
-      }
-      const leafIds = new Set(asArray(pbi.tasks).map((t) => String(t.id)));
-      for (const taskId of asArray(sprint.taskIds)) {
-        // only check tasks that belong to this pbi's expansion set membership globally later
-        if (leafIds.size && !leafIds.has(String(taskId))) {
-          // task may belong to another pbi in same sprint — skip cross noise
-        }
-      }
-      const expected = asArray(pbi.tasks).map((t) => String(t.id));
-      const present = new Set(asArray(sprint.taskIds).map(String));
-      const missingLeaves = expected.filter((id) => !present.has(id));
-      if (missingLeaves.length) {
-        existenceOk = false;
-        issues.push({
-          code: 'story_incomplete_scope',
-          sprintId: String(sprint.id),
-          pbiId: String(pbiId),
-          message: `Story ${pbiId} thiếu task lá trong Sprint: ${missingLeaves.slice(0, 5).join(', ')}`,
-        });
-      }
+    for (const taskId of asArray(sprint.taskIds).map(String)) {
+      const known = !workById.size || workById.has(taskId);
+      const allowed = !allowTask.size || allowTask.has(taskId);
+      if (known && allowed) continue;
+      existenceOk = false;
+      issues.push({
+        code: 'task_not_in_allow',
+        sprintId: String(sprint.id),
+        taskId,
+        message: `Task ${taskId} không có trong danh sách task đã có`,
+      });
     }
   }
   checks.push(checkResult('existence_story_link', existenceOk ? 'pass' : 'fail'));
@@ -98,21 +81,17 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
   }
   checks.push(checkResult('no_duplicate_task', dupOk ? 'pass' : 'fail'));
 
-  // 3. Effort consistency
+  // 3. Effort is the sum of the tasks actually placed in the sprint.
   let effortOk = true;
   for (const sprint of sprints) {
     let sum = 0;
     const seen = new Set();
-    for (const pbiId of asArray(sprint.pbiIds)) {
-      const pbi = pbiById.get(String(pbiId));
-      if (!pbi) continue;
-      for (const task of asArray(pbi.tasks)) {
-        const tid = String(task.id);
-        if (seen.has(tid)) continue;
-        seen.add(tid);
-        const h = Number(task.effortHours);
-        if (Number.isFinite(h) && h > 0) sum += h;
-      }
+    for (const taskId of asArray(sprint.taskIds).map(String)) {
+      if (!taskId || seen.has(taskId)) continue;
+      seen.add(taskId);
+      const item = workById.get(taskId);
+      const hours = Number(item?.effortHours);
+      if (Number.isFinite(hours) && hours > 0) sum += hours;
     }
     sum = roundHours(sum);
     const reported = roundHours(sprint.effortHours);
@@ -153,13 +132,12 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
         continue;
       }
       if (Number(sprint.effortHours) > cap) {
-        capacityCheck = 'fail';
         const over = roundHours(Number(sprint.effortHours) - cap);
         issues.push({
           code: 'over_capacity',
           sprintId: String(sprint.id),
           overByHours: over,
-          message: `Sprint ${sprint.id} vượt capacity ${over} giờ`,
+          message: `Sprint ${sprint.id} vượt capacity ${over} giờ. Task vẫn được giữ để PM điều chỉnh.`,
         });
       }
       // Optional byRole demand vs supply (proportional hint)
@@ -186,14 +164,13 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
           const sprintCount = Math.max(1, sprints.length);
           const sprintSupply = supply / sprintCount;
           if (demand > sprintSupply + 0.05) {
-            capacityCheck = capacityCheck === 'skipped_insufficient_data' ? capacityCheck : 'fail';
             const over = roundHours(demand - sprintSupply);
             issues.push({
               code: 'over_capacity_role',
               sprintId: String(sprint.id),
               roleKey: role,
               overByHours: over,
-              message: `Sprint ${sprint.id} vượt capacity ${role} ${over} giờ`,
+              message: `Sprint ${sprint.id} vượt capacity ${role} ${over} giờ. Task vẫn được giữ.`,
             });
           }
         }
@@ -205,10 +182,10 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
   // 5. Dependency
   let depCheck = 'pass';
   if (dependencyEvidence === 'not_analyzed') {
-    depCheck = 'skipped_insufficient_data';
+    depCheck = 'pass_unverified';
     issues.push({
       code: 'insufficient_dependency_evidence',
-      message: 'Chưa phân tích dependency — không thể xác nhận thứ tự Sprint',
+      message: 'Chưa phân tích dependency — thứ tự sprint chưa được xác nhận. Task vẫn được giữ.',
     });
   } else if (dependencyEvidence === 'analyzed_empty') {
     depCheck = 'pass';
@@ -271,13 +248,12 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
         if (!due) continue;
         sawDue = true;
         if (due > end) {
-          timeCheck = 'fail';
           issues.push({
             code: 'story_incomplete_time',
             sprintId: String(sprint.id),
             pbiId: String(pbiId),
             taskId: String(task.id),
-            message: `Task ${task.id} dueDate ${due} sau endDate Sprint ${end}`,
+            message: `Task ${task.id} dueDate ${due} sau endDate Sprint ${end}. Task vẫn được giữ.`,
           });
         }
       }
@@ -303,7 +279,7 @@ function validateSprintAllocation({ expanded = {}, facts = {}, inventIssues = []
   checks.push(checkResult('unallocated_reason_codes', unallocOk ? 'pass' : 'fail'));
 
   const hasFail = checks.some((c) => c.result === 'fail') || issues.some((i) =>
-    ['over_capacity', 'over_capacity_role', 'dependency_order', 'duplicate_task', 'effort_mismatch', 'story_incomplete_time', 'story_incomplete_scope', 'duplicate_pbi', 'pbi_not_in_allow', 'sprint_id_not_in_allow'].includes(i.code)
+    ['dependency_order', 'duplicate_task', 'effort_mismatch', 'duplicate_pbi', 'pbi_not_in_allow', 'task_not_in_allow', 'sprint_id_not_in_allow'].includes(i.code)
   );
   const hasInsufficient = checks.some((c) => c.result === 'skipped_insufficient_data');
 

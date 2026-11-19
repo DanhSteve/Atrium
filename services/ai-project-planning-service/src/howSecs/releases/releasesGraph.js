@@ -68,9 +68,9 @@ async function proposeReleases({ semantic, facts, env, generateJsonFn }) {
   const { languageInstruction } = require('../../semantic/buildSemanticDeriveContext');
   const system = [
     'You are a project release planner. Return JSON only.',
-    'Improve the names and summaries of existing sprints and releases using the provided project context and FACTS. This step only names and phrases; it does not plan sprints or releases.',
-    'Preserve each id exactly as listed in ALLOW. Names must state the delivery objective. Summaries must describe only scope supported by the input.',
-    'Do not create, remove, reorder, or renumber sprints or releases. Do not change dates, duration, task assignments, or delivery scope. Do not invent milestones or features.',
+    'Sprint and release names already exist. Do not rename them and do not write a business goal or sprint goal.',
+    'Preserve each id exactly. Do not create, remove, reorder, or renumber sprints or releases. Do not change dates, task assignments, or delivery scope.',
+    'Leave summary empty when FACTS already has one. Otherwise list only task titles present in the input.',
     'Output: {"sprints":[{"id":"...","name":"...","summary":"..."}],"releases":[{"id":"...","name":"...","summary":"..."}],"openQuestions":[]}.',
     languageInstruction(semantic.business?.locale || 'vi'),
   ].join(' ');
@@ -114,13 +114,15 @@ function acceptReleases({ raw, container, allowLists, openQuestionsIn = [] }) {
   const schedulePlan = {
     ...(container?.planning?.schedulePlan || {}),
   };
-  schedulePlan.sprints = (schedulePlan.sprints || []).map((s) => {
-    const n = nameBySprint.get(String(s.id));
-    return n ? { ...s, name: n.name || s.name, summary: n.summary } : s;
+  schedulePlan.sprints = (schedulePlan.sprints || []).map((sprint) => {
+    const next = nameBySprint.get(String(sprint.id));
+    if (!next || String(sprint.summary || '').trim()) return sprint;
+    return { ...sprint, summary: next.summary || sprint.summary };
   });
-  schedulePlan.releases = (schedulePlan.releases || []).map((r) => {
-    const n = nameByRelease.get(String(r.id));
-    return n ? { ...r, name: n.name || r.name, summary: n.summary } : r;
+  schedulePlan.releases = (schedulePlan.releases || []).map((release) => {
+    const next = nameByRelease.get(String(release.id));
+    if (!next || String(release.summary || '').trim()) return release;
+    return { ...release, summary: next.summary || release.summary };
   });
   schedulePlan.openQuestions = [
     ...(schedulePlan.openQuestions || []),

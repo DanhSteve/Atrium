@@ -1,5 +1,5 @@
 /**
- * Sprint howSec — LLM proposes Story→Sprint; tool validates.
+ * Sprint howSec — LLM assigns existing tasks into sprint windows; tool validates.
  */
 
 const REASON_CODES = Object.freeze([
@@ -16,6 +16,7 @@ const REASON_CODES = Object.freeze([
   'unverified_sprint_cpm',
   'dod_work_not_in_sprint',
   'pbi_not_in_allow',
+  'task_not_in_allow',
   'sprint_id_not_in_allow',
   'duplicate_pbi',
   'duplicate_task',
@@ -50,12 +51,14 @@ const GOAL_SOURCE = Object.freeze({
   LLM: 'llm',
   HUMAN: 'human',
   NONE: 'none',
+  /** Sprint.goal text copied from existing business goals. The model does not author it. */
+  BUSINESS_GOAL: 'business_goal',
 });
 
-/** LLM proposes allocation + goal + rationale — no effort/capacity invent. */
+/** LLM assigns existing task ids into existing sprint ids. It does not author goals. */
 const LLM_SHAPE = Object.freeze({
-  sprints: [{ id: '', goal: '', rationale: '', pbiIds: [] }],
-  deferred: [{ pbiId: '', reasonCode: '', reason: '' }],
+  sprints: [{ id: '', taskIds: [] }],
+  deferred: [{ taskId: '', reasonCode: '', reason: '' }],
   openQuestions: [],
 });
 

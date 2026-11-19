@@ -1,6 +1,6 @@
 /**
- * Expand LLM Story→Sprint assignments to leaf tasks + effort from WBS.
- * Does not drop PBIs for capacity (validator reports that). No heuristic auto-assign.
+ * Expand LLM task→sprint assignments.
+ * Goal text is copied from existing business goals. The model does not author it.
  */
 
 function asArray(value) {
@@ -26,6 +26,47 @@ function pbiEffortHours(pbi) {
   );
 }
 
+function goalTextFromGoals(taskIds, workById, businessGoals) {
+  const nameById = new Map(
+    asArray(businessGoals).map((goal) => [String(goal.id), String(goal.name || '').trim()])
+  );
+  const names = [];
+  const seen = new Set();
+  for (const taskId of taskIds) {
+    const item = workById.get(String(taskId));
+    for (const bgId of asArray(item?.sourceBgIds)) {
+      const name = nameById.get(String(bgId));
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+    }
+  }
+  return names.join(' · ').slice(0, 200);
+}
+
+function summaryFromTasks(taskIds, workById) {
+  const names = [];
+  for (const taskId of taskIds) {
+    const name = String(workById.get(String(taskId))?.name || '').trim();
+    if (name) names.push(name);
+  }
+  return names.join(' · ').slice(0, 400);
+}
+
+function taskIdsForRow(row, pbiById) {
+  const direct = asArray(row?.taskIds)
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  if (direct.length) return direct;
+  const fromStories = [];
+  for (const pbiId of asArray(row?.pbiIds)) {
+    const pbi = pbiById.get(String(pbiId));
+    if (!pbi?.assignable) continue;
+    fromStories.push(...pbiChildIds(pbi));
+  }
+  return fromStories;
+}
+
 /**
  * @returns {{
  *   sprints: object[],
@@ -40,12 +81,18 @@ function expandSprintAssignment({
   rawProposal = {},
   pbis = [],
   allowLists = {},
+  workItems = [],
+  businessGoals = [],
 } = {}) {
   const pbiById = new Map(asArray(pbis).map((pbi) => [String(pbi.id), pbi]));
+  const workById = new Map(asArray(workItems).map((item) => [String(item.id), item]));
   const allowSprint = new Set(asArray(allowLists.sprintIds).map(String));
-  const allowPbi = new Set(asArray(allowLists.pbiIds).map(String));
+  const allowSource = asArray(allowLists.taskIds).length
+    ? allowLists.taskIds
+    : workItems.map((item) => item.id);
+  const allowTask = new Set(allowSource.map(String));
   const inventIssues = [];
-  const claimedPbi = new Map(); // pbiId → sprintId
+  const claimedTask = new Map();
   const assignments = {};
 
   const sprintList = asArray(sprints).map((sprint) => ({
@@ -54,7 +101,8 @@ function expandSprintAssignment({
     taskIds: [],
     pbiIds: [],
     effortHours: 0,
-    goal: sprint.goal || undefined,
+    goal: undefined,
+    summary: undefined,
     rationale: undefined,
     capacityHours:
       sprint.capacityHours != null && Number(sprint.capacityHours) > 0
@@ -62,7 +110,7 @@ function expandSprintAssignment({
         : null,
     utilizationPct: null,
   }));
-  const sprintById = new Map(sprintList.map((s) => [String(s.id), s]));
+  const sprintById = new Map(sprintList.map((sprint) => [String(sprint.id), sprint]));
 
   for (const row of asArray(rawProposal?.sprints)) {
     const sprintId = String(row?.id || '').trim();
@@ -85,86 +133,84 @@ function expandSprintAssignment({
       continue;
     }
 
-    const goal = String(row?.goal || '').trim().slice(0, 200);
-    const rationale = String(row?.rationale || row?.explanation || '').trim().slice(0, 400);
-    if (goal) sprint.goal = goal;
-    if (rationale) sprint.rationale = rationale;
-
-    const pbiIds = [];
-    for (const rawId of asArray(row?.pbiIds)) {
-      const pbiId = String(rawId || '').trim();
-      if (!pbiId) continue;
-      if (allowPbi.size && !allowPbi.has(pbiId)) {
+    const placed = [];
+    for (const taskId of taskIdsForRow(row, pbiById)) {
+      if (allowTask.size && !allowTask.has(taskId)) {
         inventIssues.push({
-          code: 'pbi_not_in_allow',
+          code: 'task_not_in_allow',
           sprintId,
-          pbiId,
-          message: `PBI không nằm trong ALLOW: ${pbiId}`,
+          taskId,
+          message: `Task không nằm trong ALLOW: ${taskId}`,
         });
         continue;
       }
-      if (!pbiById.has(pbiId)) {
+      if (claimedTask.has(taskId)) {
         inventIssues.push({
-          code: 'pbi_not_in_allow',
+          code: 'duplicate_task',
           sprintId,
-          pbiId,
-          message: `PBI không có trong facts: ${pbiId}`,
+          taskId,
+          message: `Task ${taskId} đã được xếp vào ${claimedTask.get(taskId)}`,
         });
         continue;
       }
-      if (claimedPbi.has(pbiId)) {
-        inventIssues.push({
-          code: 'duplicate_pbi',
-          sprintId,
-          pbiId,
-          message: `PBI ${pbiId} đã được xếp vào ${claimedPbi.get(pbiId)}`,
-        });
-        continue;
+      claimedTask.set(taskId, sprintId);
+      placed.push(taskId);
+      const item = workById.get(taskId);
+      const hours = Number(item?.effortHours);
+      if (Number.isFinite(hours) && hours > 0) {
+        sprint.effortHours = roundHours(sprint.effortHours + hours);
       }
-      const pbi = pbiById.get(pbiId);
-      if (!pbi.assignable) {
-        inventIssues.push({
-          code: pbi.blockedReason || 'not_ready',
-          sprintId,
-          pbiId,
-          message: `PBI ${pbiId} chưa sẵn sàng phân bổ`,
-        });
-        continue;
-      }
-      claimedPbi.set(pbiId, sprintId);
-      pbiIds.push(pbiId);
-      const childIds = pbiChildIds(pbi);
-      const effort = pbiEffortHours(pbi);
-      sprint.pbiIds.push(pbiId);
-      sprint.taskIds.push(...childIds);
-      sprint.effortHours = roundHours(sprint.effortHours + effort);
     }
-    assignments[sprintId] = { goal: sprint.goal || '', rationale: sprint.rationale || '', pbiIds };
+
+    sprint.taskIds.push(...placed);
+    const storyIds = [];
+    const seenStories = new Set();
+    for (const taskId of placed) {
+      const storyId = String(workById.get(taskId)?.storyId || '').trim();
+      if (!storyId || seenStories.has(storyId)) continue;
+      seenStories.add(storyId);
+      storyIds.push(storyId);
+    }
+    sprint.pbiIds = storyIds;
+    sprint.goal = goalTextFromGoals(sprint.taskIds, workById, businessGoals) || undefined;
+    sprint.summary = summaryFromTasks(sprint.taskIds, workById) || undefined;
+    if (sprint.capacityHours != null && sprint.capacityHours > 0) {
+      sprint.utilizationPct = Math.round((sprint.effortHours / sprint.capacityHours) * 10000) / 100;
+    }
+    assignments[sprintId] = { taskIds: [...sprint.taskIds], pbiIds: storyIds };
   }
 
   for (const sprint of sprintList) {
     if (!assignments[sprint.id]) {
-      assignments[sprint.id] = { goal: sprint.goal || '', pbiIds: [] };
-    }
-    if (sprint.capacityHours != null && sprint.capacityHours > 0) {
-      sprint.utilizationPct = Math.round((sprint.effortHours / sprint.capacityHours) * 10000) / 100;
+      assignments[sprint.id] = { taskIds: [], pbiIds: [] };
     }
   }
 
   const unallocated = [];
-  for (const pbi of asArray(pbis)) {
-    const id = String(pbi.id);
-    if (claimedPbi.has(id)) continue;
+  const deferredSeen = new Set();
+  for (const row of asArray(rawProposal?.deferred)) {
+    const taskId = String(row?.taskId || row?.pbiId || '').trim();
+    if (!taskId || deferredSeen.has(taskId) || claimedTask.has(taskId)) continue;
+    deferredSeen.add(taskId);
     unallocated.push({
-      taskId: null,
-      pbiId: id,
-      reasonCode: pbi.assignable ? 'not_ready' : pbi.blockedReason || 'not_ready',
-      reason: pbi.assignable
-        ? 'PBI chưa được chọn vào Sprint nào trong đề xuất.'
-        : 'PBI chưa sẵn sàng phân bổ.',
+      taskId,
+      pbiId: workById.get(taskId)?.storyId || null,
+      reasonCode: String(row?.reasonCode || 'not_ready'),
+      reason: String(row?.reason || '').trim() || 'Task chưa được xếp vào sprint.',
+    });
+  }
+  for (const item of asArray(workItems)) {
+    const id = String(item.id);
+    if (claimedTask.has(id) || deferredSeen.has(id)) continue;
+    unallocated.push({
+      taskId: id,
+      pbiId: item.storyId || null,
+      reasonCode: 'not_ready',
+      reason: 'Task chưa được chọn vào sprint nào trong đề xuất.',
     });
   }
 
+  const wroteGoal = sprintList.some((sprint) => String(sprint.goal || '').trim());
   return {
     sprints: sprintList,
     unallocated,
@@ -173,7 +219,8 @@ function expandSprintAssignment({
     deferred: asArray(rawProposal?.deferred),
     meta: {
       allocationSource: 'llm',
-      expandedPbiCount: claimedPbi.size,
+      goalSource: wroteGoal ? 'business_goal' : 'none',
+      expandedTaskCount: claimedTask.size,
       unallocatedCount: unallocated.length,
     },
   };
@@ -183,4 +230,6 @@ module.exports = {
   expandSprintAssignment,
   pbiChildIds,
   pbiEffortHours,
+  goalTextFromGoals,
+  summaryFromTasks,
 };

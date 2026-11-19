@@ -285,6 +285,8 @@ function WhatMonitorBody({
         heroText={heroText}
         currentIds={progress.currentIds}
         showSpinner={Boolean(forceLoading || vm.showSpinner)}
+        elapsedMs={vm.elapsedMs}
+        startedAt={vm.startedAt}
         t={t}
       />
       {phaseDone &&
@@ -411,6 +413,8 @@ function HowMonitorBody({
         heroText={heroText}
         currentIds={heroIds}
         showSpinner={Boolean(forceLoading || vm.showSpinner)}
+        elapsedMs={vm.elapsedMs}
+        startedAt={vm.startedAt}
         t={t}
       />
       {howNotStarted ? startHowButton : null}

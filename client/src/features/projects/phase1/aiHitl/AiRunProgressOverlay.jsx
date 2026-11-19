@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import MotionProvider from '../../../../motion/MotionProvider';
@@ -5,6 +6,18 @@ import MotionPresence from '../../../../motion/primitives/MotionPresence';
 import { motionBackdrop, motionModalPanel } from '../../../../motion/overlayMotion';
 import useOverlayScrollLock from '../../../../motion/useOverlayScrollLock';
 import MonitorRunLoadingCard from './MonitorRunLoadingCard';
+
+/** Wall clock from run start; otherwise the longer of server elapsed and time since the modal opened. */
+function resolveOverlayElapsedMs({ elapsedMs, startedAt, localNow, openedAt }) {
+  const started = Number(startedAt);
+  if (Number.isFinite(started) && started > 0) {
+    return Math.max(0, localNow - started);
+  }
+  const parent = Number(elapsedMs);
+  const local = openedAt > 0 ? Math.max(0, localNow - openedAt) : 0;
+  if (Number.isFinite(parent) && parent > local) return parent;
+  return local;
+}
 
 /**
  * Blocking progress while WHAT/HOW AI run is in-flight.
@@ -18,12 +31,35 @@ export default function AiRunProgressOverlay({
   heroText,
   currentIds = [],
   showSpinner = true,
+  elapsedMs = null,
+  startedAt = null,
   t,
 }) {
   const isOpen = Boolean(open);
   const { release } = useOverlayScrollLock(isOpen);
+  const openedAtRef = useRef(0);
+  const [localNow, setLocalNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isOpen) {
+      openedAtRef.current = 0;
+      return undefined;
+    }
+    const started = Date.now();
+    openedAtRef.current = started;
+    setLocalNow(started);
+    const id = window.setInterval(() => setLocalNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen]);
 
   if (typeof document === 'undefined') return null;
+
+  const shownElapsedMs = resolveOverlayElapsedMs({
+    elapsedMs,
+    startedAt,
+    localNow: isOpen ? Date.now() : localNow,
+    openedAt: openedAtRef.current,
+  });
 
   const ariaLabel = String(heroText || phaseLabel || '').trim() || 'AI';
 
@@ -37,7 +73,6 @@ export default function AiRunProgressOverlay({
         role="alertdialog"
         aria-modal="true"
         aria-busy="true"
-        aria-live="polite"
         aria-label={ariaLabel}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -59,6 +94,7 @@ export default function AiRunProgressOverlay({
             heroText={heroText}
             currentIds={currentIds}
             showSpinner={showSpinner}
+            elapsedMs={isOpen ? shownElapsedMs : null}
             t={t}
             variant="overlay"
           />

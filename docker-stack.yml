@@ -1274,9 +1274,9 @@ services:
           cpus: "0.10"
           memory: 128M
 
-  # Docker Hub minio/* community images removed (2025-10); use Quay mirrors.
+  # quay.io/minio trả 401 (2026-09). Silo giữ API S3, MINIO_* và format đĩa MinIO.
   minio:
-    image: quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
@@ -1304,7 +1304,7 @@ services:
           memory: 128M
 
   minio-init:
-    image: quay.io/minio/mc:latest
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     environment:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}

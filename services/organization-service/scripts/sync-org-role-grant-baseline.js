@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /* eslint-disable no-console */
 /**
- * Force-sync OrgRolePermission ticks + gộp ORG_OWNER/ORG_ADMIN → DIRECTOR.
+ * Đảm bảo vai trò hệ thống + gắn vị trí. Không ghi đè OrgRolePermission admin đã lưu.
+ * Gộp ORG_OWNER/ORG_ADMIN → DIRECTOR.
  *
  *   node scripts/sync-org-role-grant-baseline.js
  *   node scripts/sync-org-role-grant-baseline.js --orgId=6a55d5f0888221ae1fca4fcf

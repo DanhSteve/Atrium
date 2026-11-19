@@ -11,7 +11,6 @@ const { matchActivePosition } = require('../utils/positionAssignMatch');
 const {
   roleIsOnAllowlist,
   ensureOrgRoleGrantBaseline,
-  ROLE_GRANTS,
 } = require('./orgRoleGrantBaseline.service');
 const {
   resolveCanonicalOrganizationRoleKey,
@@ -129,7 +128,7 @@ async function createRole(organizationId, { code, name, description, sortOrder }
   if (!roleName) throw serviceError('name là bắt buộc', 400, 'VALIDATION_NAME');
   const rawInput = String(code || roleName).trim();
   const canonical = resolveCanonicalOrganizationRoleKey(rawInput);
-  const isSoT = Boolean(canonical && Object.prototype.hasOwnProperty.call(ROLE_GRANTS, canonical));
+  const isSoT = Boolean(canonical && roleIsOnAllowlist(canonical));
   const storageCode = isSoT ? canonical : slugCode(rawInput, 'role');
   const matchCodes = codesMatchingCreateInput(rawInput);
   const existing = await OrganizationalRole.findOne({
@@ -191,10 +190,7 @@ async function updateRole(organizationId, roleId, patch = {}) {
   if (patch.code != null) {
     const rawCode = String(patch.code).trim();
     const can = resolveCanonicalOrganizationRoleKey(rawCode);
-    $set.code =
-      can && Object.prototype.hasOwnProperty.call(ROLE_GRANTS, can)
-        ? can
-        : slugCode(rawCode, 'role');
+    $set.code = can && roleIsOnAllowlist(can) ? can : slugCode(rawCode, 'role');
   }
   if (!Object.keys($set).length) {
     const existing = await OrganizationalRole.findOne({ _id: rid, organizationId: oid }).lean();

@@ -1,6 +1,7 @@
 /**
- * Tick quyền vai trò tổ chức và gắn 11 vị trí.
- * SoT mã vai trò: UPPER_SNAKE. Chỉ thêm mã còn thiếu. Không gắn DIRECTOR vào vị trí dùng chung.
+ * Đảm bảo vai trò tổ chức hệ thống và gắn vị trí.
+ * Quyền (OrgRolePermission) do admin gán trên ma trận — không seed và không ghi đè từ code.
+ * SoT mã vai trò: UPPER_SNAKE. Không gắn DIRECTOR vào vị trí dùng chung.
  */
 
 const OrganizationalRole = require('../models/OrganizationalRole');
@@ -19,118 +20,6 @@ const { invalidatePermissionCacheForUsers } = require('./grantPermissionCache');
 
 const MEMBER_CODE = 'MEMBER';
 const MEMBER_DISPLAY_NAME = 'Thành viên tổ chức';
-
-const CHAT = [
-  ['communication.chat.view', 'ORGANIZATION'],
-  ['communication.chat.send', 'ORGANIZATION'],
-];
-
-/** PMO — chỉ project/* ; không org/HR admin. */
-const PMO_PROJECT_GRANTS = Object.freeze([
-  ['project.project.view', 'ORGANIZATION'],
-  ['project.project.create', 'ORGANIZATION'],
-  ['project.project.update', 'ORGANIZATION'],
-  ['project.project.archive', 'ORGANIZATION'],
-  ['project.sprint.view', 'ORGANIZATION'],
-  ['project.sprint.create', 'ORGANIZATION'],
-  ['project.sprint.start', 'ORGANIZATION'],
-  ['project.sprint.close', 'ORGANIZATION'],
-  ['project.backlog.view', 'ORGANIZATION'],
-  ['project.backlog.update', 'ORGANIZATION'],
-  ['project.task.view', 'ORGANIZATION'],
-  ['project.task.create', 'ORGANIZATION'],
-  ['project.task.update', 'ORGANIZATION'],
-  ['project.task.assign', 'ORGANIZATION'],
-  ['project.task.comment', 'ORGANIZATION'],
-  ['project.workflow.view', 'ORGANIZATION'],
-  ['project.workflow.update', 'ORGANIZATION'],
-  ['project.report.view', 'ORGANIZATION'],
-  ['project.change_request.view', 'ORGANIZATION'],
-  ['project.change_request.create', 'ORGANIZATION'],
-  ['project.change_request.update', 'ORGANIZATION'],
-]);
-
-const ROLE_GRANTS = Object.freeze({
-  MEMBER: [
-    ['organization.employee.view', 'SELF'],
-    ...CHAT,
-  ],
-  TEAM_LEAD: [
-    ['organization.employee.view', 'DEPARTMENT'],
-    ['organization.department.view', 'DEPARTMENT'],
-    ['organization.team.view', 'DEPARTMENT'],
-    ...CHAT,
-  ],
-  DEPARTMENT_MANAGER: [
-    ['organization.employee.view', 'DEPARTMENT'],
-    ['organization.department.view', 'DEPARTMENT'],
-    ['organization.team.view', 'DEPARTMENT'],
-    ['organization.employee.invite', 'DEPARTMENT'],
-    ['organization.employee.update', 'DEPARTMENT'],
-    ['organization.structure.view', 'DEPARTMENT'],
-    ['project.project.create', 'ORGANIZATION'],
-    ...CHAT,
-  ],
-  /** Cấu hình tổ chức (structure/policy update) — chỉ DIRECTOR. */
-  DIRECTOR: [
-    ['organization.employee.view', 'ORGANIZATION'],
-    ['organization.employee.update', 'ORGANIZATION'],
-    ['organization.department.view', 'ORGANIZATION'],
-    ['organization.department.update', 'ORGANIZATION'],
-    ['organization.team.view', 'ORGANIZATION'],
-    ['organization.team.update', 'ORGANIZATION'],
-    ['organization.position.view', 'ORGANIZATION'],
-    ['organization.position.update', 'ORGANIZATION'],
-    ['organization.organization_role.view', 'ORGANIZATION'],
-    ['organization.structure.view', 'ORGANIZATION'],
-    ['organization.structure.update', 'ORGANIZATION'],
-    ['organization.policy.view', 'ORGANIZATION'],
-    ['organization.policy.update', 'ORGANIZATION'],
-    ['organization.master_data.view', 'ORGANIZATION'],
-    ['organization.master_data.update', 'ORGANIZATION'],
-    ['system.audit.view', 'ORGANIZATION'],
-    ['project.project.create', 'ORGANIZATION'],
-  ],
-  IT_ADMIN: [
-    ['organization.employee.view', 'ORGANIZATION'],
-    ['organization.employee.invite', 'ORGANIZATION'],
-    ['organization.employee.update', 'ORGANIZATION'],
-    ['organization.employee.disable', 'ORGANIZATION'],
-    ['organization.employee.reset_password', 'ORGANIZATION'],
-    ['organization.organization_role.view', 'ORGANIZATION'],
-    ['organization.organization_role.update', 'ORGANIZATION'],
-    ['organization.master_data.view', 'ORGANIZATION'],
-  ],
-  RESOURCE_MANAGER: [
-    ['organization.employee.view', 'ORGANIZATION'],
-    ['organization.department.view', 'ORGANIZATION'],
-    ['organization.team.view', 'ORGANIZATION'],
-    ['organization.position.view', 'ORGANIZATION'],
-    ['project.project.create', 'ORGANIZATION'],
-  ],
-  HR_APPROVER: [
-    ['organization.employee.view', 'ORGANIZATION'],
-    ['organization.employee.invite', 'ORGANIZATION'],
-    ['organization.employee.update', 'ORGANIZATION'],
-    ['organization.employee.disable', 'ORGANIZATION'],
-    // Không department/structure — HR chỉ Suite người dùng / tài khoản.
-  ],
-  AUDITOR: [
-    ['organization.employee.view', 'ORGANIZATION'],
-    ['organization.department.view', 'ORGANIZATION'],
-    ['organization.team.view', 'ORGANIZATION'],
-    ['organization.position.view', 'ORGANIZATION'],
-    ['organization.organization_role.view', 'ORGANIZATION'],
-    ['organization.structure.view', 'ORGANIZATION'],
-    ['organization.policy.view', 'ORGANIZATION'],
-    ['system.audit.view', 'ORGANIZATION'],
-  ],
-  MENTOR: [
-    ['organization.employee.view', 'DEPARTMENT'],
-    ...CHAT,
-  ],
-  PMO_MANAGER: [...PMO_PROJECT_GRANTS],
-});
 
 const ROLE_NAMES = Object.freeze({
   MEMBER: MEMBER_DISPLAY_NAME,
@@ -258,25 +147,7 @@ function normalizeAllowlistRoleCode(role) {
 }
 
 function roleIsOnAllowlist(role) {
-  return Object.prototype.hasOwnProperty.call(ROLE_GRANTS, normalizeAllowlistRoleCode(role));
-}
-
-function tickShouldBeRemoved(roleCode, permissionCode) {
-  const baselineCode = normalizeAllowlistRoleCode(roleCode);
-  const pairs = ROLE_GRANTS[baselineCode];
-  if (!pairs) return false;
-  const code = String(permissionCode || '').trim().toLowerCase();
-  // SoT: mọi tick không nằm baseline đều gỡ (kể cả communication/file/meeting).
-  return !pairs.some(([permission]) => String(permission).toLowerCase() === code);
-}
-
-function grantsOf(roleCode) {
-  const canonical = normalizeAllowlistRoleCode(roleCode);
-  return ROLE_GRANTS[canonical] || [];
-}
-
-function hasCode(roleCode, permissionCode) {
-  return grantsOf(roleCode).some(([code]) => code === permissionCode);
+  return Object.prototype.hasOwnProperty.call(ROLE_NAMES, normalizeAllowlistRoleCode(role));
 }
 
 /** Legacy / lowercase codes that map to a canonical UPPER code. */
@@ -407,7 +278,7 @@ async function ensureRole(organizationId, code, sortOrder) {
   if (description && String(row.description || '').trim() !== description) {
     $set.description = description;
   }
-  if (String(row.code || '') !== canonical && ROLE_GRANTS[canonical]) {
+  if (String(row.code || '') !== canonical && ROLE_NAMES[canonical]) {
     const conflict = await OrganizationalRole.findOne({
       organizationId,
       code: canonical,
@@ -425,22 +296,6 @@ async function ensureRole(organizationId, code, sortOrder) {
     ).lean();
   }
   return { row, created: false };
-}
-
-async function ensureMissingTicks(organizationId, roleId, entries) {
-  let inserted = 0;
-  for (const [permissionCode, scopeType] of entries) {
-    const res = await OrgRolePermission.updateOne(
-      { organizationId, roleId, permissionCode },
-      {
-        $set: { scopeType },
-        $setOnInsert: { organizationId, roleId, permissionCode },
-      },
-      { upsert: true }
-    );
-    if (res.upsertedCount) inserted += 1;
-  }
-  return inserted;
 }
 
 /**
@@ -535,18 +390,6 @@ async function ensurePositionBinding(organizationId, positionCode, roleId) {
   return position._id;
 }
 
-async function trimExtraOrgTicks(organizationId, roleId, roleCode) {
-  const rows = await OrgRolePermission.find({ organizationId, roleId })
-    .select('_id permissionCode')
-    .lean();
-  const removeIds = rows
-    .filter((row) => tickShouldBeRemoved(roleCode, row.permissionCode))
-    .map((row) => row._id);
-  if (!removeIds.length) return 0;
-  const res = await OrgRolePermission.deleteMany({ _id: { $in: removeIds } });
-  return res.deletedCount || removeIds.length;
-}
-
 async function dropBindingsOutsideAllowlist(organizationId) {
   const bindings = await PositionRoleBinding.find({ organizationId }).select('_id roleId').lean();
   if (!bindings.length) return 0;
@@ -569,11 +412,10 @@ async function ensureOrgRoleGrantBaseline(organizationId, { force = false } = {}
 
   const roleByCode = new Map();
   let sort = 10;
-  for (const code of Object.keys(ROLE_GRANTS)) {
+  for (const code of Object.keys(ROLE_NAMES)) {
     const { row } = await ensureRole(organizationId, code, sort);
     sort += 10;
     roleByCode.set(code, row);
-    await ensureMissingTicks(organizationId, row._id, ROLE_GRANTS[code]);
   }
 
   const directorMerge = await mergeDeprecatedRolesIntoDirector(
@@ -581,24 +423,11 @@ async function ensureOrgRoleGrantBaseline(organizationId, { force = false } = {}
     roleByCode.get('DIRECTOR')
   );
 
-  const allowlistedRoles = await OrganizationalRole.find({ organizationId })
-    .select('_id code name')
-    .lean();
-  let removedTicks = 0;
-  for (const role of allowlistedRoles) {
-    if (!roleIsOnAllowlist(role)) continue;
-    removedTicks += await trimExtraOrgTicks(
-      organizationId,
-      role._id,
-      normalizeAllowlistRoleCode(role)
-    );
-  }
   const removedBindings = await dropBindingsOutsideAllowlist(organizationId);
-  if (removedTicks || removedBindings || directorMerge.disabledRoles) {
+  if (removedBindings || directorMerge.disabledRoles) {
     const { logger } = require('@enterprise/shared');
-    logger.info('[orgRoleGrantBaseline] trimmed leftover grants', {
+    logger.info('[orgRoleGrantBaseline] reconciled roles', {
       organizationId: orgKey,
-      removedTicks,
       removedBindings,
       directorMerge,
     });
@@ -635,21 +464,17 @@ async function ensureOrgRoleGrantBaseline(organizationId, { force = false } = {}
   );
 
   ensuredOrgs.add(orgKey);
-  return { skipped: false, directorMerge, removedTicks, removedBindings };
+  return { skipped: false, directorMerge, removedBindings };
 }
 
 module.exports = {
-  ROLE_GRANTS,
   ROLE_NAMES,
   ROLE_DESCRIPTIONS,
   POSITION_ROLE_CODE,
   MEMBER_CODE,
   MEMBER_DISPLAY_NAME,
-  grantsOf,
-  hasCode,
   normalizeAllowlistRoleCode,
   roleIsOnAllowlist,
-  tickShouldBeRemoved,
   legacyCodesForCanonical,
   lookupCodesForEnsure,
   pickRoleRowPreferCanonical,

@@ -5,6 +5,7 @@ const {
   cancelRun: cancelRunStore,
   resumeRun: resumeRunStore,
   toPublicRun,
+  publicRunForExitedProcess,
 } = require('../run/runStore');
 const { parseFeedback } = require('../feedback/feedbackParser');
 const {
@@ -527,12 +528,21 @@ async function claimRunExecution(
 }
 
 async function processRunAsync(runId) {
+  const trackedId = String(runId);
+  activeRunIds.add(trackedId);
+  try {
+    await executeClaimedRun(runId);
+  } finally {
+    activeRunIds.delete(trackedId);
+  }
+}
+
+async function executeClaimedRun(runId) {
   const claim = await claimRunExecution(runId);
   const claimed = claim?.run;
   if (!claimed) return;
   let run = claimed;
   const { executionLeaseOwner } = claim;
-  activeRunIds.add(String(runId));
 
   // catalog Step 2 — attach catalogs on AI service before tools (RULE-11)
   try {
@@ -847,23 +857,37 @@ async function processRunAsync(runId) {
         },
         { deleteCheckpoint }
       );
-      await stageCallback(
-        run,
-        executionLeaseOwner,
-        {
+      try {
+        await stageCallback(
+          run,
+          executionLeaseOwner,
+          {
+            runId,
+            status: 'failed',
+            job: run.job,
+            projectId: run.projectId,
+            packId: run.packId,
+            organizationId: run.organizationId,
+            snapshotId: run.snapshotId,
+            error: callbackError,
+          },
+          { error: callbackError }
+        );
+      } catch (stageError) {
+        console.error(
+          '[planning] stageCallback failed runId=%s message=%s',
           runId,
-          status: 'failed',
-          job: run.job,
-          projectId: run.projectId,
-          packId: run.packId,
-          organizationId: run.organizationId,
-          snapshotId: run.snapshotId,
-          error: callbackError,
-        },
-        { error: callbackError }
-      );
+          stageError?.message || stageError
+        );
+        await sealExitedRun(run, callbackError).catch((sealError) => {
+          console.error(
+            '[planning] seal exited run failed runId=%s message=%s',
+            runId,
+            sealError?.message || sealError
+          );
+        });
+      }
     }
-    activeRunIds.delete(String(runId));
     return;
   }
 
@@ -896,7 +920,46 @@ async function processRunAsync(runId) {
       { error: callbackError }
     );
   }
-  activeRunIds.delete(String(runId));
+}
+
+async function sealExitedRun(run, callbackError) {
+  const now = new Date();
+  const updated = await PlanningRun.findOneAndUpdate(
+    { _id: run._id, status: 'running' },
+    {
+      $set: {
+        status: 'failed',
+        currentNode: 'failed',
+        currentTool: null,
+        currentToolNames: [],
+        completedAt: now,
+        error: callbackError,
+        executionLeaseOwner: null,
+        executionLeaseExpiresAt: null,
+      },
+      $unset: { activeKey: 1 },
+    },
+    { returnDocument: 'after' }
+  ).lean();
+  if (!updated) return;
+  try {
+    await notifyJobResult({
+      runId: String(run._id),
+      status: 'failed',
+      job: run.job,
+      projectId: run.projectId,
+      packId: run.packId,
+      organizationId: run.organizationId,
+      snapshotId: run.snapshotId,
+      error: callbackError,
+    });
+  } catch (notifyError) {
+    console.error(
+      '[planning] seal exited notify',
+      String(run._id),
+      notifyError?.message || notifyError
+    );
+  }
 }
 
 async function recoverExpiredCallbackLeases(now = new Date()) {
@@ -1041,7 +1104,8 @@ async function getRun(req, res) {
       offset != null && String(offset) !== ''
         ? { offset, limit: req.query?.rowLimit }
         : null;
-    return res.json({ success: true, data: toPublicRun(doc, page) });
+    const visible = publicRunForExitedProcess(doc, activeRunIds.has(String(doc._id)));
+    return res.json({ success: true, data: toPublicRun(visible, page) });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }

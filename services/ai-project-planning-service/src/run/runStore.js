@@ -223,6 +223,33 @@ async function resumeRun(runId) {
   return existing.toObject();
 }
 
+/**
+ * Poll view when the worker promise already left but Mongo still says running
+ * (the failure write itself can fail, e.g. Atlas quota).
+ * @param {object|null} doc
+ * @param {boolean} processAlive
+ */
+function publicRunForExitedProcess(doc, processAlive) {
+  if (!doc || processAlive) return doc;
+  if (String(doc.status || '') !== 'running') return doc;
+  return {
+    ...doc,
+    status: 'failed',
+    currentNode: 'failed',
+    currentTool: null,
+    currentToolNames: [],
+    completedAt: doc.completedAt || new Date(),
+    error:
+      doc.error && doc.error.code
+        ? doc.error
+        : {
+            code: 'PROCESS_EXITED',
+            message:
+              'Tiến trình planning đã thoát. Lượt được kết thúc để không còn hiện đang xử lý.',
+          },
+  };
+}
+
 /** Browser/S2S whitelist — no checkpoint / input dump. */
 function toPublicRun(doc, page) {
   if (!doc) return null;
@@ -277,6 +304,7 @@ module.exports = {
   cancelRun,
   resumeRun,
   toPublicRun,
+  publicRunForExitedProcess,
   RUN_STATUSES,
   TERMINAL_STATUSES,
 };

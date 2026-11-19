@@ -5,6 +5,9 @@
 const { HOW_ARTIFACT_SCHEMA_VERSION } = require('./artifactHash');
 const { runOnArtifactRedis } = require('./artifactRedis');
 
+/** redis-lg artifact cache. Keys expire after one day. */
+const ARTIFACT_TTL_SEC = 60 * 60 * 24;
+
 function artifactKey(jobType, inputHash) {
   const job = String(jobType || 'how').replace(/[^a-z0-9_-]/gi, '') || 'how';
   const hash = String(inputHash || '').replace(/[^a-f0-9]/gi, '');
@@ -50,7 +53,7 @@ async function putArtifact(jobType, inputHash, record, opts = {}) {
     body.reason = String(record?.reason || 'llm_failed').slice(0, 200);
   }
   const result = await runOnArtifactRedis(opts.env, opts.redis, async (redis) => {
-    await redis.set(key, JSON.stringify(body));
+    await redis.set(key, JSON.stringify(body), 'EX', ARTIFACT_TTL_SEC);
     return { ok: true };
   });
   if (!result || result.ok === false) {
@@ -74,4 +77,5 @@ module.exports = {
   getArtifact,
   putArtifact,
   isServableArtifact,
+  ARTIFACT_TTL_SEC,
 };

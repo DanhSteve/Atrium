@@ -1196,6 +1196,10 @@ services:
       - "yes"
       - --dir
       - /data
+      - --maxmemory
+      - 2560mb
+      - --maxmemory-policy
+      - volatile-lru
     volumes:
       - redis_lg_data:/data
     networks:
@@ -1213,7 +1217,7 @@ services:
       resources:
         limits:
           cpus: "0.50"
-          memory: 768M
+          memory: 3072M
         reservations:
           cpus: "0.10"
           memory: 128M

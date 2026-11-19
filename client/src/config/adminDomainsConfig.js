@@ -844,6 +844,13 @@ export const ADMIN_DOMAINS = [
             requiredGrant: 'project.report.view',
           },
           {
+            id: 'resource-allocation',
+            path: '/admin/projects/resource-allocation',
+            labelKey: 'adminDomains.projects.resourceAllocation',
+            implementation: 'tasks-resource-allocation',
+            requiredGrant: 'project.report.view',
+          },
+          {
             id: 'planner',
             path: '/admin/projects/planner',
             labelKey: 'adminDomains.projects.planner',

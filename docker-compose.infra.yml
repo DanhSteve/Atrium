@@ -109,10 +109,10 @@ services:
 
 
 
-  # Docker Hub minio/* community images removed (2025-10); use Quay mirrors.
+  # quay.io/minio trả 401 (2026-09). Silo giữ API S3, MINIO_* và format đĩa MinIO.
   minio:
 
-    image: quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
 
     container_name: enterprise-minio
 
@@ -154,7 +154,7 @@ services:
 
   minio-init:
 
-    image: quay.io/minio/mc:latest
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
 
     container_name: enterprise-minio-init
 

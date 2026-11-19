@@ -121,7 +121,8 @@ async function loadPlannedMeetingsForUser(userId, { fromMs, toMs } = {}) {
 }
 
 /**
- * Forecast capacity row for one user × optional week focus.
+ * Cutover: forecast-capacity reads execution ledger (Available = Allocation − Actual − Remaining).
+ * Keeps alias fields for older clients; no estimate-spread SoT.
  */
 async function getUserForecastCapacity({
   organizationId,
@@ -129,104 +130,50 @@ async function getUserForecastCapacity({
   weekKey = null,
   projectId = null,
 } = {}) {
-  const orgId = asOid(organizationId);
-  const uid = asOid(userId);
-  if (!orgId || !uid) {
-    const err = new Error('organizationId/userId bắt buộc');
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const calPack = await loadCalendarPack(orgId);
-  const focusWeek = weekKey || weekKeyFromDate(new Date());
-  const weekStart = toDayMs(`${focusWeek}T00:00:00.000Z`);
-  const fromMs = weekStart != null ? weekStart - 14 * 24 * 3600 * 1000 : null;
-  const toMs = weekStart != null ? weekStart + 42 * 24 * 3600 * 1000 : null;
-
-  const budgetsAll = await loadActiveBudgetsForUsers({
-    organizationId: orgId,
-    userIds: [uid],
+  const { getPersonWeekCapacity } = require('./executionCapacity.service');
+  const exec = await getPersonWeekCapacity({
+    organizationId,
+    userId,
+    weekStart: weekKey,
+    projectId,
+    skipAuth: true,
+    deprecatedView: 'forecast',
   });
-  const budgets = projectId
-    ? budgetsAll.filter((b) => String(b.projectId) === String(projectId))
-    : budgetsAll;
-
-  const [tasks, meetings, memberRows] = await Promise.all([
-    loadTaskPlannedForUser(uid, { fromMs, toMs, projectId }),
-    loadPlannedMeetingsForUser(uid, { fromMs, toMs }),
-    ProjectMember.find({ userId: uid, status: 'active' }).select('allocations projectId').lean(),
-  ]);
-
-  const forecast = computeForecastDemandByWeek({
-    budgets,
-    tasks,
-    meetings,
-    calendar: calPack.calendar,
-    holidays: calPack.holidays,
-  });
-
-  const weekKeys = Object.keys(forecast.byWeek);
-  if (!weekKeys.includes(focusWeek)) weekKeys.push(focusWeek);
-
-  const availMap = buildAvailableHoursByWeek(weekKeys, {
-    calendar: calPack.hasCalendar ? calPack.calendar : calPack.calendar,
-    holidays: calPack.holidays,
-    requireCalendar: false,
-  });
-
-  const cap = availableCapacityHours({
-    weekKey: focusWeek,
-    calendar: calPack.calendar,
-    holidays: calPack.holidays,
-    requireCalendar: !calPack.hasCalendar,
-  });
-
-  const weekRow = forecast.byWeek[focusWeek] || {
-    unallocatedBudgetHours: 0,
-    taskPlannedHours: 0,
-    plannedMeetingHours: 0,
-    forecastDemandHours: 0,
-  };
-
-  const availableHours =
-    cap.availableHours != null
-      ? cap.availableHours
-      : availMap[focusWeek] != null
-        ? availMap[focusWeek]
-        : 40;
-
-  const wl = workloadPct({
-    demandHours: weekRow.forecastDemandHours,
-    availableHours: cap.capacityStatus === 'missing_calendar' ? null : availableHours,
-  });
-
-  const commit = commitmentPctForUser(
-    projectId
-      ? memberRows.filter((r) => String(r.projectId) === String(projectId))
-      : memberRows,
-    weekStart ?? Date.now(),
-    availableHours
-  );
+  const allocation = Number(exec.allocationHours) || 0;
+  const used = (Number(exec.actualHours) || 0) + (Number(exec.remainingCommittedHours) || 0);
+  const workloadPctVal =
+    allocation > 0 ? Math.round((used / allocation) * 10000) / 100 : null;
+  const actualPct =
+    allocation > 0
+      ? Math.round(((Number(exec.actualHours) || 0) / allocation) * 10000) / 100
+      : null;
 
   return {
-    userId: uid,
-    organizationId: orgId,
-    projectId: projectId || null,
-    weekKey: focusWeek,
-    availableHours: wl.availableHours,
-    capacityStatus: cap.capacityStatus || 'ok',
-    commitmentPct: commit.commitmentPct,
-    committedHours: commit.committedHours,
-    forecastWorkloadPct: wl.workloadPct,
-    forecastDemandHours: weekRow.forecastDemandHours,
+    ...exec,
+    weekKey: exec.weekStart,
+    metric: 'execution_capacity',
+    forecastDemandHours: used,
+    forecastWorkloadPct: workloadPctVal,
+    actualWorkloadPct: actualPct,
+    actualStatus: 'ok',
+    commitmentPct: null,
+    committedHours: exec.remainingCommittedHours,
     breakdown: {
-      unallocatedBudgetHours: weekRow.unallocatedBudgetHours,
-      taskPlannedHours: weekRow.taskPlannedHours,
-      plannedMeetingHours: weekRow.plannedMeetingHours,
+      unallocatedBudgetHours: 0,
+      taskPlannedHours: exec.remainingCommittedHours,
+      plannedMeetingHours: 0,
+      actualHours: exec.actualHours,
+      remainingCommittedHours: exec.remainingCommittedHours,
+      allocationHours: exec.allocationHours,
     },
-    actualWorkloadPct: null,
-    actualStatus: 'insufficient_data',
-    byWeek: forecast.byWeek,
+    byWeek: {
+      [exec.weekStart]: {
+        forecastDemandHours: used,
+        taskPlannedHours: exec.remainingCommittedHours,
+        unallocatedBudgetHours: 0,
+        plannedMeetingHours: 0,
+      },
+    },
     flagEnabled: isForecastCapacityV1Enabled(),
   };
 }

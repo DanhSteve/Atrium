@@ -161,6 +161,13 @@ async function createWorklog({ taskId, actorUserId, workDate, hours, note } = {}
     sprintId: plain.sprintId || task.sprintId,
   });
 
+  try {
+    const { onWorklogRecorded } = require('./effortRelease/effortReleaseHooks');
+    void onWorklogRecorded({ task, worklog: plain });
+  } catch {
+    /* effort ledger optional — must not fail worklog save */
+  }
+
   return { worklog: plain, created };
 }
 

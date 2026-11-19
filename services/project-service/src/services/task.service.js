@@ -474,6 +474,19 @@ class TaskService {
         }
       }
 
+      // Effort release ledger (best-effort; does not fail task save)
+      try {
+        const { onTaskUpdated } = require('./effortRelease/effortReleaseHooks');
+        const afterPlain = updated?.toObject ? updated.toObject() : updated;
+        void onTaskUpdated({
+          beforeTask: task,
+          afterTask: afterPlain,
+          changedFields: Object.keys(updateFields),
+        });
+      } catch (err) {
+        logger.warn('[effortRelease] updateTask hook failed: %s', err?.message || err);
+      }
+
       logger.info(`Task updated: ${taskId}`);
       return await toClientTask(updated);
     } catch (error) {

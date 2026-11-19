@@ -1,19 +1,11 @@
 /**
- * Chia đều giờ thẻ theo ngày làm việc T2–T6, cộng lịch theo người (mọi board),
- * cảnh báo ngày (8h) và tuần (40h) độc lập. Không HTTP, không Redis.
+ * Hours capacity guard — execution ledger Available SoT.
+ * Assert availableHours >= additional remaining; no 8h/40h estimate-spread soft-warn.
  */
 
-const DAILY_LIMIT = 8;
-const WEEKLY_LIMIT = 40;
-const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
-const WEEKDAY_CODE = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const { weekKeyFromDate } = require('../engines/allocation/capacity');
+const { round2 } = require('./effortRelease/capacityMath');
 
-function roundHours(n, digits = 2) {
-  const f = 10 ** digits;
-  return Math.round(Number(n) * f) / f;
-}
-
-/** @returns {number|null|undefined} */
 function normalizeEstimateHours(raw) {
   if (raw === undefined) return undefined;
   if (raw === null || raw === '') return null;
@@ -25,10 +17,9 @@ function normalizeEstimateHours(raw) {
     });
     throw err;
   }
-  return roundHours(n, 2);
+  return round2(n);
 }
 
-/** Calendar YYYY-MM-DD. Chuỗi giữ prefix; Date dùng múi VN (UTC+7). */
 function toDateKey(value) {
   if (value == null || value === '') return null;
   if (typeof value === 'string') {
@@ -37,45 +28,9 @@ function toDateKey(value) {
   }
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return null;
-  return new Date(d.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
+  return weekKeyFromDate(d);
 }
 
-function utcNoon(dateKey) {
-  return new Date(`${dateKey}T12:00:00.000Z`);
-}
-
-function addDays(dateKey, n) {
-  const d = utcNoon(dateKey);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-}
-
-function weekdayIndex(dateKey) {
-  return utcNoon(dateKey).getUTCDay();
-}
-
-function isWeekday(dateKey) {
-  const dow = weekdayIndex(dateKey);
-  return dow >= 1 && dow <= 5;
-}
-
-function mondayOfWeek(dateKey) {
-  const dow = weekdayIndex(dateKey);
-  const offset = dow === 0 ? -6 : 1 - dow;
-  return addDays(dateKey, offset);
-}
-
-function listWeekdays(startKey, dueKey) {
-  const out = [];
-  let cur = startKey;
-  while (cur <= dueKey) {
-    if (isWeekday(cur)) out.push(cur);
-    cur = addDays(cur, 1);
-  }
-  return out;
-}
-
-/** Date UTC noon — ISO prefix = calendar day (tránh lệch TZ). */
 function parseStartDate(raw) {
   if (raw == null || raw === '') return null;
   const key = toDateKey(raw);
@@ -86,7 +41,7 @@ function parseStartDate(raw) {
     });
     throw err;
   }
-  return utcNoon(key);
+  return new Date(`${key}T12:00:00.000Z`);
 }
 
 function resolveCardWindow(card) {
@@ -95,82 +50,6 @@ function resolveCardWindow(card) {
   const end = due || start;
   if (!start || !end) return null;
   return { start, end };
-}
-
-/**
- * giờ/ngày = giờ ghi ÷ số ngày T2–T6. 1 ngày = cả cục.
- * Range chỉ T7–CN: đổ cả giờ vào startDate.
- */
-function spreadCardHours(card) {
-  const hours = Number(card?.estimateHours);
-  if (!Number.isFinite(hours) || hours <= 0) return {};
-  const window = resolveCardWindow(card);
-  if (!window) return {};
-  if (window.start > window.end) return {};
-
-  const days = listWeekdays(window.start, window.end);
-  if (!days.length) {
-    return { [window.start]: roundHours(hours, 4) };
-  }
-  const per = roundHours(hours / days.length, 4);
-  const map = {};
-  for (const day of days) map[day] = per;
-  return map;
-}
-
-function addSpreadToSchedule(schedule, spread) {
-  for (const [day, hours] of Object.entries(spread)) {
-    schedule[day] = roundHours((schedule[day] || 0) + hours, 4);
-  }
-}
-
-function evaluateSchedule(cards) {
-  const schedule = {};
-  for (const card of cards || []) {
-    addSpreadToSchedule(schedule, spreadCardHours(card));
-  }
-
-  const daily = [];
-  const weeklyMap = {};
-  for (const [date, rawHours] of Object.entries(schedule)) {
-    const hours = roundHours(rawHours, 2);
-    if (hours > DAILY_LIMIT) {
-      daily.push({
-        date,
-        weekday: WEEKDAY_CODE[weekdayIndex(date)],
-        hours,
-        overBy: roundHours(hours - DAILY_LIMIT, 2),
-        limit: DAILY_LIMIT,
-      });
-    }
-    if (isWeekday(date)) {
-      const weekStart = mondayOfWeek(date);
-      weeklyMap[weekStart] = (weeklyMap[weekStart] || 0) + rawHours;
-    }
-  }
-
-  const weekly = [];
-  for (const [weekStart, rawHours] of Object.entries(weeklyMap)) {
-    const hours = roundHours(rawHours, 2);
-    if (hours > WEEKLY_LIMIT) {
-      weekly.push({
-        weekStart,
-        hours,
-        overBy: roundHours(hours - WEEKLY_LIMIT, 2),
-        limit: WEEKLY_LIMIT,
-      });
-    }
-  }
-
-  daily.sort((a, b) => a.date.localeCompare(b.date));
-  weekly.sort((a, b) => a.weekStart.localeCompare(b.weekStart));
-
-  return {
-    shouldWarn: daily.length > 0 || weekly.length > 0,
-    daily,
-    weekly,
-    schedule,
-  };
 }
 
 function hoursFieldsTouched(patch = {}) {
@@ -183,32 +62,70 @@ function hoursFieldsTouched(patch = {}) {
   );
 }
 
-function throwHoursSoftWarning({ daily, weekly, assigneeId }) {
-  const err = Object.assign(new Error('Hours soft warning: vượt 8h/ngày hoặc 40h/tuần'), {
-    statusCode: 409,
-    errorCode: 'HOURS_SOFT_WARNING',
-    messageUser: 'Thẻ này làm lịch người được gán vượt 8h/ngày hoặc 40h/tuần.',
-    daily,
-    weekly,
-    assigneeId: assigneeId ? String(assigneeId) : null,
-  });
+function throwAvailableExceeded({
+  assigneeId,
+  weekStart,
+  allocationHours,
+  actualHours,
+  remainingCommittedHours,
+  availableHours,
+  requestedHours,
+}) {
+  const err = Object.assign(
+    new Error('Vượt Available Capacity tuần (Allocation − Actual − Remaining)'),
+    {
+      statusCode: 409,
+      errorCode: 'AVAILABLE_CAPACITY_EXCEEDED',
+      messageUser:
+        'Phân công này vượt Available Capacity của người được gán trong tuần. Dùng hoursOverride + lý do nếu cần.',
+      assigneeId: assigneeId ? String(assigneeId) : null,
+      weekStart,
+      allocationHours,
+      actualHours,
+      remainingCommittedHours,
+      availableHours,
+      requestedHours,
+      // legacy empty arrays so older FE does not crash
+      daily: [],
+      weekly: [
+        {
+          weekStart,
+          hours: round2((actualHours || 0) + (remainingCommittedHours || 0) + (requestedHours || 0)),
+          overBy: round2(Math.max(0, (requestedHours || 0) - (availableHours || 0))),
+          limit: allocationHours,
+        },
+      ],
+    }
+  );
   throw err;
 }
 
-async function loadOpenCardsForAssignee(assigneeId, excludeCardId) {
-  const Task = require('../models/Task');
-  const q = {
-    assigneeId,
-    isActive: true,
-    status: { $ne: 'done' },
-    estimateHours: { $gt: 0 },
+/**
+ * Pure check — unit-testable without DB.
+ */
+function evaluateAvailableCapacity({
+  allocationHours,
+  actualHours,
+  remainingCommittedHours,
+  additionalRemainingHours,
+}) {
+  const allocation = round2(Math.max(0, Number(allocationHours) || 0));
+  const actual = round2(Math.max(0, Number(actualHours) || 0));
+  const remaining = round2(Math.max(0, Number(remainingCommittedHours) || 0));
+  const additional = round2(Math.max(0, Number(additionalRemainingHours) || 0));
+  const availableHours = round2(allocation - actual - remaining);
+  return {
+    allocationHours: allocation,
+    actualHours: actual,
+    remainingCommittedHours: remaining,
+    availableHours,
+    requestedHours: additional,
+    shouldWarn: additional > 0 && availableHours < additional,
   };
-  if (excludeCardId) q._id = { $ne: excludeCardId };
-  return Task.find(q).select('_id estimateHours startDate dueDate').lean();
 }
 
 /**
- * Lố lần 1 → throw 409 (chưa lưu). Lố + override + lý do → ghi nhật ký, caller mới persist.
+ * Lố Available → 409. Override + rationale → OtOverrideLog.
  */
 async function assertHoursCapacityOrThrow({
   assigneeId,
@@ -222,12 +139,12 @@ async function assertHoursCapacityOrThrow({
 }) {
   const hours = Number(proposed?.estimateHours);
   if (!assigneeId || !Number.isFinite(hours) || hours <= 0) {
-    return { skipped: true, shouldWarn: false, daily: [], weekly: [] };
+    return { skipped: true, shouldWarn: false, availableHours: null };
   }
 
   const window = resolveCardWindow(proposed);
   if (!window) {
-    return { skipped: true, shouldWarn: false, daily: [], weekly: [] };
+    return { skipped: true, shouldWarn: false, availableHours: null };
   }
   if (window.start > window.end) {
     const err = Object.assign(new Error('startDate phải trước hoặc bằng dueDate'), {
@@ -237,12 +154,59 @@ async function assertHoursCapacityOrThrow({
     throw err;
   }
 
-  const existing = await loadOpenCardsForAssignee(assigneeId, excludeCardId);
-  const result = evaluateSchedule([...existing, proposed]);
-  if (!result.shouldWarn) return result;
+  const weekStart =
+    weekKeyFromDate(new Date(`${window.start}T12:00:00.000Z`)) || window.start;
+
+  const { getPersonWeekCapacity } = require('./executionCapacity.service');
+  let personWeek;
+  try {
+    personWeek = await getPersonWeekCapacity({
+      organizationId,
+      userId: assigneeId,
+      weekStart,
+      skipAuth: true,
+    });
+  } catch {
+    personWeek = {
+      allocationHours: 40,
+      actualHours: 0,
+      remainingCommittedHours: 0,
+      availableHours: 40,
+      commitments: [],
+    };
+  }
+
+  // When editing an existing card, subtract its current remaining on the ledger for this week.
+  let currentRemainingOnCard = 0;
+  if (excludeCardId && Array.isArray(personWeek.commitments)) {
+    const hit = personWeek.commitments.find(
+      (c) => String(c.taskId) === String(excludeCardId)
+    );
+    if (hit) currentRemainingOnCard = Number(hit.remainingHours) || 0;
+  }
+
+  const remainingWithoutCard = round2(
+    Math.max(0, (Number(personWeek.remainingCommittedHours) || 0) - currentRemainingOnCard)
+  );
+  const additional = round2(hours);
+
+  const evaluated = evaluateAvailableCapacity({
+    allocationHours: personWeek.allocationHours,
+    actualHours: personWeek.actualHours,
+    remainingCommittedHours: remainingWithoutCard,
+    additionalRemainingHours: additional,
+  });
+
+  if (!evaluated.shouldWarn) {
+    return { ...evaluated, shouldWarn: false, weekStart, daily: [], weekly: [] };
+  }
 
   if (!hoursOverride) {
-    throwHoursSoftWarning({ ...result, assigneeId });
+    throwAvailableExceeded({
+      assigneeId,
+      weekStart,
+      ...evaluated,
+    });
   }
 
   const rationale = String(hoursRationale || '').trim();
@@ -261,22 +225,38 @@ async function assertHoursCapacityOrThrow({
     targetUserId: assigneeId,
     overriddenBy,
     rationale,
-    source: 'hours_soft_warning',
-    hoursPayload: { daily: result.daily, weekly: result.weekly },
+    source: 'available_capacity_exceeded',
+    hoursPayload: {
+      weekStart,
+      availableHours: evaluated.availableHours,
+      requestedHours: evaluated.requestedHours,
+      allocationHours: evaluated.allocationHours,
+      actualHours: evaluated.actualHours,
+      remainingCommittedHours: evaluated.remainingCommittedHours,
+    },
   });
 
-  return result;
+  return { ...evaluated, weekStart, overridden: true, daily: [], weekly: [] };
+}
+
+// Kept for any callers that still import spread helpers (no longer used as SoT).
+function spreadCardHours() {
+  return {};
+}
+function evaluateSchedule() {
+  return { shouldWarn: false, daily: [], weekly: [], schedule: {} };
 }
 
 module.exports = {
-  DAILY_LIMIT,
-  WEEKLY_LIMIT,
   normalizeEstimateHours,
   toDateKey,
   parseStartDate,
-  listWeekdays,
+  resolveCardWindow,
+  hoursFieldsTouched,
+  evaluateAvailableCapacity,
+  assertHoursCapacityOrThrow,
   spreadCardHours,
   evaluateSchedule,
-  hoursFieldsTouched,
-  assertHoursCapacityOrThrow,
+  DAILY_LIMIT: null,
+  WEEKLY_LIMIT: null,
 };

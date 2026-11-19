@@ -355,12 +355,22 @@ export const projectAPI = {
       `/projects/${encodeURIComponent(projectId)}/roles/${encodeURIComponent(roleId)}/reset-default`
     ),
 
-  /** Phase 3 — Department Capacity (view=forecast + userId → 3 metrics) */
+  /** Department Capacity — execution ledger hours by week */
   getDepartmentCapacity: (organizationId, params = {}, config = {}) =>
     apiClient.get(
       '/projects/resources/capacity',
       withOrg(organizationId, {
         params: { ...params, organizationId },
+        skipPermissionDeniedToast: Boolean(config.skipPermissionDeniedToast),
+      })
+    ),
+
+  /** Resource Allocation — view=execution (org list or userId) */
+  getExecutionCapacity: (organizationId, params = {}, config = {}) =>
+    apiClient.get(
+      '/projects/resources/capacity',
+      withOrg(organizationId, {
+        params: { view: 'execution', organizationId, ...params },
         skipPermissionDeniedToast: Boolean(config.skipPermissionDeniedToast),
       })
     ),

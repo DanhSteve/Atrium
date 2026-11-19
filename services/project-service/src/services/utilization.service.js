@@ -1,3 +1,7 @@
+/**
+ * Org-wide utilization — Planned = Allocation_w (calendar gross per week in range);
+ * Actual = Worklog (same as ledger Actual).
+ */
 const mongoose = require('../db');
 const ProjectMember = require('../models/ProjectMember');
 const Worklog = require('../models/Worklog');
@@ -5,19 +9,27 @@ const {
   assertTimeTrackingEnabled,
   DEFAULT_HOURS_PER_DAY,
 } = require('../utils/task/timeTracking');
-const { toDayMs, flattenSegments } = require('../utils/staffing/allocationOverlap');
-const {
-  plannedAvailableHoursInRange,
-  utilizationPct,
-  DAY_MS,
-} = require('../utils/staffing/utilizationMath');
+const { toDayMs } = require('../utils/staffing/allocationOverlap');
+const { utilizationPct, DAY_MS } = require('../utils/staffing/utilizationMath');
 const { assertCanViewOrgCapacity } = require('./resourceCapacity.service');
-const { fetchOrgWorkingCalendar } = require('./governance.service');
+const { weekKeyFromDate, grossHoursForWeek } = require('../engines/allocation/capacity');
+const { round2 } = require('./effortRelease/capacityMath');
 
-/**
- * Org-wide utilization: planned (P3 allocations) ∩ actual (worklogs).
- * Does not mutate ProjectMember.
- */
+function listWeekStartsInclusive(fromMs, toMs) {
+  const keys = [];
+  let cur = weekKeyFromDate(new Date(fromMs));
+  const endKey = weekKeyFromDate(new Date(toMs));
+  if (!cur || !endKey) return keys;
+  let guard = 0;
+  while (cur <= endKey && guard < 60) {
+    keys.push(cur);
+    const start = new Date(`${cur}T00:00:00.000Z`);
+    cur = weekKeyFromDate(new Date(start.getTime() + 8 * DAY_MS));
+    guard += 1;
+  }
+  return keys;
+}
+
 async function getUtilizationReport({
   organizationId,
   from,
@@ -37,13 +49,18 @@ async function getUtilizationReport({
 
   await assertCanViewOrgCapacity(actorUserId, orgId);
 
+  const { fetchOrgWorkingCalendar } = require('./governance.service');
   const { workingCalendar, holidays } = await fetchOrgWorkingCalendar(orgId).catch(() => ({
     workingCalendar: null,
     holidays: [],
   }));
+  const calendar = workingCalendar || {
+    hoursPerDay: Number(hoursPerDay) || DEFAULT_HOURS_PER_DAY,
+    workingDayIndexes: [1, 2, 3, 4, 5],
+  };
   const effectiveHoursPerDay =
-    Number(workingCalendar?.hoursPerDay) > 0
-      ? Number(workingCalendar.hoursPerDay)
+    Number(calendar?.hoursPerDay) > 0
+      ? Number(calendar.hoursPerDay)
       : Number(hoursPerDay) || DEFAULT_HOURS_PER_DAY;
 
   const fromMs = toDayMs(from);
@@ -65,9 +82,7 @@ async function getUtilizationReport({
   if (filterUserId) memberQuery.userId = filterUserId;
   if (filterProjectId) memberQuery.projectId = filterProjectId;
 
-  const members = await ProjectMember.find(memberQuery)
-    .select('userId projectId allocations')
-    .lean();
+  const members = await ProjectMember.find(memberQuery).select('userId projectId').lean();
 
   const byUser = new Map();
   for (const row of members) {
@@ -79,6 +94,20 @@ async function getUtilizationReport({
   }
 
   const userIds = filterUserId ? [filterUserId] : [...byUser.keys()];
+
+  const weekKeys = listWeekStartsInclusive(fromMs, toMs);
+  let allocationPerPerson = 0;
+  for (const wk of weekKeys) {
+    const gross = grossHoursForWeek({
+      weekKey: wk,
+      calendar,
+      holidays: holidays || [],
+      requireCalendar: false,
+    });
+    allocationPerPerson +=
+      gross.grossHours != null && Number.isFinite(gross.grossHours) ? Number(gross.grossHours) : 40;
+  }
+  allocationPerPerson = round2(allocationPerPerson);
 
   const worklogQuery = {
     organizationId: orgId,
@@ -103,16 +132,8 @@ async function getUtilizationReport({
   const items = [];
   for (const uid of userIds) {
     const rows = byUser.get(uid) || [];
-    const flat = flattenSegments(rows);
-    const plannedAvailableHours = plannedAvailableHoursInRange({
-      flatSegments: flat,
-      fromMs,
-      toMs,
-      hoursPerDay: effectiveHoursPerDay,
-      calendar: workingCalendar,
-      holidays,
-    });
-    const actualHours = Math.round((actualByUser.get(uid) || 0) * 100) / 100;
+    const plannedAvailableHours = allocationPerPerson;
+    const actualHours = round2(actualByUser.get(uid) || 0);
     const util = utilizationPct(actualHours, plannedAvailableHours);
     items.push({
       userId: uid,
@@ -120,6 +141,7 @@ async function getUtilizationReport({
       actualHours,
       utilizationPct: util,
       projectCount: rows.length,
+      metric: 'execution_capacity',
     });
   }
 
@@ -131,13 +153,14 @@ async function getUtilizationReport({
     to: new Date(toMs).toISOString().slice(0, 10),
     hoursPerDay: effectiveHoursPerDay,
     calendarApplied: Boolean(workingCalendar),
-    approx: true,
-    metric: 'planned_vs_actual_hours',
+    approx: false,
+    metric: 'execution_capacity',
     items,
     totals: {
-      plannedAvailableHours:
-        Math.round(items.reduce((s, r) => s + r.plannedAvailableHours, 0) * 100) / 100,
-      actualHours: Math.round(items.reduce((s, r) => s + r.actualHours, 0) * 100) / 100,
+      plannedAvailableHours: round2(
+        items.reduce((s, r) => s + r.plannedAvailableHours, 0)
+      ),
+      actualHours: round2(items.reduce((s, r) => s + r.actualHours, 0)),
       people: items.length,
     },
   };
@@ -145,7 +168,7 @@ async function getUtilizationReport({
 
 module.exports = {
   getUtilizationReport,
-  plannedAvailableHoursInRange,
   utilizationPct,
   DEFAULT_HOURS_PER_DAY,
+  listWeekStartsInclusive,
 };

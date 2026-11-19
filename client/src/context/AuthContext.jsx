@@ -34,6 +34,11 @@ import { resolveApiBaseUrl } from '../utils/browserOrigin';
 import { applyUiRoleOverlay, clearStoredUiRole } from '../utils/uiRoleUtils';
 import { useAppStrings } from '../locales/appStrings';
 import { notifyWorkspaceClearedOnLogout } from './WorkspaceContext';
+import {
+  hasCompletedProfileOnboarding,
+  rememberProfileOnboardingFromHydratedUser,
+  resolveAuthUserId,
+} from '../utils/profileOnboardingCache';
 /* ========================================
    CONTEXT: đối tượng React Context được tạo trong ./auth-context.js (tách file để HMR ổn định).
 ======================================== */
@@ -85,6 +90,11 @@ function AuthProvider({ children }) {
   
   // State loading: true khi đang check auth lần đầu (reload) — tránh ProtectedRoute redirect oan
   const [loading, setLoading] = useState(true);
+  /**
+   * true khi user đang giữ là hồ sơ đã hydrate (reload) hoặc đã biết tài khoản từng hoàn thiện.
+   * Payload login thiếu field hồ sơ — gate không được xét cho đến khi cờ này bật.
+   */
+  const [profileSessionReady, setProfileSessionReady] = useState(false);
 
   /* ========================================
      useEffect: CHECK AUTH KHI APP KHỞI ĐỘNG
@@ -100,6 +110,7 @@ function AuthProvider({ children }) {
       try {
         const { user: restored } = await restoreAuthSession();
         if (restored) {
+          rememberProfileOnboardingFromHydratedUser(restored);
           setUser(applyUiRoleOverlay(restored));
           setAccessToken(getToken());
         }
@@ -114,6 +125,7 @@ function AuthProvider({ children }) {
         setAccessToken(getToken());
         // Dù thành công hay thất bại cũng set loading = false
         setLoading(false);
+        setProfileSessionReady(true);
       }
     };
 
@@ -168,15 +180,21 @@ function AuthProvider({ children }) {
       notifyWorkspaceClearedOnLogout();
 
       // Set user ngay — không chặn nút login chờ bootstrap/me (tránh kẹt "Đang đăng nhập…").
+      // Tài khoản đã hoàn thiện: bỏ qua gate hồ sơ, không chờ /users/me để quyết modal.
+      const alreadyCompletedProfile = hasCompletedProfileOnboarding(resolveAuthUserId(userData));
+      setProfileSessionReady(alreadyCompletedProfile);
       setUser(applyUiRoleOverlay(userData));
       toast.success(t('authSession.loginSuccess'));
 
       void restoreAuthSessionAfterLogin(userData)
         .then((merged) => {
+          rememberProfileOnboardingFromHydratedUser(merged);
           setUser(applyUiRoleOverlay(merged));
+          setProfileSessionReady(true);
         })
         .catch(() => {
-          /* giữ userData từ login */
+          /* giữ userData từ login; cho gate xét nếu chưa có cờ hoàn thiện */
+          setProfileSessionReady(true);
         });
 
       return { ok: true };
@@ -340,6 +358,7 @@ function AuthProvider({ children }) {
       
       removeToken();
       setAccessToken(null);
+      setProfileSessionReady(false);
       
       // Set user = null → app sẽ redirect về login
       setUser(null);
@@ -359,6 +378,7 @@ function AuthProvider({ children }) {
       // Force logout: xóa token và user dù API fail
       removeToken();
       setAccessToken(null);
+      setProfileSessionReady(false);
       setUser(null);
       clearStoredUiRole();
       notifyWorkspaceClearedOnLogout();
@@ -401,6 +421,7 @@ function AuthProvider({ children }) {
     user,              // User hiện tại: { id, name, email, avatar }
     accessToken,       // JWT hiện tại (state) — dùng cho React Query enabled
     loading,           // Loading state: true/false
+    profileSessionReady, // Hồ sơ đã hydrate, hoặc đã biết tài khoản từng hoàn thiện
     login,             // Function: login(email, password)
     register,          // Function: register(userData)
     logout,            // Function: logout()

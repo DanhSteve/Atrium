@@ -1,22 +1,18 @@
 /**
- * Read-only Commitment / Forecast / Actual (Wave 1 placeholder) widget.
+ * Execution capacity widget — Allocation / Actual / Remaining / Available.
  */
 export default function ForecastWorkloadBreakdown({ data, t, compact = false }) {
   if (!data) {
     return (
-      <p className="text-xs text-muted-foreground">
-        {t('workspace.phase1ForecastNoData')}
-      </p>
+      <p className="text-xs text-muted-foreground">{t('workspace.phase1ForecastNoData')}</p>
     );
   }
 
-  const breakdown = data.breakdown || {};
-  const actualLabel =
-    data.actualStatus === 'insufficient_data'
-      ? t('workspace.phase1ForecastActualInsufficient')
-      : data.actualWorkloadPct != null
-        ? `${data.actualWorkloadPct}%`
-        : '—';
+  const allocation = data.allocationHours ?? data.breakdown?.allocationHours;
+  const actual = data.actualHours ?? data.breakdown?.actualHours;
+  const remaining =
+    data.remainingCommittedHours ?? data.breakdown?.remainingCommittedHours;
+  const available = data.availableHours;
 
   return (
     <div className={`space-y-2 ${compact ? 'text-xs' : 'text-sm'}`}>
@@ -25,61 +21,51 @@ export default function ForecastWorkloadBreakdown({ data, t, compact = false }) 
           {t('workspace.phase1ForecastMissingCalendar')}
         </p>
       ) : null}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="rounded-lg border border-border bg-muted/20 px-2 py-1.5">
           <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-            {t('workspace.phase1ForecastCommitment')}
+            {t('workspace.phase1ForecastAllocation')}
           </p>
           <p className="font-semibold tabular-nums">
-            {data.commitmentPct != null ? `${Math.round(data.commitmentPct)}%` : '—'}
-          </p>
-        </div>
-        <div className="rounded-lg border border-border bg-muted/20 px-2 py-1.5">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-            {t('workspace.phase1ForecastWorkload')}
-          </p>
-          <p className="font-semibold tabular-nums">
-            {data.forecastWorkloadPct != null ? `${Math.round(data.forecastWorkloadPct)}%` : '—'}
+            {allocation != null ? `${allocation}h` : '—'}
           </p>
         </div>
         <div className="rounded-lg border border-border bg-muted/20 px-2 py-1.5">
           <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
             {t('workspace.phase1ForecastActual')}
           </p>
-          <p className="font-semibold tabular-nums">{actualLabel}</p>
+          <p className="font-semibold tabular-nums">
+            {actual != null ? `${actual}h` : '—'}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-muted/20 px-2 py-1.5">
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+            {t('workspace.phase1ForecastRemaining')}
+          </p>
+          <p className="font-semibold tabular-nums">
+            {remaining != null ? `${remaining}h` : '—'}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border bg-muted/20 px-2 py-1.5">
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+            {t('workspace.phase1ForecastAvailable')}
+          </p>
+          <p className="font-semibold tabular-nums">
+            {available != null ? `${available}h` : '—'}
+          </p>
         </div>
       </div>
       <ul className="space-y-0.5 text-[11px] text-muted-foreground">
         <li>
-          {t('workspace.phase1ForecastBudgetHours')}:{' '}
+          {t('workspace.phase1ForecastWorkload')}:{' '}
           <span className="tabular-nums text-foreground">
-            {breakdown.unallocatedBudgetHours ?? 0}h
+            {data.forecastWorkloadPct != null ? `${Math.round(data.forecastWorkloadPct)}%` : '—'}
           </span>
         </li>
-        <li>
-          {t('workspace.phase1ForecastTaskHours')}:{' '}
-          <span className="tabular-nums text-foreground">
-            {breakdown.taskPlannedHours ?? 0}h
-          </span>
-        </li>
-        <li>
-          {t('workspace.phase1ForecastMeetingHours')}:{' '}
-          <span className="tabular-nums text-foreground">
-            {breakdown.plannedMeetingHours ?? 0}h
-          </span>
-        </li>
-        <li>
-          {t('workspace.phase1ForecastDemandTotal')}:{' '}
-          <span className="tabular-nums text-foreground">
-            {data.forecastDemandHours ?? 0}h
-          </span>
-          {' / '}
-          <span className="tabular-nums">
-            {data.availableHours != null ? `${data.availableHours}h` : '—'}
-          </span>
-        </li>
+        {data.deprecatedView ? (
+          <li className="text-[10px] opacity-70">{t('workspace.phase1ForecastDeprecatedAlias')}</li>
+        ) : null}
       </ul>
-      <p className="text-[10px] text-muted-foreground">{t('workspace.phase1ForecastPlannedOnly')}</p>
     </div>
   );
 }

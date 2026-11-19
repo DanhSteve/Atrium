@@ -1,22 +1,17 @@
 /**
- * Batch enrich project members with Project Allocation forecastLoad (opt-in view).
- * capacityMode: project_allocation_v1
+ * Hub members forecastLoad — execution ledger SoT (cutover).
+ * Available = Allocation − Actual − RemainingCommitted.
  */
 
 const mongoose = require('../db');
-const Task = require('../models/Task');
-const MeetingEvent = require('../models/MeetingEvent');
-const { weekKeyFromDate, availableCapacityHours } = require('../engines/allocation/capacity');
-const { toDayMs } = require('../utils/staffing/allocationOverlap');
+const TaskWeekCommitment = require('../models/TaskWeekCommitment');
+const { weekKeyFromDate } = require('../engines/allocation/capacity');
 const {
-  computeOne,
-  scheduledHoursForWeek,
-  meetingHoursForWeek,
-} = require('../engines/allocation/projectAllocationUtilization');
-const { loadCalendarPack } = require('./forecastCapacity.service');
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-const WINDOW_WEEKS = 8;
+  resolveAllocationHours,
+  aggregateCommitments,
+  availableFromMath,
+} = require('./executionCapacity.service');
+const { round2 } = require('./effortRelease/capacityMath');
 
 function asOid(id) {
   const s = String(id || '').trim();
@@ -27,46 +22,12 @@ function memberUserId(row) {
   return String(row?.userId || row?.user?._id || row?.user?.id || row?.id || '').trim();
 }
 
-function taskTouchesUser(task, uid) {
-  if (String(task.assigneeId || '') === uid) return true;
-  const assignees = Array.isArray(task.assignees) ? task.assignees : [];
-  return assignees.some((a) => String(a?.userId || '') === uid);
-}
-
-function mapTaskRow(t) {
-  return {
-    effortHours: Number(t.estimateHours) || 0,
-    estimateHours: Number(t.estimateHours) || 0,
-    startDate: t.startDate,
-    dueDate: t.dueDate || t.startDate,
-    projectId: t.projectId ? String(t.projectId) : null,
-  };
-}
-
-function mapMeetingForUser(event, uid) {
-  const start = event.startAt ? new Date(event.startAt) : null;
-  const end = event.endAt ? new Date(event.endAt) : null;
-  const participant = (event.participants || []).find((p) => String(p.userId) === uid);
-  let hours = null;
-  if (participant?.plannedDurationMinutes != null) {
-    hours = Number(participant.plannedDurationMinutes) / 60;
-  } else if (start && end) {
-    hours = Math.max(0, (end.getTime() - start.getTime()) / 3600000);
-  }
-  return {
-    hours: Number.isFinite(hours) ? hours : 0,
-    startAt: start,
-    weekKey: start ? weekKeyFromDate(start) : null,
-  };
-}
-
 /**
  * @param {object} opts
  * @param {string} opts.projectId
  * @param {string} opts.organizationId
  * @param {Array} opts.members
  * @param {string} [opts.weekKey]
- * @returns {Promise<Array>} members with forecastLoad attached
  */
 async function enrichMembersWithForecastLoad({
   projectId,
@@ -82,9 +43,10 @@ async function enrichMembersWithForecastLoad({
   }
 
   const focusWeek = String(weekKey || '').trim() || weekKeyFromDate(new Date());
-  const weekStart = toDayMs(`${focusWeek}T00:00:00.000Z`);
-  const fromMs = weekStart != null ? weekStart - WINDOW_WEEKS * 7 * DAY_MS : null;
-  const toMs = weekStart != null ? weekStart + WINDOW_WEEKS * 7 * DAY_MS : null;
+  const { allocationHours, capacityStatus } = await resolveAllocationHours({
+    organizationId: orgId,
+    weekStart: focusWeek,
+  });
 
   const userIds = [
     ...new Set(list.map(memberUserId).filter((id) => mongoose.isValidObjectId(id))),
@@ -93,123 +55,73 @@ async function enrichMembersWithForecastLoad({
     return list.map((m) => ({ ...m, forecastLoad: null }));
   }
 
-  const userOids = userIds.map((id) => new mongoose.Types.ObjectId(id));
+  const rows = await TaskWeekCommitment.find({
+    organizationId: orgId,
+    userId: { $in: userIds },
+    weekStart: focusWeek,
+  }).lean();
 
-  const calPack = await loadCalendarPack(orgId);
-  const cap = availableCapacityHours({
-    weekKey: focusWeek,
-    calendar: calPack.calendar,
-    holidays: calPack.holidays,
-    requireCalendar: false,
-  });
-  const workingHours =
-    cap.availableHours != null && Number.isFinite(cap.availableHours)
-      ? Number(cap.availableHours)
-      : 40;
-
-  const taskFilter = {
-    isActive: { $ne: false },
-    estimateHours: { $gt: 0 },
-    $or: [{ assigneeId: { $in: userOids } }, { 'assignees.userId': { $in: userOids } }],
-  };
-  if (fromMs != null && toMs != null) {
-    taskFilter.$and = [
-      {
-        $or: [
-          { dueDate: { $gte: new Date(fromMs), $lte: new Date(toMs) } },
-          { startDate: { $gte: new Date(fromMs), $lte: new Date(toMs) } },
-          { startDate: null },
-          { dueDate: null },
-        ],
-      },
-    ];
+  const byUser = new Map();
+  for (const row of rows || []) {
+    const uid = String(row.userId);
+    const listRows = byUser.get(uid) || [];
+    listRows.push(row);
+    byUser.set(uid, listRows);
   }
-
-  const meetingFilter = {
-    status: { $nin: ['cancelled'] },
-    'participants.userId': { $in: userOids },
-  };
-  if (fromMs != null && toMs != null) {
-    meetingFilter.startAt = { $gte: new Date(fromMs), $lte: new Date(toMs) };
-  }
-
-  const [tasks, meetings] = await Promise.all([
-    Task.find(taskFilter)
-      .select('estimateHours startDate dueDate assigneeId assignees projectId')
-      .lean()
-      .catch(() => []),
-    MeetingEvent.find(meetingFilter)
-      .select('startAt endAt participants')
-      .lean()
-      .catch(() => []),
-  ]);
-
-  const projectTasksByUser = new Map();
-  const otherTasksByUser = new Map();
-  for (const uid of userIds) {
-    projectTasksByUser.set(uid, []);
-    otherTasksByUser.set(uid, []);
-  }
-
-  for (const raw of tasks || []) {
-    const mapped = mapTaskRow(raw);
-    if (!(mapped.effortHours > 0)) continue;
-    const taskProjectId = mapped.projectId;
-    for (const uid of userIds) {
-      if (!taskTouchesUser(raw, uid)) continue;
-      if (taskProjectId && taskProjectId === pid) {
-        projectTasksByUser.get(uid).push(mapped);
-      } else {
-        // Other project OR null projectId (internal / unscoped)
-        otherTasksByUser.get(uid).push(mapped);
-      }
-    }
-  }
-
-  const meetingsByUser = new Map();
-  for (const uid of userIds) meetingsByUser.set(uid, []);
-  for (const ev of meetings || []) {
-    const participants = Array.isArray(ev.participants) ? ev.participants : [];
-    for (const p of participants) {
-      const uid = String(p?.userId || '').trim();
-      if (!meetingsByUser.has(uid)) continue;
-      meetingsByUser.get(uid).push(mapMeetingForUser(ev, uid));
-    }
-  }
-
-  const calOpts = { calendar: calPack.calendar, holidays: calPack.holidays };
 
   return list.map((row) => {
     const uid = memberUserId(row);
-    if (!uid || !projectTasksByUser.has(uid)) {
-      return { ...row, forecastLoad: null };
-    }
-    const projectSched = scheduledHoursForWeek(
-      projectTasksByUser.get(uid) || [],
-      focusWeek,
-      calOpts
-    );
-    const otherSched = scheduledHoursForWeek(
-      otherTasksByUser.get(uid) || [],
-      focusWeek,
-      calOpts
-    );
-    const meetingHours = meetingHoursForWeek(meetingsByUser.get(uid) || [], focusWeek);
-    const partial =
-      projectSched.partialSchedule || otherSched.partialSchedule
-        ? 'partial_schedule'
-        : 'ok';
+    if (!uid) return { ...row, forecastLoad: null };
 
-    const forecastLoad = computeOne({
-      weekKey: focusWeek,
-      workingHours,
-      leaveHours: 0,
-      meetingHours,
-      otherCommitmentHours: otherSched.hours,
-      projectWorkloadHours: projectSched.hours,
-      leaveExcluded: true,
-      dataQuality: partial,
+    const all = byUser.get(uid) || [];
+    const projectRows = all.filter((r) => String(r.projectId) === String(pid));
+    const otherRows = all.filter((r) => String(r.projectId) !== String(pid));
+
+    const projectAgg = aggregateCommitments(projectRows);
+    const otherAgg = aggregateCommitments(otherRows);
+    const personAgg = aggregateCommitments(all);
+
+    const availableHours = availableFromMath({
+      allocationHours,
+      actualHours: personAgg.actualHours,
+      remainingCommittedHours: personAgg.remainingCommittedHours,
     });
+    const used = personAgg.actualHours + personAgg.remainingCommittedHours;
+    const utilizationPct =
+      allocationHours > 0 ? round2((used / allocationHours) * 100) : null;
+    const overloadHours = round2(Math.max(0, -availableHours));
+
+    let status = 'ok';
+    if (availableHours < 0) status = 'overloaded';
+    else if (availableHours < allocationHours * 0.15) status = 'tight';
+
+    const forecastLoad = {
+      weekKey: focusWeek,
+      metric: 'execution_capacity',
+      capacityMode: 'execution_ledger_v1',
+      allocationHours,
+      actualHours: personAgg.actualHours,
+      remainingCommittedHours: personAgg.remainingCommittedHours,
+      availableHours,
+      utilizationPct,
+      overloadHours,
+      status,
+      capacityStatus,
+      breakdown: {
+        workingHours: allocationHours,
+        leaveHours: 0,
+        meetingHours: 0,
+        otherCommitmentHours: round2(
+          otherAgg.actualHours + otherAgg.remainingCommittedHours
+        ),
+        projectWorkloadHours: round2(
+          projectAgg.actualHours + projectAgg.remainingCommittedHours
+        ),
+        availableCapacityHours: availableHours,
+        actualHours: personAgg.actualHours,
+        remainingCommittedHours: personAgg.remainingCommittedHours,
+      },
+    };
 
     return { ...row, forecastLoad };
   });

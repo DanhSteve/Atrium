@@ -43,28 +43,51 @@ async function getCapacity(req, res) {
       });
     }
     const view = String(req.query.view || '').trim().toLowerCase();
-    if (view === 'forecast') {
-      const { getUserForecastCapacity } = require('../services/forecastCapacity.service');
+    if (view === 'execution' || view === 'forecast') {
+      const {
+        getPersonWeekCapacity,
+        listOrgPersonWeekCapacities,
+      } = require('../services/executionCapacity.service');
       const targetUserId = String(req.query.userId || '').trim();
-      if (!mongoose.isValidObjectId(targetUserId)) {
-        return sendServiceError(res, 400, {
-          errorCode: 'VALIDATION_REQUIRED',
-          messageUser: 'userId là bắt buộc khi view=forecast',
-          message: 'userId required for view=forecast',
+      const weekStart = req.query.weekStart || req.query.weekKey || req.query.asOf || null;
+      if (targetUserId) {
+        if (!mongoose.isValidObjectId(targetUserId)) {
+          return sendServiceError(res, 400, {
+            errorCode: 'VALIDATION_REQUIRED',
+            messageUser: 'userId không hợp lệ',
+            message: 'userId invalid',
+          });
+        }
+        const data = await getPersonWeekCapacity({
+          organizationId,
+          userId: targetUserId,
+          weekStart,
+          projectId: req.query.projectId || null,
+          actorUserId: userId,
+          deprecatedView: view === 'forecast' ? 'forecast' : null,
         });
+        return res.json({ success: true, data });
       }
-      const data = await getUserForecastCapacity({
-        organizationId,
-        userId: targetUserId,
-        weekKey: req.query.weekKey || null,
-        projectId: req.query.projectId || null,
+      if (view === 'execution') {
+        const data = await listOrgPersonWeekCapacities({
+          organizationId,
+          weekStart,
+          actorUserId: userId,
+          limit: req.query.limit,
+        });
+        return res.json({ success: true, data });
+      }
+      return sendServiceError(res, 400, {
+        errorCode: 'VALIDATION_REQUIRED',
+        messageUser: 'userId là bắt buộc khi view=forecast',
+        message: 'userId required for view=forecast',
       });
-      return res.json({ success: true, data });
     }
     const data = await getDepartmentCapacity({
       organizationId,
       departmentIds: parseDeptIds(req.query.departmentIds),
       asOf: req.query.asOf,
+      weekStart: req.query.weekStart || req.query.weekKey || req.query.asOf,
       actorUserId: userId,
     });
     return res.json({ success: true, data });

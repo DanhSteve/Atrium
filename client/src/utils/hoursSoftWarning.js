@@ -5,7 +5,11 @@ export function isHoursSoftWarning(errorLike) {
   const data = errorLike?.data || errorLike?.response?.data || {};
   const code = String(data?.errorCode || data?.code || '').trim();
   const status = errorLike?.status || errorLike?.response?.status || null;
-  return code === 'HOURS_SOFT_WARNING' || (status === 409 && code.includes('HOURS_SOFT'));
+  return (
+    code === 'HOURS_SOFT_WARNING' ||
+    code === 'AVAILABLE_CAPACITY_EXCEEDED' ||
+    (status === 409 && (code.includes('HOURS_SOFT') || code.includes('AVAILABLE_CAPACITY')))
+  );
 }
 
 export function buildHoursWarnMessage(meta, t, name) {

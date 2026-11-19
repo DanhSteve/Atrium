@@ -1844,6 +1844,14 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     listId: card.listId,
     status: card.status,
     ownerTeamId: card.ownerTeamId,
+    _id: card._id,
+    organizationId: card.organizationId || board?.organizationId,
+    projectId: card.projectId || board?.projectId,
+    assigneeId: card.assigneeId,
+    estimateHours: card.estimateHours,
+    startDate: card.startDate,
+    dueDate: card.dueDate,
+    completedAt: card.completedAt,
   };
 
   const caps = await resolveBoardCapabilities(userId, board);
@@ -2073,6 +2081,21 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
   }
   await card.save();
   const moved = card.toObject();
+  if (String(fromStatusKey) !== String(moved.status || '')) {
+    try {
+      const { onTaskStatusChange } = require('./effortRelease/effortReleaseHooks');
+      void onTaskStatusChange({
+        beforeTask: { ...beforeMove, status: fromStatusKey },
+        afterTask: {
+          ...moved,
+          organizationId: moved.organizationId || board.organizationId,
+          projectId: moved.projectId || board.projectId,
+        },
+      });
+    } catch (err) {
+      logger.warn('[effortRelease] moveCard hook failed: %s', err?.message || err);
+    }
+  }
   const becameDoneOnMove =
     isDoneLikeStatus(moved.status) && !isDoneLikeStatus(fromStatusKey);
   if (becameDoneOnMove) {
@@ -2473,6 +2496,18 @@ async function updateCard({
     { returnDocument: 'after', runValidators: true }
   );
   const out = updated?.toObject ? updated.toObject() : updated;
+
+  try {
+    const { onTaskUpdated } = require('./effortRelease/effortReleaseHooks');
+    const beforeDoc = card.toObject ? card.toObject() : card;
+    void onTaskUpdated({
+      beforeTask: beforeDoc,
+      afterTask: out || beforeDoc,
+      changedFields: Object.keys(next),
+    });
+  } catch (err) {
+    logger.warn('[effortRelease] updateCard hook failed: %s', err?.message || err);
+  }
 
   if (assigneeChanged && board.projectId) {
     try {

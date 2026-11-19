@@ -77,7 +77,7 @@ export default function VoiceMeetingTile({
         <video
           autoPlay
           playsInline
-          muted={Boolean(videoRef)}
+          muted
           ref={(node) => {
             if (videoRef && typeof videoRef === 'object' && 'current' in videoRef) {
               videoRef.current = node;

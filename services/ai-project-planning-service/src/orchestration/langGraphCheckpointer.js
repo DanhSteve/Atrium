@@ -15,9 +15,10 @@ let cachedProbe = null;
 let cachedMongo = null;
 let cachedMongoUri = null;
 
-/** Minutes. RedisSaver stores seconds as defaultTTL * 60. Drops abandoned checkpoints. */
-const CHECKPOINT_TTL_MINUTES = 60 * 24 * 7;
-const CHECKPOINT_TTL_SECONDS = CHECKPOINT_TTL_MINUTES * 60;
+/** Minutes. RedisSaver stores seconds as defaultTTL * 60. redis-lg checkpoints expire after 1 day. */
+const CHECKPOINT_TTL_MINUTES = 60 * 24;
+/** Seconds. Atlas checkpointer stays 7 days; redis-lg is the 1-day store. */
+const MONGO_CHECKPOINT_TTL_SECONDS = 60 * 60 * 24 * 7;
 const DEFAULT_CHECKPOINT_DB = 'ai_project_planning_db';
 const LG_CHECKPOINT_COLLECTION = 'lg_checkpoints';
 const LG_CHECKPOINT_WRITES_COLLECTION = 'lg_checkpoint_writes';
@@ -94,7 +95,7 @@ async function openMongoCheckpointer(target) {
     dbName: target.dbName,
     checkpointCollectionName: LG_CHECKPOINT_COLLECTION,
     checkpointWritesCollectionName: LG_CHECKPOINT_WRITES_COLLECTION,
-    ttl: CHECKPOINT_TTL_SECONDS,
+    ttl: MONGO_CHECKPOINT_TTL_SECONDS,
   });
   const setupErrors = await saver.setup();
   if (setupErrors.length) {

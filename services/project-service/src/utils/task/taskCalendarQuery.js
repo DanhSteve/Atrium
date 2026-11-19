@@ -65,13 +65,15 @@ function buildCalendarOverlapClause(from, to) {
 }
 
 /**
- * @param {{ userId: string, organizationId?: string|null, visibilityFilter?: object|null, from: Date, to: Date }} opts
+ * @param {{ userId: string, organizationId?: string|null, projectId?: string|null, visibilityFilter?: object|null, from: Date, to: Date }} opts
  */
 function buildCalendarTaskFilter(opts) {
   const userId = String(opts.userId || '').trim();
   const from = opts.from;
   const to = opts.to;
   const parts = [{ isActive: true }, buildCalendarAssigneeClause(userId), buildCalendarOverlapClause(from, to)];
+  const projectId = String(opts.projectId || '').trim();
+  if (projectId) parts.push({ projectId });
 
   if (opts.organizationId) {
     parts.push({ organizationId: String(opts.organizationId) });

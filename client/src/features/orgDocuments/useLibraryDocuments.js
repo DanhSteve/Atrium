@@ -7,10 +7,11 @@ import { getResolvedBearerToken } from '../../utils/tokenStorage';
 import { useAppStrings } from '../../locales/appStrings';
 import { mapLibraryDocumentToOrgFile, unwrapApiPayload } from './orgDocumentUtils';
 
-async function fetchLibraryDocuments({ organizationId, projectId }) {
+async function fetchLibraryDocuments({ organizationId, projectId, uploadedBy }) {
   const params = { limit: 100 };
   if (organizationId) params.organizationId = organizationId;
   if (projectId) params.projectId = projectId;
+  if (uploadedBy) params.uploadedBy = uploadedBy;
   const response = await api.get('/documents', { params });
   const body = unwrapApiPayload(response?.data ?? response);
   const inner = body?.data ?? body;
@@ -23,17 +24,24 @@ async function fetchLibraryDocuments({ organizationId, projectId }) {
 export function useLibraryDocuments({
   organizationId = '',
   projectId = '',
+  uploadedBy = '',
   enabled: enabledProp = true,
 } = {}) {
   const { t, locale } = useAppStrings();
   const { isAuthenticated, loading: authLoading } = useAuth();
   const orgId = String(organizationId || '').trim();
   const pid = String(projectId || '').trim();
+  const ownerId = String(uploadedBy || '').trim();
   const authReady = Boolean(getResolvedBearerToken());
 
   const query = useQuery({
-    queryKey: [...queryKeys.org.libraryDocuments(orgId, pid), authReady ? 'auth' : 'anon'],
-    queryFn: () => fetchLibraryDocuments({ organizationId: orgId, projectId: pid }),
+    queryKey: [
+      ...queryKeys.org.libraryDocuments(orgId, pid),
+      ownerId || 'any-owner',
+      authReady ? 'auth' : 'anon',
+    ],
+    queryFn: () =>
+      fetchLibraryDocuments({ organizationId: orgId, projectId: pid, uploadedBy: ownerId }),
     enabled: enabledProp && !authLoading && isAuthenticated && authReady,
     staleTime: STALE_TIME_ORGS_MS,
     retry: (failureCount, error) => {

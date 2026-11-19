@@ -1,4 +1,6 @@
 const MeetingEvent = require('../models/MeetingEvent');
+const ProjectMembership = require('../models/ProjectMembership');
+const { buildRelatedMeetingFilter } = require('../utils/project/collabVisibility');
 const MeetingChangeHistory = require('../models/MeetingChangeHistory');
 const MeetingRecurrenceRule = require('../models/MeetingRecurrenceRule');
 const MeetingPlan = require('../models/MeetingPlan');
@@ -211,10 +213,29 @@ async function checkSoftConflicts({ organizationId, event, excludeEventId = null
   return conflicts;
 }
 
-async function listEvents({ userId, projectId, view = 'summary' }) {
-  await assertProject(projectId);
-  await assertPerm(userId, projectId, 'meeting:view');
-  const rows = await MeetingEvent.find({ projectId }).sort({ startAt: 1 }).lean();
+/** Thành viên dự án (hoặc người tạo dự án) — không cần meeting:view. */
+async function assertProjectCalendarReader(userId, projectId) {
+  const project = await assertProject(projectId);
+  if (String(project.createdBy || '') === String(userId || '')) return project;
+  const member = await ProjectMembership.exists({ projectId, userId });
+  if (!member) {
+    const err = new Error('Forbidden');
+    err.statusCode = 403;
+    throw err;
+  }
+  return project;
+}
+
+async function listEvents({ userId, projectId, view = 'summary', audience = 'all' }) {
+  const related = audience === 'related';
+  if (related) {
+    await assertProjectCalendarReader(userId, projectId);
+  } else {
+    await assertProject(projectId);
+    await assertPerm(userId, projectId, 'meeting:view');
+  }
+  const filter = related ? buildRelatedMeetingFilter(projectId, userId) : { projectId };
+  const rows = await MeetingEvent.find(filter).sort({ startAt: 1 }).lean();
   const out = rows.map((r) => serializeEvent(r));
   if (view === 'full') {
     for (const ev of out) {

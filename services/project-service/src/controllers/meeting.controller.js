@@ -84,6 +84,7 @@ async function listMeetings(req, res) {
       userId: asUserId(req),
       projectId: projectIdOf(req),
       view: req.query.view === 'full' ? 'full' : 'summary',
+      audience: 'related',
     });
     return res.json({ success: true, data });
   } catch (err) {

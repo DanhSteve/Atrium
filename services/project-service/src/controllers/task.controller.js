@@ -297,9 +297,14 @@ class TaskController {
     });
         }
 
+        const projectIdRaw = String(first(q.projectId) || '').trim();
+        if (projectIdRaw && !mongoose.isValidObjectId(projectIdRaw)) {
+          return taskValidation(res, 'projectId must be a valid id', 'VALIDATION_INVALID_ID');
+        }
         const filter = buildCalendarTaskFilter({
           userId,
           organizationId: orgId,
+          projectId: projectIdRaw,
           visibilityFilter,
           from,
           to,

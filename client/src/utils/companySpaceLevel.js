@@ -32,9 +32,36 @@ function unitId(row) {
   return String(row).trim();
 }
 
+const OPAQUE_OBJECT_ID = /^[a-f0-9]{24}$/i;
+
+export function isOpaqueObjectId(value) {
+  return OPAQUE_OBJECT_ID.test(String(value || '').trim());
+}
+
 function unitName(row) {
   if (!row || typeof row !== 'object') return '';
   return String(row.name || row.title || '').trim();
+}
+
+/** Tên hiển thị — bỏ ObjectId (id bị gắn nhầm vào field name). */
+function humanUnitName(row) {
+  const name = unitName(row);
+  if (!name || isOpaqueObjectId(name)) return '';
+  return name;
+}
+
+function placementDisplayName(shell, kind, id) {
+  const placement = shell?.placement;
+  if (!placement || !id) return '';
+  const same =
+    kind === 'department'
+      ? String(placement.departmentId || '') === id
+      : String(placement.teamId || '') === id;
+  if (!same) return '';
+  const name = String(
+    kind === 'department' ? placement.departmentName : placement.teamName || ''
+  ).trim();
+  return name && !isOpaqueObjectId(name) ? name : '';
 }
 
 /**
@@ -80,7 +107,7 @@ export function listMyTeamsFromShell(shell, departmentId = '') {
             seen.add(id);
             out.push({
               id,
-              name: unitName(team) || id,
+              name: humanUnitName(team) || placementDisplayName(shell, 'team', id) || id,
               departmentId: deptId || deptFilter,
             });
           }
@@ -100,7 +127,7 @@ export function listMyTeamsFromShell(shell, departmentId = '') {
       seen.add(id);
       out.push({
         id,
-        name: unitName(team) || id,
+        name: humanUnitName(team) || placementDisplayName(shell, 'team', id) || id,
         departmentId: teamDept || deptFilter,
       });
     }
@@ -114,7 +141,11 @@ export function listMyTeamsFromShell(shell, departmentId = '') {
       // without tree info we cannot prove dept membership; still include when no dept filter mismatch possible
     }
     seen.add(id);
-    out.push({ id, name: id, departmentId: deptFilter });
+    out.push({
+      id,
+      name: placementDisplayName(shell, 'team', id) || id,
+      departmentId: deptFilter,
+    });
   }
 
   return out;
@@ -125,7 +156,7 @@ export function resolveDepartmentLabel(shell, departmentId) {
   if (!id) return '';
   const structure = shell?.structureSummary || shell?.structure || null;
   const dept = flattenOrgStructureDepartments(structure).find((d) => unitId(d) === id);
-  return unitName(dept) || id;
+  return humanUnitName(dept) || placementDisplayName(shell, 'department', id) || unitName(dept) || id;
 }
 
 export function resolveTeamLabel(shell, teamId) {
@@ -133,7 +164,7 @@ export function resolveTeamLabel(shell, teamId) {
   if (!id) return '';
   const structure = shell?.structureSummary || shell?.structure || null;
   const team = flattenOrgStructureTeams(structure).find((t) => unitId(t) === id);
-  return unitName(team) || id;
+  return humanUnitName(team) || placementDisplayName(shell, 'team', id) || unitName(team) || id;
 }
 
 /**

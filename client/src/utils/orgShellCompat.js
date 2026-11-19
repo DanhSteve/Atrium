@@ -67,7 +67,24 @@ export function navNodesToBranches(nodes = []) {
 }
 
 /**
- * @param {{ profile?: object|null, structureNav?: Array|null, structureFull?: object|null, access?: object|null, taskWorkspaceScope?: object|null, badges?: object|null }} args
+ * GET /organizations/:id/structure trả `{ branches, ... }`.
+ * `view=nav` không đổi shape phía server — một số caller cũ vẫn gửi adjacency list phẳng.
+ * @param {Array|object|null|undefined} input
+ * @returns {object|null}
+ */
+export function asStructureSummary(input) {
+  if (!input) return null;
+  if (Array.isArray(input)) {
+    return { branches: navNodesToBranches(input) };
+  }
+  if (typeof input === 'object' && Array.isArray(input.branches)) {
+    return input;
+  }
+  return null;
+}
+
+/**
+ * @param {{ profile?: object|null, structureNav?: Array|object|null, structureFull?: object|null, access?: object|null, taskWorkspaceScope?: object|null, badges?: object|null }} args
  */
 export function toShellCompat({
   profile = null,
@@ -78,11 +95,7 @@ export function toShellCompat({
   badges = null,
 } = {}) {
   const scope = profile?.scope || access?.scope || {};
-  const structureSummary =
-    structureFull ||
-    (Array.isArray(structureNav)
-      ? { branches: navNodesToBranches(structureNav) }
-      : null);
+  const structureSummary = asStructureSummary(structureFull) || asStructureSummary(structureNav);
 
   const organization = {
     id: profile?.organization?.id || '',

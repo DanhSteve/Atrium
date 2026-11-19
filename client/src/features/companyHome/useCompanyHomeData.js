@@ -43,9 +43,7 @@ export function useCompanyHomeData() {
     () =>
       toShellCompat({
         profile: profileQuery.data || null,
-        structureNav: Array.isArray(structureNavQuery.data)
-          ? structureNavQuery.data
-          : null,
+        structureNav: structureNavQuery.data || null,
       }),
     [profileQuery.data, structureNavQuery.data]
   );

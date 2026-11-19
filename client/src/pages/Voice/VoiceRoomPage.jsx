@@ -859,7 +859,7 @@ function VoiceRoomPage({ suiteLayout = false } = {}) {
         const navNodes = structureRes?.data?.data ?? structureRes?.data ?? structureRes;
         const shell = toShellCompat({
           profile,
-          structureNav: Array.isArray(navNodes) ? navNodes : null,
+          structureNav: navNodes || null,
         });
         const scope = parseMembershipScopeFromAccess(shell?.access?.scope);
         const notifyUnits = resolveMyMeetingNotifyUnits({

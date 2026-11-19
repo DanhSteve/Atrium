@@ -1,6 +1,7 @@
 /**
  * Agent Core — LangGraph checkpointer factory (RULE-LG-CP-01 SoT).
- * Prefer RedisSaver when Redis has RedisJSON (JSON.SET).
+ * Prefer MongoDBSaver on the service Atlas URI (same cluster as other services).
+ * Else RedisSaver when Redis has RedisJSON (JSON.SET).
  * Plain redis:7-alpine → MemorySaver (explicit AGENT_CORE_LG_MEMORY=1 to silence warn).
  * checkpoint saveCheckpoint is telemetry/projection only — not phase resume SoT.
  * When AGENT_CORE_HITL_INTERRUPT=1, callers must assertDurableCheckpointerForInRunHitl.
@@ -11,9 +12,15 @@ const { MemorySaver } = require('@langchain/langgraph');
 let cachedRedis = null;
 let cachedRedisUrl = null;
 let cachedProbe = null;
+let cachedMongo = null;
+let cachedMongoUri = null;
 
 /** Minutes. RedisSaver stores seconds as defaultTTL * 60. Drops abandoned checkpoints. */
 const CHECKPOINT_TTL_MINUTES = 60 * 24 * 7;
+const CHECKPOINT_TTL_SECONDS = CHECKPOINT_TTL_MINUTES * 60;
+const DEFAULT_CHECKPOINT_DB = 'ai_project_planning_db';
+const LG_CHECKPOINT_COLLECTION = 'lg_checkpoints';
+const LG_CHECKPOINT_WRITES_COLLECTION = 'lg_checkpoint_writes';
 
 /**
  * node-redis crashes the process when 'error' has no listener.
@@ -57,6 +64,47 @@ function redisUrlFromEnv(env = process.env) {
     return `redis://:${encodeURIComponent(pass)}@${host}:${port}`;
   }
   return `redis://${host}:${port}`;
+}
+
+/**
+ * Same URI order as server.js. Database name is the path on that URI
+ * (ai_project_planning_db on the shared Atlas cluster).
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ uri: string, dbName: string }|null}
+ */
+function mongoCheckpointTarget(env = process.env) {
+  const uri = String(
+    env.AI_PROJECT_PLANNING_MONGODB_URI || env.MONGODB_URI || ''
+  ).trim();
+  if (!uri) return null;
+  const match = uri.match(/mongodb(?:\+srv)?:\/\/[^/]+\/([^/?]+)/i);
+  const dbName = match && match[1] ? decodeURIComponent(match[1]) : DEFAULT_CHECKPOINT_DB;
+  return { uri, dbName };
+}
+
+async function openMongoCheckpointer(target) {
+  if (cachedMongo && cachedMongoUri === target.uri) {
+    return { checkpointer: cachedMongo, kind: 'mongodb' };
+  }
+  const { MongoClient } = require('mongodb');
+  const { MongoDBSaver } = require('@langchain/langgraph-checkpoint-mongodb');
+  const client = new MongoClient(target.uri, { serverSelectionTimeoutMS: 10000 });
+  const saver = new MongoDBSaver({
+    client,
+    dbName: target.dbName,
+    checkpointCollectionName: LG_CHECKPOINT_COLLECTION,
+    checkpointWritesCollectionName: LG_CHECKPOINT_WRITES_COLLECTION,
+    ttl: CHECKPOINT_TTL_SECONDS,
+  });
+  const setupErrors = await saver.setup();
+  if (setupErrors.length) {
+    await client.close().catch(() => {});
+    throw setupErrors[0];
+  }
+  cachedMongo = saver;
+  cachedMongoUri = target.uri;
+  console.info('[agent_core] checkpointer=mongodb db=%s', target.dbName);
+  return { checkpointer: saver, kind: 'mongodb' };
 }
 
 function preferMemory(env = process.env) {
@@ -115,13 +163,18 @@ function unwrapCheckpointer(value) {
 
 /**
  * @param {{ env?: NodeJS.ProcessEnv, forceMemory?: boolean }} [opts]
- * @returns {Promise<{ checkpointer: object, kind: 'redis'|'memory' }>}
+ * @returns {Promise<{ checkpointer: object, kind: 'mongodb'|'redis'|'memory' }>}
  */
 async function getLangGraphCheckpointer(opts = {}) {
   const env = opts.env || process.env;
   if (opts.forceMemory || preferMemory(env)) {
     console.info('[agent_core] checkpointer=memory (AGENT_CORE_LG_MEMORY or force)');
     return { checkpointer: new MemorySaver(), kind: 'memory' };
+  }
+
+  const mongo = mongoCheckpointTarget(env);
+  if (mongo) {
+    return openMongoCheckpointer(mongo);
   }
 
   try {
@@ -161,6 +214,8 @@ function _resetLangGraphCheckpointerCacheForTests() {
   cachedRedis = null;
   cachedRedisUrl = null;
   cachedProbe = null;
+  cachedMongo = null;
+  cachedMongoUri = null;
 }
 
 module.exports = {
@@ -169,6 +224,7 @@ module.exports = {
   redisUrlFromEnv,
   probeRedisJsonSupport,
   preferMemory,
+  mongoCheckpointTarget,
   bindRedisSaverErrorHandler,
   CHECKPOINT_TTL_MINUTES,
   _resetLangGraphCheckpointerCacheForTests,

@@ -1,6 +1,6 @@
 /**
  * Hybrid HITL — durable checkpointer required when in-run interrupt is on.
- * No Postgres: Redis + RedisJSON only (see docs/ai-project/hybrid-hitl-langgraph.md).
+ * Allowed: MongoDB Atlas (`mongodb`) or Redis Stack (`redis`). MemorySaver is not.
  */
 
 const { isHitlInterruptEnabled } = require('./hitlInterrupt');
@@ -12,9 +12,9 @@ const { isHitlInterruptEnabled } = require('./hitlInterrupt');
 function assertDurableCheckpointerForInRunHitl({ kind, env = process.env } = {}) {
   if (!isHitlInterruptEnabled(env)) return { ok: true, skipped: true };
   const k = String(kind || '').trim().toLowerCase();
-  if (k === 'redis') return { ok: true, skipped: false };
+  if (k === 'redis' || k === 'mongodb') return { ok: true, skipped: false };
   const err = new Error(
-    'In-run HITL (AGENT_CORE_HITL_INTERRUPT) requires durable Redis+RedisJSON checkpointer — MemorySaver / AGENT_CORE_LG_MEMORY=1 is not allowed'
+    'In-run HITL (AGENT_CORE_HITL_INTERRUPT) requires a durable checkpointer (MongoDB Atlas or Redis+RedisJSON) — MemorySaver / AGENT_CORE_LG_MEMORY=1 is not allowed'
   );
   err.code = 'HITL_CHECKPOINTER_NOT_DURABLE';
   throw err;

@@ -22,6 +22,7 @@ const { fetchUserRolesInOrg } = require('../utils/orgRoles');
 const {
   resolveMemberDirectoryAccess,
   directoryAllowsDepartmentQuery,
+  directoryDepartmentAllowIds,
   memberInDirectoryUnits,
 } = require('../utils/memberDirectoryAccess');
 const jwt = require('jsonwebtoken');
@@ -81,6 +82,7 @@ const crypto = require('crypto');
 const {
   attachPlacementFromStructure,
   buildDepartmentRoster,
+  findPlacementByStructureMembers,
 } = require('../services/structurePlacement.service');
 // Không log JWT/link mời đầy đủ — production nên dùng HTTPS cho FRONTEND_URL.
 const ALLOWED_ROLES = ['owner', 'admin', 'hr', 'member'];
@@ -320,8 +322,20 @@ async function listMembersForOrg(req) {
   const departmentIdQuery = String(req.query?.departmentId || '').trim();
   if (departmentIdQuery) {
     const lookup = await resolveDepartmentRosterLookup(orgId, departmentIdQuery);
-    const extraAllowed =
+    const assignmentIds =
       directoryAccess.mode === 'assignment' ? await assignmentScopeIds(orgId, userId) : [];
+    const place =
+      directoryAccess.mode === 'all'
+        ? null
+        : await findPlacementByStructureMembers(orgId, userId);
+    const placementDepartmentIds = [
+      ...(place?.departmentIds || []),
+      place?.primaryDepartmentId,
+    ];
+    const extraAllowed = directoryDepartmentAllowIds(directoryAccess, {
+      assignmentIds,
+      placementDepartmentIds,
+    });
     if (!directoryAllowsDepartmentQuery(directoryAccess, lookup.lookupIds, extraAllowed)) {
       return [];
     }

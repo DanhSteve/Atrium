@@ -42,12 +42,12 @@ export async function loadCompanyColleagues(orgId, currentUserId, options = {}) 
   });
 
   const me = String(currentUserId || '').trim();
+  // Org-service đã cắt roster theo departmentId. Không so lại id phòng trên client:
+  // response đóng dấu Department._id (legacy) trong khi shell có thể gửi id OU đã resolve.
   const list = enriched
     .filter((row) => {
       const uid = String(row.userId || memberUserId(row.raw) || '').trim();
-      if (!uid || uid === me) return false;
-      const dept = memberDepartmentId(row) || optionDeptId;
-      return String(dept) === optionDeptId;
+      return Boolean(uid) && uid !== me;
     })
     .map((row) => ({
       userId: String(row.userId),

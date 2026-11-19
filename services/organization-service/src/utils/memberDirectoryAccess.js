@@ -81,6 +81,32 @@ function directoryAllowsDepartmentQuery(access, requestedIds = [], extraAllowedI
   return requested.some((id) => allowed.has(id));
 }
 
+/**
+ * Id được phép truyền `?departmentId=` khi mode không phải org-wide.
+ * People Graph (`Department.members`) phải nằm trong allow-list: role Thành viên
+ * không có `user.view` nên mode = assignment, trong khi shell vẫn có phòng từ placement.
+ * Không thêm placement vào mode `all` — mode đó đã mở mọi phòng.
+ */
+function directoryDepartmentAllowIds(
+  access,
+  { assignmentIds = [], placementDepartmentIds = [] } = {}
+) {
+  const mode = access?.mode || 'assignment';
+  if (mode === 'all') return [];
+  const ids = [];
+  if (mode === 'assignment') {
+    for (const id of assignmentIds || []) {
+      const s = String(id || '').trim();
+      if (s) ids.push(s);
+    }
+  }
+  for (const id of placementDepartmentIds || []) {
+    const s = String(id || '').trim();
+    if (s) ids.push(s);
+  }
+  return ids;
+}
+
 function memberInDirectoryUnits(member, access, viewerUserId) {
   const uid = String(member?.user?._id || member?.user || member?.userId || '');
   if (uid && uid === String(viewerUserId || '')) return true;
@@ -99,5 +125,6 @@ module.exports = {
   roleGrantsUserView,
   resolveMemberDirectoryAccess,
   directoryAllowsDepartmentQuery,
+  directoryDepartmentAllowIds,
   memberInDirectoryUnits,
 };

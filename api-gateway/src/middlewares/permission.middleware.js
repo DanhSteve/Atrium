@@ -8,6 +8,7 @@ const {
   isTaskAuthBypassRoute,
   isDownstreamAuthorizedRoute,
   isSelfRoleReadRequest,
+  isSelfDocumentLibraryRead,
   isOrgRoleCatalogRead,
   isRbacV2CatalogRead,
   isDelegatedUserRoleRead,
@@ -151,6 +152,7 @@ const permissionMiddleware = async (req, res, next) => {
     // Role CRUD/assign: ủy quyền xuống role-service (gateway không parse JSON body → không lấy được serverId từ body).
     if (
       isSelfRoleReadRequest(req, action) ||
+      isSelfDocumentLibraryRead(req, action) ||
       isOrgRoleCatalogRead(req, action) ||
       isRbacV2CatalogRead(req, action) ||
       isDelegatedUserRoleRead(req, action) ||

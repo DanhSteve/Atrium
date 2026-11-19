@@ -27,8 +27,7 @@ function packSprintRepairContext({ facts = {}, allocationProposal = null, alloca
 
   const prevSprints = asArray(allocationProposal?.sprints).map((row) => ({
     id: String(row?.id || '').trim(),
-    goal: clip(row?.goal, 120),
-    pbiIds: asArray(row?.pbiIds).map(String).slice(0, 40),
+    taskIds: asArray(row?.taskIds).map(String).slice(0, 40),
   }));
 
   return {
@@ -36,7 +35,7 @@ function packSprintRepairContext({ facts = {}, allocationProposal = null, alloca
     PREVIOUS_PROPOSAL: { sprints: prevSprints },
     CONSTRAINTS_HINT: {
       sprintIds: facts.allowLists?.sprintIds || [],
-      pbiIds: facts.allowLists?.pbiIds || [],
+      taskIds: facts.allowLists?.taskIds || [],
       capacityEvidence: facts.capacityEvidence || null,
       dependencyEvidence: facts.dependencyEvidence || null,
     },

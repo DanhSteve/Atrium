@@ -72,6 +72,41 @@ function leavesUnder(storyId, byParent) {
   return leaves;
 }
 
+function businessGoalsOf(pack) {
+  return asArray(pack?.businessGoals)
+    .map((goal, index) => {
+      const id = String(goal?.id || goal?.externalId || goal?.bgId || '').trim();
+      const name = String(goal?.name || goal?.title || '').trim();
+      if (!name) return null;
+      return { id: id || `BG-${index + 1}`, name };
+    })
+    .filter(Boolean);
+}
+
+function collectWorkItems(tasks, storyById) {
+  const items = [];
+  for (const task of tasks) {
+    if (!isLeaf(task)) continue;
+    const id = idOf(task);
+    if (!id) continue;
+    const parentId = String(task.parentId || task.parentStoryId || '').trim();
+    const story = parentId ? storyById.get(parentId) : null;
+    const fromTask = asArray(task.sourceBgIds).map(String).filter(Boolean);
+    const fromStory = asArray(story?.sourceBgIds).map(String).filter(Boolean);
+    const hours = task?.effortHours;
+    items.push({
+      id,
+      name: String(task.name || task.title || id).trim(),
+      storyId: story ? idOf(story) : parentId || null,
+      sourceFrIds: asArray(task.sourceFrIds).map(String).filter(Boolean),
+      sourceBgIds: fromTask.length ? fromTask : fromStory,
+      effortHours:
+        hours == null || hours === '' || !Number.isFinite(Number(hours)) ? null : Number(hours),
+    });
+  }
+  return items;
+}
+
 function storiesOf(container) {
   const backlog = asArray(container?.planning?.backlog?.stories);
   if (backlog.length) return backlog.filter((row) => row && idOf(row));
@@ -269,7 +304,6 @@ function buildSprintFacts({ container = {}, pack = {} } = {}) {
         sprintId: sprintOfTask.get(taskId)?.sprintId || null,
       };
     });
-    const missingEffort = tasksBrief.some((row) => row.effortHours == null);
     const engineSprintIndexes = [
       ...new Set(
         tasksBrief
@@ -281,8 +315,8 @@ function buildSprintFacts({ container = {}, pack = {} } = {}) {
       id: storyId,
       title: String(story.name || story.title || storyId),
       priority: story.priority ? String(story.priority) : frPriority(pack, story.sourceFrIds),
-      assignable: tasksBrief.length > 0 && !missingEffort,
-      blockedReason: !tasksBrief.length ? 'not_ready' : missingEffort ? 'missing_effort' : null,
+      assignable: tasksBrief.length > 0,
+      blockedReason: !tasksBrief.length ? 'not_ready' : null,
       tasks: tasksBrief,
       engineSprintIndexes,
     };
@@ -317,11 +351,31 @@ function buildSprintFacts({ container = {}, pack = {} } = {}) {
     };
   });
 
+  const storyById = new Map();
+  for (const story of storiesOf(container)) {
+    const sid = idOf(story);
+    if (sid) storyById.set(sid, story);
+  }
+  for (const task of tasks) {
+    if (!isStory(task)) continue;
+    const sid = idOf(task);
+    if (sid && !storyById.has(sid)) storyById.set(sid, task);
+  }
+  const workItems = collectWorkItems(tasks, storyById);
+  const businessGoals = businessGoalsOf(pack);
+  const releases = asArray(schedulePlan.releases)
+    .map((release) => ({
+      id: idOf(release),
+      name: release.name || idOf(release),
+      sprintIds: asArray(release.sprintIds).map(String).filter(Boolean),
+    }))
+    .filter((release) => release.id);
+
   const missingSlots = [];
   if (!sprintFacts.some((sprint) => sprint.startDate && sprint.endDate)) {
     missingSlots.push('upstream.scheduleWindows');
   }
-  if (!pbis.length) missingSlots.push('upstream.pbis');
+  if (!workItems.length) missingSlots.push('upstream.tasks');
 
   // Capacity is soft for prepare: LLM still proposes; validate may return insufficient_data.
   const capacityEvidence = resolveCapacityEvidence(
@@ -357,7 +411,15 @@ function buildSprintFacts({ container = {}, pack = {} } = {}) {
   if (dependencyEvidence === 'not_analyzed') {
     openQuestions.push({
       code: 'insufficient_dependency_evidence',
-      message: 'Chưa có kết quả phân tích dependency đã xác nhận.',
+      message: 'Chưa có kết quả phân tích dependency đã xác nhận. Task vẫn được xếp; thứ tự chưa kiểm được.',
+    });
+  }
+  const missingEffortIds = workItems.filter((item) => item.effortHours == null).map((item) => item.id);
+  if (missingEffortIds.length) {
+    openQuestions.push({
+      code: 'missing_effort',
+      message: 'Một số task chưa có effortHours. Vẫn xếp vào sprint; công sức của task đó tính 0.',
+      taskIds: missingEffortIds.slice(0, 20),
     });
   }
 
@@ -373,8 +435,12 @@ function buildSprintFacts({ container = {}, pack = {} } = {}) {
     allowLists: {
       sprintIds: sprintFacts.map((sprint) => sprint.id),
       pbiIds: pbis.filter((pbi) => pbi.assignable).map((pbi) => pbi.id),
+      taskIds: workItems.map((item) => item.id),
     },
     pbis,
+    workItems,
+    businessGoals,
+    releases,
     sprints: sprintFacts,
     edges,
     capacity: capacityPlan
@@ -395,35 +461,44 @@ function buildSprintFacts({ container = {}, pack = {} } = {}) {
  * Slim FACTS for LLM propose / repair — no invent capacity numbers to rewrite.
  */
 function buildLlmSprintFacts(facts = {}) {
+  const releaseOfSprint = new Map();
+  for (const release of asArray(facts.releases)) {
+    for (const sprintId of asArray(release.sprintIds)) {
+      releaseOfSprint.set(String(sprintId), release.id);
+    }
+  }
   return {
-    timeboxNote: 'startDate/endDate are fixed Scrum timeboxes. Do not extend them.',
+    note: 'Business goals, sprint windows, and tasks already exist. Assign task ids only. Do not rewrite goals.',
     capacityEvidence: facts.capacityEvidence || null,
     dependencyEvidence: facts.dependencyEvidence || null,
+    businessGoals: asArray(facts.businessGoals).map((goal) => ({
+      id: goal.id,
+      name: goal.name,
+    })),
+    releases: asArray(facts.releases).map((release) => ({
+      id: release.id,
+      sprintIds: release.sprintIds,
+    })),
     sprints: asArray(facts.sprints).map((sprint) => ({
       id: sprint.id,
       startDate: sprint.startDate,
       endDate: sprint.endDate,
+      releaseId: releaseOfSprint.get(String(sprint.id)) || null,
       sprintLengthDays: sprint.sprintLengthDays,
       capacityHours: sprint.capacityHours,
     })),
-    pbis: asArray(facts.pbis).map((pbi) => ({
-      id: pbi.id,
-      title: pbi.title,
-      priority: pbi.priority,
-      assignable: pbi.assignable,
-      blockedReason: pbi.blockedReason,
-      effortHours: asArray(pbi.tasks).reduce((sum, t) => {
-        const h = Number(t?.effortHours);
-        return sum + (Number.isFinite(h) && h > 0 ? h : 0);
-      }, 0),
-      taskCount: asArray(pbi.tasks).length,
-      // Leaf ids for awareness — tool still expands; LLM must not invent tasks
-      leafTaskIds: asArray(pbi.tasks).map((t) => t.id).slice(0, 30),
+    tasks: asArray(facts.workItems).map((task) => ({
+      id: task.id,
+      name: task.name,
+      storyId: task.storyId,
+      sourceBgIds: task.sourceBgIds,
+      sourceFrIds: task.sourceFrIds,
+      effortHours: task.effortHours,
     })),
-    edges: asArray(facts.edges).slice(0, 80).map((e) => ({
-      predecessorTaskId: e.predecessorTaskId,
-      successorTaskId: e.successorTaskId,
-      depType: e.depType || 'FS',
+    edges: asArray(facts.edges).slice(0, 80).map((edge) => ({
+      predecessorTaskId: edge.predecessorTaskId,
+      successorTaskId: edge.successorTaskId,
+      depType: edge.depType || 'FS',
     })),
     capacitySummary: facts.capacity
       ? {

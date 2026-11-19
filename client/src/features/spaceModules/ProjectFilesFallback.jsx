@@ -3,6 +3,7 @@ import { useAppStrings } from '../../locales/appStrings';
 import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
 import { projectAPI } from '../../services/api/projectAPI';
 import { queryKeys } from '../../lib/queryKeys';
+import { useAuth } from '../../context/AuthContext';
 import OrganizationDocumentsWorkspacePanel from '../orgDocuments/OrganizationDocumentsWorkspacePanel';
 import { useLibraryDocuments } from '../orgDocuments/useLibraryDocuments';
 
@@ -13,7 +14,7 @@ function unwrapFiles(res) {
   return [];
 }
 
-function mapProjectAttachmentToFile(row, t) {
+function mapProjectAttachmentToFile(row, t, projectId) {
   const url = String(row?.url || '').trim();
   const name = String(row?.name || url || t('common.untitled') || 'file').trim();
   return {
@@ -24,20 +25,46 @@ function mapProjectAttachmentToFile(row, t) {
     uploadedAt: row?.uploadedAt || null,
     source: 'project_task',
     taskTitle: row?.taskTitle || '',
+    projectId: String(row?.projectId || projectId || '').trim(),
+    documentId: row?.documentId ? String(row.documentId) : '',
   };
 }
 
+function fileDedupeKey(file) {
+  const docId = String(file?.documentId || file?.raw?._id || file?.raw?.id || '').trim();
+  if (docId) return `doc:${docId}`;
+  const url = String(file?.url || '').trim();
+  if (url) return `url:${url}`;
+  return `id:${String(file?.id || '')}`;
+}
+
+function mergeVisibleProjectFiles(libraryFiles, taskFiles) {
+  const seen = new Set();
+  const out = [];
+  for (const file of [...libraryFiles, ...taskFiles]) {
+    const key = fileDedupeKey(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(file);
+  }
+  return out;
+}
+
 /**
- * Kho dự án — library GET /documents?projectId= + tệp đính kèm task (files:view).
+ * Kho dự án — tài liệu mình tải lên, và file trên task mình tham gia.
+ * Không gọi GET /documents của cả dự án (grant file.file.download).
  */
 export default function ProjectFilesFallback({ projectId = '', organizationId = '' } = {}) {
   const { t } = useAppStrings();
+  const { user } = useAuth();
   const pid = String(projectId || '').trim();
   const orgId = String(organizationId || '').trim();
+  const userId = String(user?.id || user?._id || user?.userId || '').trim();
   const libraryQuery = useLibraryDocuments({
     organizationId: orgId,
     projectId: pid,
-    enabled: Boolean(pid),
+    uploadedBy: userId,
+    enabled: Boolean(pid && userId),
   });
 
   const taskFilesQuery = useQuery({
@@ -58,9 +85,9 @@ export default function ProjectFilesFallback({ projectId = '', organizationId = 
         fallback: t('documents.loadFail'),
       })
     : '';
-  const taskFiles = (taskFilesQuery.data || []).map((row) => mapProjectAttachmentToFile(row, t));
+  const taskFiles = (taskFilesQuery.data || []).map((row) => mapProjectAttachmentToFile(row, t, pid));
   const libraryFiles = libraryQuery.files || [];
-  const files = [...libraryFiles, ...taskFiles];
+  const files = mergeVisibleProjectFiles(libraryFiles, taskFiles);
   const loading = libraryQuery.isLoading || taskFilesQuery.isLoading;
   const error =
     libraryError && !files.length

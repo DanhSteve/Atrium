@@ -273,6 +273,8 @@ function buildSprintSecGraph() {
         rawProposal: state.allocationProposal || {},
         pbis: facts.pbis || [],
         allowLists: facts.allowLists || {},
+        workItems: facts.workItems || [],
+        businessGoals: facts.businessGoals || [],
       });
       // Attach capacity from facts/windows onto expanded sprints
       const factById = new Map((facts.sprints || []).map((s) => [String(s.id), s]));
@@ -303,6 +305,7 @@ function buildSprintSecGraph() {
           expanded,
           allocationValidation,
           executionStatus: EXECUTION_STATUS.DRAFT_READY,
+          goalSource: expanded.meta?.goalSource || state.goalSource || GOAL_SOURCE.NONE,
           route: 'finalize',
         };
       }

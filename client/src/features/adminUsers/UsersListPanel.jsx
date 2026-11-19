@@ -48,6 +48,15 @@ import { useAdminActionGate } from '../../hooks/useAdminActionGate';
 import { RBAC_GRANT } from '../../config/rbacUiGrantMap';
 
 const FILTER_SELECT_CLASS = adminFilterSelectClass();
+const LIST_FILTER_NONE = '__none__';
+
+function orgRoleFilterValue(row) {
+  return String(row?.label || '').trim();
+}
+
+function listFilterLocale(locale) {
+  return locale === 'en' ? 'en' : 'vi';
+}
 
 const STATUS_VARIANT = {
   active: 'success',
@@ -214,7 +223,8 @@ export default function UsersListPanel({ orgId }) {
 
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebouncedValue(query, 300);
-  const [roleFilter, setRoleFilter] = useState('');
+  const [orgRoleFilter, setOrgRoleFilter] = useState('');
+  const [positionFilter, setPositionFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [capabilityFilter, setCapabilityFilter] = useState('');
   const [scopeFilter, setScopeFilter] = useState('');
@@ -254,11 +264,24 @@ export default function UsersListPanel({ orgId }) {
     return map;
   }, [members, capabilityOverrides]);
 
-  const activeFilterCount = [roleFilter, statusFilter, capabilityFilter, scopeFilter].filter(Boolean).length;
+  const activeFilterCount = [orgRoleFilter, positionFilter, statusFilter, capabilityFilter, scopeFilter].filter(
+    Boolean
+  ).length;
 
   useEffect(() => {
     setPage(1);
-  }, [orgId, debouncedQuery, roleFilter, statusFilter, capabilityFilter, scopeFilter, sortKey, sortDir, pageSize]);
+  }, [
+    orgId,
+    debouncedQuery,
+    orgRoleFilter,
+    positionFilter,
+    statusFilter,
+    capabilityFilter,
+    scopeFilter,
+    sortKey,
+    sortDir,
+    pageSize,
+  ]);
 
   useEffect(() => {
     setCapabilityOverrides({});
@@ -381,10 +404,46 @@ export default function UsersListPanel({ orgId }) {
     return opts.sort((a, b) => a.label.localeCompare(b.label));
   }, [structureMaps]);
 
+  const orgRoleOptions = useMemo(() => {
+    const labels = new Set();
+    for (const rows of Object.values(orgRoleByUser)) {
+      for (const row of rows || []) {
+        const label = orgRoleFilterValue(row);
+        if (label) labels.add(label);
+      }
+    }
+    return [...labels].sort((a, b) => a.localeCompare(b, listFilterLocale(locale)));
+  }, [orgRoleByUser, locale]);
+
+  const positionOptions = useMemo(() => {
+    const labels = new Set();
+    for (const title of Object.values(positionByUser)) {
+      const value = String(title || '').trim();
+      if (value) labels.add(value);
+    }
+    return [...labels].sort((a, b) => a.localeCompare(b, listFilterLocale(locale)));
+  }, [positionByUser, locale]);
+
   const filtered = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
     return members.filter((m) => {
-      if (roleFilter && memberOrgRole(m) !== roleFilter) return false;
+      const memberId = memberUserId(m);
+      if (orgRoleFilter) {
+        const rows = orgRoleByUser[memberId] || [];
+        if (orgRoleFilter === LIST_FILTER_NONE) {
+          if (rows.length) return false;
+        } else if (!rows.some((row) => orgRoleFilterValue(row) === orgRoleFilter)) {
+          return false;
+        }
+      }
+      if (positionFilter) {
+        const title = String(positionByUser[memberId] || '').trim();
+        if (positionFilter === LIST_FILTER_NONE) {
+          if (title) return false;
+        } else if (title !== positionFilter) {
+          return false;
+        }
+      }
       if (statusFilter && memberStatusKey(m) !== statusFilter) return false;
       if (capabilityFilter) {
         const id = memberUserId(m);
@@ -428,7 +487,8 @@ export default function UsersListPanel({ orgId }) {
   }, [
     members,
     debouncedQuery,
-    roleFilter,
+    orgRoleFilter,
+    positionFilter,
     statusFilter,
     capabilityFilter,
     scopeFilter,
@@ -464,7 +524,8 @@ export default function UsersListPanel({ orgId }) {
   };
 
   const clearListFilters = () => {
-    setRoleFilter('');
+    setOrgRoleFilter('');
+    setPositionFilter('');
     setStatusFilter('');
     setCapabilityFilter('');
     setScopeFilter('');
@@ -537,14 +598,32 @@ export default function UsersListPanel({ orgId }) {
             menuKey="users-list-filters"
           >
             <select
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
+              value={orgRoleFilter}
+              onChange={(e) => setOrgRoleFilter(e.target.value)}
               className={FILTER_SELECT_CLASS}
-              aria-label={t('adminUsers.filterRoleAria')}
+              aria-label={t('adminUsers.colOrgRole')}
             >
-              <option value="">{t('adminUsers.filterAllRoles')}</option>
-              <option value="admin">{t('adminUsers.roleAdmin')}</option>
-              <option value="member">{t('adminUsers.roleMember')}</option>
+              <option value="">{t('adminUsers.filterAllOrgRoles')}</option>
+              <option value={LIST_FILTER_NONE}>{t('adminUsers.orgRoleNone')}</option>
+              {orgRoleOptions.map((label) => (
+                <option key={label} value={label}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={positionFilter}
+              onChange={(e) => setPositionFilter(e.target.value)}
+              className={FILTER_SELECT_CLASS}
+              aria-label={t('adminUsers.colPosition')}
+            >
+              <option value="">{t('adminUsers.filterAllPositions')}</option>
+              <option value={LIST_FILTER_NONE}>{t('adminUsers.positionNone')}</option>
+              {positionOptions.map((title) => (
+                <option key={title} value={title}>
+                  {title}
+                </option>
+              ))}
             </select>
             <select
               value={statusFilter}

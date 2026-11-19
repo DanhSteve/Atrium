@@ -263,11 +263,16 @@ function applyAllocationToSchedulePlan(schedulePlan, allocation) {
         taskIds.push(id);
       }
     }
+    const summary = sprintChunk
+      .map((sprint) => String(sprint.summary || '').trim())
+      .filter(Boolean)
+      .join(' · ');
     return {
       ...release,
       taskIds,
       taskCount: taskIds.length,
       effortHours: roundHours(effortHours),
+      summary: summary ? summary.slice(0, 400) : release.summary,
     };
   });
 

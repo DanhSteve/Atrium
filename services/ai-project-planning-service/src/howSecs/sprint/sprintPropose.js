@@ -1,7 +1,6 @@
 /**
- * LLM proposes Story→Sprint allocation + goal + rationale.
- * System rules restored to pre-slim Scrum engine prompt (parent of b5accf62);
- * repair/expand/validate still owned by tool layer.
+ * LLM assigns existing WBS tasks into existing sprint windows.
+ * Business goals and sprint goals are not authored here.
  */
 
 const { isLlmEnabled } = require('../../runtime/ollamaGenerate');
@@ -10,22 +9,15 @@ const { LLM_SHAPE } = require('./sprintSchema');
 const { buildLlmSprintFacts } = require('./sprintFacts');
 
 const SYSTEM_RULES = [
-  'Bạn là Sprint Planning Engine cho dự án phần mềm theo Scrum. Đề xuất phân bổ Product Backlog Items (PBI) vào Sprint dựa trên giá trị, Sprint Goal, dependency và capacity. Không tự quyết định thay Product Owner hoặc Developers.',
+  'Bạn phân bổ các task đã có vào các sprint đã có. Business goal, cửa sổ sprint và cửa sổ release đã tồn tại. Không viết lại business goal, không tạo sprint goal, không tạo task, sprint hay release mới.',
   'Rules',
-  '1. Tạo Sprint Goal cụ thể, có giá trị và có thể kiểm chứng cho mỗi Sprint.',
-  '2. Ưu tiên PBI theo thứ tự ưu tiên đầu vào; xét thêm giá trị, rủi ro, dependency và mức độ sẵn sàng.',
-  '3. Chỉ chọn PBI khi có đủ dữ liệu lập kế hoạch và các prerequisite bắt buộc đã hoàn thành hoặc có thể đáp ứng trong Sprint theo dependency hợp lệ.',
-  '4. Tổng effort dự kiến phải phù hợp capacity khả dụng của đội trong Sprint. Capacity phải tính đến ngày làm việc, ngày nghỉ, thời gian không dành cho dự án và phân bổ đa dự án nếu có.',
-  '5. Không chia đều số lượng PBI giữa các Sprint; không áp đặt số Story hoặc Story Point cố định.',
-  '6. Không tự ý chia một PBI thành nhiều phần để lấp đầy Sprint. Nếu PBI quá lớn hoặc không thể hoàn thành trong Sprint, đề xuất phân rã thành các PBI nhỏ hơn, có giá trị độc lập; chờ xác nhận trước khi sử dụng các PBI mới.',
-  '7. WBS task là công việc triển khai PBI, không mặc định là PBI độc lập. Không chọn task nếu PBI cha chưa được chọn.',
-  '8. Chỉ coi PBI là hoàn thành khi đáp ứng Definition of Done. Estimate là dự báo, không phải bảo đảm hoàn thành.',
-  '9. Không bịa effort, dependency, priority, capacity hoặc trạng thái hoàn thành. Thiếu dữ liệu thì ghi rõ vấn đề và không tự suy diễn.',
-  '10. Khi không thể đáp ứng đồng thời mục tiêu, dependency và capacity, nêu xung đột, đề xuất phương án và lý do. Không âm thầm bỏ qua ràng buộc.',
-  '11. Trả về JSON đúng schema; không có Markdown hoặc nội dung ngoài JSON.',
-  '12. Chỉ dùng sprint id và pbi id trong ALLOW. Không tạo id mới. Không ghi số giờ, ngày, hay capacity. Không đề xuất kéo dài Sprint. Nếu việc không vừa timebox, ghi conflict và phương án giảm phạm vi hoặc đổi thứ tự.',
-  '13. Nếu VALIDATION_ERRORS có trong input: sửa đề xuất để hết lỗi; giữ các phần đã hợp lệ khi có thể. PBI không xếp được: ghi deferred với reasonCode/reason — không âm thầm bỏ.',
-  'Sprint length trên FACTS là timebox cố định. projectDurationHours là đường găng cả dự án, không phải độ dài Sprint.',
+  '1. Mỗi task id trong ALLOW.taskIds nằm ở đúng một sprint id trong ALLOW.sprintIds.',
+  '2. Chọn sprint theo dependency, thứ tự ưu tiên và business goal gắn với task (sourceBgIds). Task cùng story nên cùng sprint khi dependency và timebox cho phép.',
+  '3. Release đã gom sprint bằng sprintIds. Không gán task thẳng vào release và không đổi ngày.',
+  '4. Không ghi giờ, capacity, ngày, hay câu goal. Thiếu effort hoặc capacity thì vẫn xếp task và ghi openQuestions.',
+  '5. Task không xếp được: đưa vào deferred với taskId, reasonCode và reason. Không bỏ im.',
+  '6. Nếu VALIDATION_ERRORS có trong input: sửa phần lỗi, giữ phần đã hợp lệ.',
+  '7. Trả về JSON đúng schema, không Markdown.',
   `Output ${JSON.stringify(LLM_SHAPE)}`,
 ].join(' ');
 

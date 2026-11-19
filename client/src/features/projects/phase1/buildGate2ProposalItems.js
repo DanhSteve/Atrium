@@ -1471,7 +1471,11 @@ function buildStoryGroups({ pbiIds, taskIds, taskById, byParent }) {
   const pbis = Array.isArray(pbiIds) ? pbiIds.map(String).filter(Boolean) : [];
   for (const pbiId of pbis) {
     const story = lookupWbsTask(taskById, pbiId);
-    const leaves = leafTasksUnderStory(pbiId, byParent, taskById);
+    const wanted = new Set((Array.isArray(taskIds) ? taskIds : []).map(String).filter(Boolean));
+    const leaves = leafTasksUnderStory(pbiId, byParent, taskById).filter((task) => {
+      if (!wanted.size) return true;
+      return wanted.has(String(task.id || task.taskId || ''));
+    });
     const tasks = (leaves.length
       ? leaves
       : (Array.isArray(taskIds) ? taskIds : [])

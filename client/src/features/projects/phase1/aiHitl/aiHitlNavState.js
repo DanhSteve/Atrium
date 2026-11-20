@@ -4,6 +4,7 @@
  */
 
 import { buildProjectsAiHitlPath, buildProjectsModulePath } from '../../../../utils/suitePathUtils.js';
+import { normalizeProjectModule } from '../../../../utils/suiteNavConfig.js';
 import { phaseHomeModule } from '../../../../utils/projectPhaseNav.js';
 
 const PROMOTED_PHASES = new Set(['delivery_planning', 'development', 'qa_uat', 'release_handover']);
@@ -119,4 +120,22 @@ export function resolveHitlBackPath({
     return '/projects';
   }
   return resolvePostHitlProjectPath({ projectId, project, boardId });
+}
+
+/**
+ * Sidebar / params: `/projects/:id/ai-hitl/:hitlTab?` has no `:module`, so
+ * `normalizeProjectModule('')` would falsely mark overview active.
+ * @param {{ pathname?: string, moduleParam?: string, planningModule?: string }} args
+ * @returns {string}
+ */
+export function resolveProjectsSidebarActiveModule({
+  pathname = '',
+  moduleParam = '',
+  planningModule = '',
+} = {}) {
+  const plan = String(planningModule || '').trim();
+  if (plan) return `planning-${plan.toLowerCase()}`;
+  const path = String(pathname || '');
+  if (/\/ai-hitl(?:\/|$)/i.test(path)) return 'ai-hitl';
+  return normalizeProjectModule(moduleParam || '');
 }

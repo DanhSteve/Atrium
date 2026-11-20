@@ -145,34 +145,50 @@ export default function Phase1Shell({
     [projectId, boardId]
   );
 
-  const onHitlPromoted = useCallback(() => {
-    setLeavingAfterPromote(true);
-    showHeaderLoading(t('nav.projectsModuleSwitching'));
-    // Optimistic: stale RA cache would make isAiHitlIncomplete bounce back to /ai-hitl.
-    queryClient.setQueryData(queryKeys.projectHub.project(projectId), (prev) => {
-      if (!prev || typeof prev !== 'object') {
+  const onHitlPromoted = useCallback(
+    (payload) => {
+      setLeavingAfterPromote(true);
+      showHeaderLoading(t('nav.projectsModuleSwitching'));
+      const projectFromPayload =
+        payload?.project && typeof payload.project === 'object' ? payload.project : null;
+      const nextPhase =
+        String(projectFromPayload?.deliveryPhase || 'development').trim() || 'development';
+      const nextStatus =
+        String(projectFromPayload?.status || 'in_development').trim() || 'in_development';
+      // Optimistic: stale RA cache would make isAiHitlIncomplete bounce back to /ai-hitl.
+      queryClient.setQueryData(queryKeys.projectHub.project(projectId), (prev) => {
+        if (!prev || typeof prev !== 'object') {
+          return {
+            _id: projectId,
+            ...(projectFromPayload || {}),
+            deliveryPhase: nextPhase,
+            status: nextStatus,
+          };
+        }
         return {
-          _id: projectId,
-          deliveryPhase: 'development',
-          status: 'in_development',
+          ...prev,
+          ...(projectFromPayload || {}),
+          deliveryPhase: nextPhase,
+          status: nextStatus,
         };
-      }
-      return {
-        ...prev,
-        deliveryPhase: 'development',
-        status: 'in_development',
-      };
-    });
-    queryClient.setQueryData(aiHitlNavLinkedPackQueryKey(orgId, projectId), (prev) => {
-      if (!prev || typeof prev !== 'object') return prev;
-      return { ...prev, status: 'project_linked' };
-    });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
-    void queryClient.invalidateQueries({
-      queryKey: aiHitlNavLinkedPackQueryKey(orgId, projectId),
-    });
-    navigate(postPromotePath, { replace: true });
-  }, [navigate, orgId, postPromotePath, projectId, queryClient, showHeaderLoading, t]);
+      });
+      queryClient.setQueryData(aiHitlNavLinkedPackQueryKey(orgId, projectId), (prev) => {
+        if (!prev || typeof prev !== 'object') {
+          return { status: 'project_linked', projectId };
+        }
+        return { ...prev, status: 'project_linked', projectId };
+      });
+      navigate(postPromotePath, { replace: true });
+      // Invalidate after navigate so overview mount reads optimistic cache first (menu refresh).
+      window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
+        void queryClient.invalidateQueries({
+          queryKey: aiHitlNavLinkedPackQueryKey(orgId, projectId),
+        });
+      }, 0);
+    },
+    [navigate, orgId, postPromotePath, projectId, queryClient, showHeaderLoading, t]
+  );
 
   useEffect(() => {
     if (orgId) writeStoredLastOrganizationId(orgId);
@@ -253,6 +269,11 @@ export default function Phase1Shell({
       organizationId: orgId,
     });
     return <Navigate to={hitlPath} replace />;
+  }
+
+  // Promoted / linked: leave HITL host (F5 on /ai-hitl/review must not keep Gate2 UI).
+  if (module === 'ai-hitl' && projectRow && !aiHitlIncomplete && !leavingAfterPromote) {
+    return <Navigate to={postPromotePath} replace />;
   }
 
   if (projectRow && !canAccessProjectModule(module, caps)) {

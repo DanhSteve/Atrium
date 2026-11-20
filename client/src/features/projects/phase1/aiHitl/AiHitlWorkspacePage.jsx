@@ -1356,8 +1356,9 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         t('requirements.gate2PromotePhase2Success') ||
           t('requirements.gate2ConfirmAndPromoteSuccess')
       );
+      // Leave HITL immediately — do not refresh pack on this page (keeps Gate2 UI mounted).
       onPromoted?.(promotePayload);
-      await refresh().catch(() => {});
+      return;
     } catch (err) {
       toast.error(
         formatGate2FeasibilityToast(err, {
@@ -1832,7 +1833,6 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         onClose={() => setPromotePhase2Dialog(null)}
         onConfirm={() => {
           const meta = promotePhase2Dialog || {};
-          setPromotePhase2Dialog(null);
           return runGate2PromoteToPhase2(meta);
         }}
         title={t('requirements.gate2PromotePhase2Title') || 'Chuyển sang phase 2'}

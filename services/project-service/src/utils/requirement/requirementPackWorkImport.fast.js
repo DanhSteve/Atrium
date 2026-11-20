@@ -260,6 +260,8 @@ async function createPlanningItemFast(ctx, {
   parentPlanningMeta,
   sortOrder,
   assigneeId = null,
+  startDate = null,
+  dueDate = null,
 }) {
   const itemType = type;
   let parentOid = null;
@@ -275,6 +277,8 @@ async function createPlanningItemFast(ctx, {
   }
 
   const assigneeOid = parseOid(assigneeId);
+  const nextStartDate = toImportTaskDate(startDate);
+  const nextDueDate = toImportTaskDate(dueDate);
   const row = await PlanningItem.create({
     organizationId: ctx.project.organizationId,
     projectId: ctx.project._id,
@@ -287,6 +291,8 @@ async function createPlanningItemFast(ctx, {
     sortOrder: nextPlanningSortOrder(ctx, itemType, sortOrder),
     createdBy: userId,
     ...(assigneeOid ? { assigneeId: assigneeOid } : {}),
+    ...(nextStartDate ? { startDate: nextStartDate } : {}),
+    ...(nextDueDate ? { dueDate: nextDueDate } : {}),
   });
   if (assigneeOid) {
     ctx.assigneeIds.add(String(assigneeOid));
@@ -663,6 +669,8 @@ async function importBlueprintWorkItemsFast(input) {
           parentPlanningMeta: planningType === 'feature' ? links.parentPlanningMeta : null,
           sortOrder: row.sortOrder,
           assigneeId: planningType === 'epic' ? assigneeId : null,
+          startDate: row.startDate || null,
+          dueDate: row.dueDate || null,
         });
 
         idMap.set(blueprintTaskId, {

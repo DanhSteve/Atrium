@@ -3,6 +3,7 @@
  */
 const { greedyAssignFromShortlists, assignOpenLeavesFromRolePool } = require('./assignment');
 const { assignContainerOwners } = require('./containerOwnerAssign');
+const { rollupContainerDatesIntoTaskDates } = require('./wbsContainerDateRollup');
 const { buildTaskGraph } = require('./sequencingCpm');
 const { levelScheduleAroundCriticalPath } = require('./scheduleFloatLeveling');
 const { buildSchedulePlan } = require('./sprintReleasePlan');
@@ -545,19 +546,22 @@ function taskDatesFromSchedule(schedule = []) {
 }
 
 function applyScheduleCapacityToContainer(container, result) {
-  const taskDates =
+  const leafTaskDates =
     result.taskDates &&
     typeof result.taskDates === 'object' &&
     Object.keys(result.taskDates).length
       ? result.taskDates
       : taskDatesFromSchedule(result.schedule);
+  const planningTasks = container?.planning?.tasks || [];
+  // Epic/feature/story dates = min start / max due of descendant leaves (SoT).
+  const taskDates = rollupContainerDatesIntoTaskDates(planningTasks, leafTaskDates);
   const next = {
     ...container,
     planning: {
       ...(container?.planning || {}),
       completion: result.completion,
       milestones: Array.isArray(result.milestones) ? result.milestones : [],
-      tasks: (container?.planning?.tasks || []).map((task) => {
+      tasks: planningTasks.map((task) => {
         const tid = String(task?.id || task?.taskId || '').trim();
         const dates = taskDates[tid] || {};
         return {
@@ -565,6 +569,7 @@ function applyScheduleCapacityToContainer(container, result) {
           startDate: dates.startDate || null,
           dueDate: dates.dueDate || null,
           ...(dates.leveled ? { leveled: true } : {}),
+          ...(dates.containerRolledUp ? { containerDateRolledUp: true } : {}),
         };
       }),
     },

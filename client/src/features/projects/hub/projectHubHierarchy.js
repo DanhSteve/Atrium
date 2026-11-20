@@ -520,9 +520,55 @@ function sprintIdMatchesContainer(issue, sprintId) {
 }
 
 /**
+ * Task/subtask chưa gán sprint đi theo story/feature cha.
+ * Có sprint riêng thì chỉ vào đúng container đó.
+ */
+function childInBacklogContainer(childIssue, sprintId, parentInContainer, { pullChildren = false } = {}) {
+  if (pullChildren) return true;
+  const own = childIssue?.sprintId ? String(childIssue.sprintId) : '';
+  if (own) return sprintIdMatchesContainer(childIssue, sprintId);
+  return Boolean(parentInContainer);
+}
+
+function rowsUnderNode(node, { sprintId, matchesFilters, parentInContainer, pullChildren }) {
+  const rows = [];
+  for (const childNode of node?.children || []) {
+    const childIssue = enrichIssueForBacklogRow(childNode);
+    const inContainer = childInBacklogContainer(childIssue, sprintId, parentInContainer, {
+      pullChildren,
+    });
+    if (!inContainer) continue;
+    const nested = rowsUnderNode(childNode, {
+      sprintId,
+      matchesFilters,
+      parentInContainer: true,
+      pullChildren: false,
+    });
+    const childMatches = matchesFilters ? matchesFilters(childIssue) : true;
+    if (!childMatches && nested.length === 0) continue;
+    rows.push({ issue: childIssue, children: nested });
+  }
+  return rows;
+}
+
+/** Mọi issue đang hiện (story + task/subtask lồng). */
+export function flattenBacklogIssues(roots = []) {
+  const out = [];
+  const walk = (rows) => {
+    for (const row of rows || []) {
+      if (!row?.issue) continue;
+      out.push(row.issue);
+      walk(row.children);
+    }
+  };
+  walk(roots);
+  return out;
+}
+
+/**
  * Backlog 2-tier tree:
  * - Roots: direct rows for "cấp 2" (work type band index 1) + promotion từ "cấp 3" khi parent không visible
- * - Children: direct "cấp 3" (band index 2) của mỗi root, chỉ 1 cấp.
+ * - Children: task/subtask lồng dưới story (kể cả khi task chưa có sprint riêng).
  *
  * @param {object} params
  * @param {Array} params.epics
@@ -560,13 +606,6 @@ export function buildBacklogTree({
     roots.push({ issue, children });
   };
 
-  const addRootForChildrenPromotion = (childIssue) => {
-    const id = String(childIssue?._id || childIssue?.id || '');
-    if (!id || pushedRootIds.has(id)) return;
-    pushedRootIds.add(id);
-    roots.push({ issue: childIssue, children: [] });
-  };
-
   // Root-band nodes that are not nested under another root-band ancestor
   // (Task cùng compressed band với Feature vẫn là child trên list tree).
   const stack = tree.map((node) => ({ node, ancestorIsRootBand: false })).reverse();
@@ -596,19 +635,16 @@ export function buildBacklogTree({
     const rootMatches = matchesFilters ? matchesFilters(rootIssue) : true;
     const rootIsFeature = String(rootNode.workType || '').toLowerCase() === 'feature';
 
-    const childIssues = [];
-    for (const childNode of rootNode.children || []) {
-      const childIssue = enrichIssueForBacklogRow(childNode);
-      const childInContainer = sprintIdMatchesContainer(childIssue, sprintId);
-      if (!childInContainer && !(rootIsFeature && rootInContainer)) continue;
-      const childMatches = matchesFilters ? matchesFilters(childIssue) : true;
-      if (!childMatches) continue;
-      childIssues.push(childIssue);
-    }
+    const childRows = rowsUnderNode(rootNode, {
+      sprintId,
+      matchesFilters,
+      parentInContainer: rootInContainer,
+      pullChildren: rootIsFeature && rootInContainer,
+    });
 
-    const rootVisible = rootInContainer && (rootMatches || childIssues.length > 0);
+    const rootVisible = rootInContainer && (rootMatches || childRows.length > 0);
     if (rootVisible) {
-      addRoot(rootIssue, childIssues);
+      addRoot(rootIssue, childRows);
       continue;
     }
 
@@ -616,8 +652,8 @@ export function buildBacklogTree({
     if (rootIsFeature && !rootInContainer && rootIssue.sprintId) continue;
 
     // Promotion: parent root không visible nhưng child visible => hiển thị child như một root.
-    for (const childIssue of childIssues) {
-      addRootForChildrenPromotion(childIssue);
+    for (const row of childRows) {
+      addRoot(row.issue, row.children || []);
     }
   }
 

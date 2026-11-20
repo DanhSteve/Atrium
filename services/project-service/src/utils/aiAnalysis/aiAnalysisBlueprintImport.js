@@ -106,6 +106,16 @@ function mapBlueprintTasksToImportPlan(
     for (const a of c.resource?.assignments || []) {
       if (a?.taskId && a?.userId) assignByTask.set(String(a.taskId), String(a.userId));
     }
+    // Epic/story owners live in containerOwners (never leaf assignments).
+    for (const owner of c.resource?.containerOwners || []) {
+      const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
+      const userId = String(owner?.userId || '').trim();
+      if (!wbsId || !userId || userId === 'UNASSIGNED') continue;
+      const level = String(owner?.level || '').toLowerCase();
+      if (level && level !== 'epic' && level !== 'story' && level !== 'module') continue;
+      // Do not override an existing leaf assignment if ids collide.
+      if (!assignByTask.has(wbsId)) assignByTask.set(wbsId, userId);
+    }
   }
 
   const scheduleDatesByTask = taskDatesFromSchedule(c.resource?.schedule || []);

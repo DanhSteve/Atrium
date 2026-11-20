@@ -30,9 +30,11 @@ function resolveQualityToolTimeoutMs(env = process.env) {
 }
 
 function resolveQualitySliceConcurrency(env = process.env) {
+  const { readLimit } = require('../../runtime/llmInflightSemaphore');
   const n = Number(env.HOW_QUALITY_SLICE_CONCURRENCY);
-  if (Number.isFinite(n) && n >= 1) return Math.min(8, Math.round(n));
-  return 2;
+  // Default 4 — same HOW-sec chunk pool as Dependency; never exceed LLM_MAX_INFLIGHT.
+  const requested = Number.isFinite(n) && n >= 1 ? Math.round(n) : 4;
+  return Math.max(1, Math.min(4, requested, readLimit(env)));
 }
 
 function qualitySliceBudgetMs(env = process.env) {

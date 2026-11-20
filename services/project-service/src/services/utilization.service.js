@@ -1,3 +1,7 @@
+/**
+ * Org-wide utilization — Planned = Allocation_w (calendar gross per week in range);
+ * Actual = Worklog (same as ledger Actual).
+ */
 const mongoose = require('../db');
 const ProjectMember = require('../models/ProjectMember');
 const Worklog = require('../models/Worklog');
@@ -14,10 +18,6 @@ const {
 const { assertCanViewOrgCapacity } = require('./resourceCapacity.service');
 const { fetchOrgWorkingCalendar } = require('./governance.service');
 
-/**
- * Org-wide utilization: planned (P3 allocations) ∩ actual (worklogs).
- * Does not mutate ProjectMember.
- */
 async function getUtilizationReport({
   organizationId,
   from,
@@ -65,9 +65,7 @@ async function getUtilizationReport({
   if (filterUserId) memberQuery.userId = filterUserId;
   if (filterProjectId) memberQuery.projectId = filterProjectId;
 
-  const members = await ProjectMember.find(memberQuery)
-    .select('userId projectId allocations')
-    .lean();
+  const members = await ProjectMember.find(memberQuery).select('userId projectId').lean();
 
   const byUser = new Map();
   for (const row of members) {
@@ -79,6 +77,20 @@ async function getUtilizationReport({
   }
 
   const userIds = filterUserId ? [filterUserId] : [...byUser.keys()];
+
+  const weekKeys = listWeekStartsInclusive(fromMs, toMs);
+  let allocationPerPerson = 0;
+  for (const wk of weekKeys) {
+    const gross = grossHoursForWeek({
+      weekKey: wk,
+      calendar,
+      holidays: holidays || [],
+      requireCalendar: false,
+    });
+    allocationPerPerson +=
+      gross.grossHours != null && Number.isFinite(gross.grossHours) ? Number(gross.grossHours) : 40;
+  }
+  allocationPerPerson = round2(allocationPerPerson);
 
   const worklogQuery = {
     organizationId: orgId,
@@ -120,6 +132,7 @@ async function getUtilizationReport({
       actualHours,
       utilizationPct: util,
       projectCount: rows.length,
+      metric: 'execution_capacity',
     });
   }
 
@@ -135,9 +148,10 @@ async function getUtilizationReport({
     metric: 'planned_vs_actual_hours',
     items,
     totals: {
-      plannedAvailableHours:
-        Math.round(items.reduce((s, r) => s + r.plannedAvailableHours, 0) * 100) / 100,
-      actualHours: Math.round(items.reduce((s, r) => s + r.actualHours, 0) * 100) / 100,
+      plannedAvailableHours: round2(
+        items.reduce((s, r) => s + r.plannedAvailableHours, 0)
+      ),
+      actualHours: round2(items.reduce((s, r) => s + r.actualHours, 0)),
       people: items.length,
     },
   };
@@ -145,7 +159,7 @@ async function getUtilizationReport({
 
 module.exports = {
   getUtilizationReport,
-  plannedAvailableHoursInRange,
   utilizationPct,
   DEFAULT_HOURS_PER_DAY,
+  listWeekStartsInclusive,
 };

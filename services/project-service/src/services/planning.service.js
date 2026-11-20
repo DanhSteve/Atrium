@@ -229,6 +229,9 @@ async function createPlanningItem({
     actorId: userId,
     changes: [{ field: 'issue', from: null, to: created.title }],
   });
+  if (assigneeIdChanged(null, created.assigneeId)) {
+    notifyPlanningAssignedBestEffort({ actorId: userId, item: created });
+  }
   return created;
 }
 

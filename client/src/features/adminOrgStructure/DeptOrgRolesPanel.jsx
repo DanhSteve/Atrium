@@ -1,6 +1,6 @@
 /**
- * Gán Org Role (custom) cho members trong phòng.
- * Trưởng phòng (department_manager / head) chỉnh riêng qua setHead — không qua setAssignments (system blocked).
+ * Gán Org Role catalog cho members trong phòng.
+ * Trưởng phòng (head) vẫn có thể đặt qua checkbox «Trưởng phòng» (setHead).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';

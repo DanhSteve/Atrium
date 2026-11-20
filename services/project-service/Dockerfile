@@ -8,11 +8,13 @@ ENV npm_config_fetch_retries=10 \
     npm_config_fetch_retry_mintimeout=20000 \
     npm_config_fetch_retry_maxtimeout=120000
 
+RUN apk upgrade --no-cache
+
 COPY services/project-service/package*.json ./
 RUN npm install --omit=dev --ignore-scripts
 
 COPY shared /shared
-RUN cd /shared && npm install --omit=dev --ignore-scripts
+RUN cd /shared && npm ci --omit=dev --ignore-scripts
 COPY services/project-service/ .
 RUN node /shared/postinstall-link.cjs \
   && chown -R node:node /app /shared

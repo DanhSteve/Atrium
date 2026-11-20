@@ -151,60 +151,17 @@ async function getDepartmentCapacity({
   organizationId,
   departmentIds,
   asOf,
+  weekStart,
   actorUserId,
 } = {}) {
-  const orgId = asOid(organizationId);
-  if (!orgId) {
-    const err = new Error('organizationId không hợp lệ');
-    err.statusCode = 400;
-    throw err;
-  }
-  await assertCanViewOrgCapacity(actorUserId, orgId);
-
-  const asOfMs = toDayMs(asOf || new Date()) ?? toDayMs(new Date());
-  const filterDeptIds = (Array.isArray(departmentIds) ? departmentIds : [])
-    .map(asOid)
-    .filter(Boolean);
-
-  const departments = await fetchDepartmentRoster(orgId, {
-    departmentIds: filterDeptIds,
+  // Cutover: department capacity is execution ledger hours (not FTE %).
+  const { getDepartmentWeekCapacity } = require('./executionCapacity.service');
+  return getDepartmentWeekCapacity({
+    organizationId,
+    departmentIds,
+    weekStart: weekStart || asOf,
     actorUserId,
   });
-
-  const allUserIds = [
-    ...new Set(departments.flatMap((d) => (d.memberIds || []).map(String))),
-  ];
-  const rowsByUser = await loadAllocationRowsByUser({
-    organizationId: orgId,
-    userIds: allUserIds,
-  });
-  const allocatedPctByUserId = pctMapForDay(rowsByUser, asOfMs);
-
-  const items = departments.map((dep) =>
-    computeDepartmentCapacityRow({
-      departmentId: dep.departmentId,
-      name: dep.name,
-      memberUserIds: dep.memberIds,
-      allocatedPctByUserId,
-    })
-  );
-
-  items.sort((a, b) => String(a.name).localeCompare(String(b.name), 'vi'));
-
-  return {
-    organizationId: orgId,
-    asOf: new Date(asOfMs).toISOString().slice(0, 10),
-    metric: 'planned_allocation',
-    approx: true,
-    items,
-    totals: {
-      headcount: items.reduce((s, r) => s + r.headcount, 0),
-      allocatedFtePct: Math.round(items.reduce((s, r) => s + r.allocatedFtePct, 0) * 100) / 100,
-      availableFtePct: Math.round(items.reduce((s, r) => s + r.availableFtePct, 0) * 100) / 100,
-      availablePeople: items.reduce((s, r) => s + r.availablePeople, 0),
-      overallocatedPeople: items.reduce((s, r) => s + r.overallocatedPeople, 0),
-    },
-  };
 }
 
 /**

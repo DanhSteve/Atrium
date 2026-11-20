@@ -1,4 +1,4 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import AdminNavigationSidebar from './AdminNavigationSidebar';
 import JoinOrganizationModal from './JoinOrganizationModal';
 import NetworkOfflineBanner from './NetworkOfflineBanner';
@@ -14,6 +14,8 @@ import PageMotion from '../../motion/PageMotion';
 import FetchBar from '../../motion/primitives/FetchBar';
 import { FIGMA_SHELL_BODY, FIGMA_SHELL_MAIN, FIGMA_SHELL_ROOT } from './figmaShellClasses';
 import { getDefaultPathForSuite, SUITE, writeStoredSuite } from '../../utils/suitePathUtils';
+import { toManageRoutePath } from '../../utils/adminManagePath';
+import { adminSuiteAccentVars } from '../../config/adminSuiteTokens';
 
 
 function AdminShellLayoutInner() {
@@ -56,7 +58,7 @@ function AdminShellLayoutInner() {
   writeStoredSuite(SUITE.ADMIN);
 
   return (
-    <div className={FIGMA_SHELL_ROOT}>
+    <div className={FIGMA_SHELL_ROOT} style={adminSuiteAccentVars()}>
       <TopHeader />
       <ShellRoleBanner />
       <NetworkOfflineBanner />

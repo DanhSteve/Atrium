@@ -18,6 +18,7 @@ import toast from 'react-hot-toast';
 import NavigationSidebar from '../../components/Layout/NavigationSidebar';
 import ShellWaveBackdrop from '../../components/Layout/ShellWaveBackdrop';
 import { GlassCard, GradientButton, Modal } from '../../components/Shared';
+import CommunicateOverviewView from '../../components/Dashboard/CommunicateOverviewView';
 import DashboardFigmaView from '../../components/Dashboard/DashboardFigmaView';
 import PersonalOverviewView from '../../components/Dashboard/PersonalOverviewView';
 import {
@@ -1333,27 +1334,6 @@ function DashboardPage({
     });
   }, [upcomingMeetings]);
 
-  const workspacesUi = useMemo(
-    () =>
-      workspaceEntries.map((ws) => {
-        const color = hashColorForSeed(ws.name);
-        return {
-          id: ws.id,
-          name: ws.name,
-          slug: ws.slug,
-          members: ws.memberCount ?? metrics.totalMembers ?? 0,
-          channels: 0,
-          unread: 0,
-          color,
-          initial: getInitials(ws.name).slice(0, 1),
-          desc: t('dashboard.workspaceRoleDesc', {
-            role: String(ws.myRole || 'member').toUpperCase(),
-          }),
-        };
-      }),
-    [workspaceEntries, metrics.totalMembers]
-  );
-
   const metricCardsUi = useMemo(() => {
     const source = suiteLayout ? enterpriseStats : stats;
     return source.map((stat) => {
@@ -1424,7 +1404,7 @@ function DashboardPage({
   const dashboardBody = isMeScope ? (
     <PersonalOverviewView onNavigate={navigate} />
   ) : (
-    <DashboardFigmaView
+    <SuiteOverview
       isGuest={isGuest}
       isPersonal={isPersonal}
       isManagerOrAbove={showEnterpriseSections}

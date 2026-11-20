@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Building2, CheckCircle2, Link2, Plus, Search, ShieldCheck, Users, Zap } from 'lucide-react';
+import { Building2, CheckCircle2, Link2, Search, ShieldCheck, Users, Zap } from 'lucide-react';
 import { useAppStrings } from '../../locales/appStrings';
 import OrgPickerCard from './OrgPickerCard';
 import { FIGMA_WS_GRID, FIGMA_WS_INNER, FIGMA_WS_PAGE, FIGMA_WS_TITLE } from './figmaOrganizationClasses';
@@ -14,7 +14,6 @@ const PRIMARY_ROLE_KEYS = {
 export default function OrgPickerView({
   organizations = [],
   onEnterOrg,
-  onCreateOrg,
   quickInviteValue = '',
   onQuickInviteChange,
   onQuickInviteSubmit,

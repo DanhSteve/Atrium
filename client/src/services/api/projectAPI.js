@@ -523,6 +523,27 @@ export const projectAPI = {
       withOrg(organizationId, { params: { ...params, organizationId } })
     ),
 
+  /** Historical Performance — list (admin) */
+  listUserPerformance: (organizationId, params = {}) =>
+    apiClient.get(
+      '/projects/resources/performance',
+      withOrg(organizationId, { params: { ...params, organizationId } })
+    ),
+
+  /** Historical Performance — user detail */
+  getUserPerformance: (organizationId, userId, params = {}) =>
+    apiClient.get(
+      `/projects/resources/performance/users/${encodeURIComponent(userId)}`,
+      withOrg(organizationId, { params: { ...params, organizationId } })
+    ),
+
+  /** AI / estimate calibration hints */
+  getEstimateHints: (organizationId, params = {}) =>
+    apiClient.get(
+      '/projects/resources/estimate-hints',
+      withOrg(organizationId, { params: { ...params, organizationId } })
+    ),
+
   /** Phase 5 — Approval */
   listApprovalPolicies: (organizationId, opts = {}) =>
     apiClient.get(

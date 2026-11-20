@@ -6,6 +6,7 @@ import {
   Eye,
   FileText,
   ListTodo,
+  Link2,
   LogOut,
   MessageSquare,
   Mic,
@@ -156,7 +157,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   const [sidebarExpanded, setSidebarExpanded] = useState(() => !canUseHoverExpand());
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const queryClient = useQueryClient();
-  const [createOrgMenuOpen, setCreateOrgMenuOpen] = useState(false);
   const [joinByLinkOpen, setJoinByLinkOpen] = useState(false);
   const [joinLinkInput, setJoinLinkInput] = useState('');
   const railMeasureRef = useRef(null);
@@ -189,7 +189,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
 
   useEffect(() => {
     setProfileOpen(false);
-    setCreateOrgMenuOpen(false);
     setJoinByLinkOpen(false);
   }, []);
 
@@ -271,15 +270,14 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   }, [queryClient]);
 
   useEffect(() => {
-    if (profileOpen || createOrgMenuOpen || joinByLinkOpen) setSidebarExpanded(true);
-  }, [profileOpen, createOrgMenuOpen, joinByLinkOpen]);
+    if (profileOpen || joinByLinkOpen) setSidebarExpanded(true);
+  }, [profileOpen, joinByLinkOpen]);
 
   useEffect(() => {
     if (sidebarExpanded) return;
     if (profileOpen) setProfileOpen(false);
-    if (createOrgMenuOpen) setCreateOrgMenuOpen(false);
     if (joinByLinkOpen) setJoinByLinkOpen(false);
-  }, [sidebarExpanded, profileOpen, createOrgMenuOpen, joinByLinkOpen]);
+  }, [sidebarExpanded, profileOpen, joinByLinkOpen]);
 
   useEffect(() => {
     if (location.pathname.startsWith('/workspaces')) {
@@ -290,7 +288,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   /** Tránh overlay menu backdrop kẹt sau điều hướng — chặn click/hover toàn màn hình. */
   useEffect(() => {
     setProfileOpen(false);
-    setCreateOrgMenuOpen(false);
     setJoinByLinkOpen(false);
     setLogoutConfirmOpen(false);
     setSidebarExpanded(!canUseHoverExpand());
@@ -302,7 +299,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
       setProfileOpen(false);
-      setCreateOrgMenuOpen(false);
       setJoinByLinkOpen(false);
       setLogoutConfirmOpen(false);
       setTooltip((p) => (p.show ? { ...p, show: false } : p));
@@ -460,7 +456,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   };
 
   const handleOpenJoinByLink = () => {
-    setCreateOrgMenuOpen(false);
     setJoinByLinkOpen(true);
   };
 
@@ -490,7 +485,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
     const slug = String(org.slug || '').trim();
     workspaceUrlSyncRef.current = `|${slug}|${id}`;
     setActiveWorkspace(workspacePayloadFromOrg(org));
-    setCreateOrgMenuOpen(false);
     setJoinByLinkOpen(false);
 
     const path = location.pathname;
@@ -598,7 +592,7 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
 
   const Tooltip = ({ label, children, className = '' }) => {
     const handleEnter = (e) => {
-      if (createOrgMenuOpen || joinByLinkOpen) return;
+      if (joinByLinkOpen) return;
       const rect = e.currentTarget.getBoundingClientRect();
       setTooltip({
         show: true,
@@ -620,9 +614,9 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   };
 
   useEffect(() => {
-    if (!createOrgMenuOpen && !joinByLinkOpen) return;
+    if (!joinByLinkOpen) return;
     setTooltip((prev) => (prev.show ? { ...prev, show: false } : prev));
-  }, [createOrgMenuOpen, joinByLinkOpen]);
+  }, [joinByLinkOpen]);
 
   const tooltipArrowClass = isDarkMode
     ? 'border-transparent border-r-[8px] border-r-slate-800 border-y-[6px] border-y-transparent border-l-0'
@@ -652,10 +646,7 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   const activeCls = navItemActive();
   const timeCls = navTimeText(isDarkMode);
   const divCls = navDivider(isDarkMode);
-  const createOrgShortLabelRaw = t('organizations.createOrgShort');
-  const createOrgShortLabel = String(createOrgShortLabelRaw || '').includes('.')
-    ? t('organizations.createOrg')
-    : createOrgShortLabelRaw;
+  const joinByLinkLabel = t('nav.joinByInviteLink');
 
   const railNode = (
       <div
@@ -666,7 +657,7 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
         }}
         onMouseLeave={() => {
           if (!canUseHoverExpand()) return;
-          if (!profileOpen && !createOrgMenuOpen && !joinByLinkOpen) setSidebarExpanded(false);
+          if (!profileOpen && !joinByLinkOpen) setSidebarExpanded(false);
         }}
         onPointerDown={() => {
           if (!canUseHoverExpand()) setSidebarExpanded(true);
@@ -784,18 +775,15 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
                   <Tooltip label={createOrgShortLabel}>
                     <button
                       type="button"
-                      onClick={() => {
-                        setJoinByLinkOpen(false);
-                        setCreateOrgMenuOpen(true);
-                      }}
+                      onClick={handleOpenJoinByLink}
                       className={`${orgAvatarBtn} ${
                         isDarkMode
                           ? 'border-dashed border-emerald-400/50 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400 hover:bg-emerald-500/20'
                           : 'border-dashed border-emerald-400 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100'
                       }`}
-                      aria-label={createOrgShortLabel}
+                      aria-label={joinByLinkLabel}
                     >
-                      <span className="text-xl font-light leading-none">+</span>
+                      <Link2 className="h-5 w-5" strokeWidth={1.75} aria-hidden />
                     </button>
                   </Tooltip>
                 )}
@@ -840,50 +828,6 @@ const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
 
       <ProfileModal isOpen={isProfileModalOpen} onClose={() => setIsProfileModalOpen(false)} />
       {tooltipPortal}
-      {createOrgMenuOpen && !singleOrgMode &&
-        createPortal(
-          <>
-            <div
-              className={navRailBackdropClassName()}
-              onClick={() => setCreateOrgMenuOpen(false)}
-              aria-hidden
-            />
-            <div
-              className={`fixed left-20 top-1/2 z-[1190] w-[280px] -translate-y-1/2 rounded-2xl border p-4 shadow-xl ${
-                isDarkMode
-                  ? 'border-white/10 bg-[#111622] text-slate-100'
-                  : 'border-slate-200 bg-white text-slate-900'
-              }`}
-            >
-              <div className="mb-3 text-sm font-bold">{t('nav.addOrganization')}</div>
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleOpenCreateWorkspace}
-                  className={`w-full rounded-lg px-3 py-2 text-left text-sm font-semibold transition ${
-                    isDarkMode
-                      ? 'bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30'
-                      : 'bg-cyan-100 text-cyan-900 hover:bg-cyan-200'
-                  }`}
-                >
-                  {t('workspace.createOrg')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenJoinByLink}
-                  className={`w-full rounded-lg px-3 py-2 text-left text-sm transition ${
-                    isDarkMode
-                      ? 'bg-white/5 text-slate-200 hover:bg-white/10'
-                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-                  }`}
-                >
-                  {t('nav.joinByInviteLink')}
-                </button>
-              </div>
-            </div>
-          </>,
-          document.body
-        )}
       {joinByLinkOpen &&
         createPortal(
           <>

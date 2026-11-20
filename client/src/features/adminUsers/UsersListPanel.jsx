@@ -381,10 +381,46 @@ export default function UsersListPanel({ orgId }) {
     return opts.sort((a, b) => a.label.localeCompare(b.label));
   }, [structureMaps]);
 
+  const orgRoleOptions = useMemo(() => {
+    const labels = new Set();
+    for (const rows of Object.values(orgRoleByUser)) {
+      for (const row of rows || []) {
+        const label = orgRoleFilterValue(row);
+        if (label) labels.add(label);
+      }
+    }
+    return [...labels].sort((a, b) => a.localeCompare(b, listFilterLocale(locale)));
+  }, [orgRoleByUser, locale]);
+
+  const positionOptions = useMemo(() => {
+    const labels = new Set();
+    for (const title of Object.values(positionByUser)) {
+      const value = String(title || '').trim();
+      if (value) labels.add(value);
+    }
+    return [...labels].sort((a, b) => a.localeCompare(b, listFilterLocale(locale)));
+  }, [positionByUser, locale]);
+
   const filtered = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
     return members.filter((m) => {
-      if (roleFilter && memberOrgRole(m) !== roleFilter) return false;
+      const memberId = memberUserId(m);
+      if (orgRoleFilter) {
+        const rows = orgRoleByUser[memberId] || [];
+        if (orgRoleFilter === LIST_FILTER_NONE) {
+          if (rows.length) return false;
+        } else if (!rows.some((row) => orgRoleFilterValue(row) === orgRoleFilter)) {
+          return false;
+        }
+      }
+      if (positionFilter) {
+        const title = String(positionByUser[memberId] || '').trim();
+        if (positionFilter === LIST_FILTER_NONE) {
+          if (title) return false;
+        } else if (title !== positionFilter) {
+          return false;
+        }
+      }
       if (statusFilter && memberStatusKey(m) !== statusFilter) return false;
       if (capabilityFilter) {
         const id = memberUserId(m);

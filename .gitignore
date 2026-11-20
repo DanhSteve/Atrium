@@ -14,9 +14,8 @@ pnpm-lock.yaml
 .env
 .env.*
 
-# Cloudflare Origin CA (P5 — never commit)
-devops/nginx/certs/cf-origin.pem
-devops/nginx/certs/cf-origin-key.pem
+# Local analysis cache (false-positive noise for secret scanners)
+.grapuco/
 
 # Ignore local docs/scripts in this workspace (keep SoT docs tracked)
 docs/*
@@ -144,12 +143,10 @@ data/db/
 # Docker
 # ========================
 docker-compose.override.yml
-.dockerignore
 
 # ========================
 # Misc
 # ========================
-*.pem
 .vercel
 *.tsbuildinfo
 

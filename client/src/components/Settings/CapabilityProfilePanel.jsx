@@ -368,6 +368,25 @@ export default function CapabilityProfilePanel() {
 
         <div>
           <label className="mb-2 block text-sm font-medium text-foreground">
+            {t('settingsCapability.seniorityLabel')}
+          </label>
+          <select
+            className={roInput}
+            value={form.seniorityBand || ''}
+            disabled={excelLocked || saving}
+            onChange={(e) => setForm((p) => ({ ...p, seniorityBand: e.target.value }))}
+          >
+            <option value="">{t('settingsCapability.selectPlaceholder')}</option>
+            {SENIORITY_BANDS.map((band) => (
+              <option key={band} value={band}>
+                {t(`settingsCapability.seniority.${band}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-2 block text-sm font-medium text-foreground">
             {t('settingsCapability.domain')}
           </label>
           <select

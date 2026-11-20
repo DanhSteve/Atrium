@@ -5,6 +5,7 @@ services:
     build:
       context: .
       dockerfile: api-gateway/Dockerfile
+      target: dev
 
     container_name: enterprise-api-gateway
 
@@ -67,6 +68,7 @@ services:
     build:
       context: .
       dockerfile: services/auth-service/Dockerfile
+      target: dev
 
     container_name: enterprise-auth-service
 
@@ -105,6 +107,7 @@ services:
     build:
       context: .
       dockerfile: services/user-service/Dockerfile
+      target: dev
 
     container_name: enterprise-user-service
 
@@ -143,6 +146,7 @@ services:
     build:
       context: .
       dockerfile: services/organization-service/Dockerfile
+      target: dev
 
     container_name: enterprise-organization-service
 
@@ -181,6 +185,7 @@ services:
     build:
       context: .
       dockerfile: services/role-permission-service/Dockerfile
+      target: dev
 
     container_name: enterprise-role-permission-service
 
@@ -217,6 +222,7 @@ services:
     build:
       context: .
       dockerfile: services/chat-service/Dockerfile
+      target: dev
 
     container_name: enterprise-chat-service
 
@@ -281,6 +287,7 @@ services:
     build:
       context: .
       dockerfile: services/project-service/Dockerfile
+      target: dev
 
     container_name: enterprise-project-service
 
@@ -337,6 +344,7 @@ services:
     build:
       context: .
       dockerfile: services/project-service/Dockerfile
+      target: dev
 
     container_name: enterprise-project-service
 
@@ -393,6 +401,7 @@ services:
     build:
       context: .
       dockerfile: services/voice-service/Dockerfile
+      target: dev
 
     container_name: enterprise-voice-service
 
@@ -422,31 +431,11 @@ services:
 
       GATEWAY_INTERNAL_TOKEN: ${GATEWAY_INTERNAL_TOKEN}
 
-      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672
-
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
-
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
-
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
-
-      MINIO_BUCKET: ${MINIO_BUCKET}
-
-      MINIO_REGION: ${MINIO_REGION}
-
-      MINIO_USE_SSL: ${MINIO_USE_SSL}
-
-      VOICE_RECORDING_ENABLED: ${VOICE_RECORDING_ENABLED}
-
     depends_on:
 
       - mongodb
 
       - redis
-
-      - rabbitmq
-
-      - minio
 
       - socket-service
 
@@ -471,6 +460,7 @@ services:
     build:
       context: .
       dockerfile: services/notification-service/Dockerfile
+      target: dev
 
     container_name: enterprise-notification-service
 
@@ -509,6 +499,7 @@ services:
     build:
       context: .
       dockerfile: services/socket-service/Dockerfile
+      target: dev
 
     container_name: enterprise-socket-service
 

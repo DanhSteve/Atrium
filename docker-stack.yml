@@ -39,6 +39,7 @@ services:
       update_config:
         parallelism: 1
         order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.75"
@@ -82,12 +83,30 @@ services:
       - ./services/auth-service/.env
     environment:
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${AUTH_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -114,10 +133,26 @@ services:
       - user_service_uploads:/app/uploads
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${USER_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -141,10 +176,26 @@ services:
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3013/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${ORGANIZATION_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -165,10 +216,26 @@ services:
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3015/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${ROLE_PERMISSION_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -199,12 +266,26 @@ services:
       - MINIO_USE_SSL=${MINIO_USE_SSL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${CHAT_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
       update_config:
         parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.75"
@@ -222,6 +303,13 @@ services:
       - RABBITMQ_URL=${RABBITMQ_URL}
       - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
       - CHAT_INTERNAL_TOKEN=${CHAT_INTERNAL_TOKEN}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - ROLE_PERMISSION_SERVICE_URL=${ROLE_PERMISSION_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
+      - AI_PROJECT_PLANNING_SERVICE_URL=${AI_PROJECT_PLANNING_SERVICE_URL}
       - TASK_FROM_FILE_WORKER=false
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3.8-max}
@@ -232,10 +320,26 @@ services:
       - LLM_CHAT_FALLBACK_MODELS=${LLM_CHAT_FALLBACK_MODELS:-}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3009/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${PROJECT_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.75"
@@ -254,6 +358,13 @@ services:
       - RABBITMQ_URL=${RABBITMQ_URL}
       - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
       - CHAT_INTERNAL_TOKEN=${CHAT_INTERNAL_TOKEN}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL}
+      - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - ROLE_PERMISSION_SERVICE_URL=${ROLE_PERMISSION_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
+      - AI_PROJECT_PLANNING_SERVICE_URL=${AI_PROJECT_PLANNING_SERVICE_URL}
       - TASK_FROM_FILE_WORKER=true
       - EXECUTION_CONTROL=${EXECUTION_CONTROL:-1}
       - EXECUTION_CONTROL_WORKER=${EXECUTION_CONTROL_WORKER:-1}
@@ -705,6 +816,7 @@ services:
       REDIS_USE_AUTH: ${REDIS_USE_AUTH:-true}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       USER_SERVICE_URL: ${USER_SERVICE_URL}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL}
       CHAT_SERVICE_URL: ${CHAT_SERVICE_URL}
       CHAT_SERVICE_DIRECT_URL: ${CHAT_SERVICE_DIRECT_URL}
       FRIEND_SERVICE_URL: ${FRIEND_SERVICE_URL}
@@ -713,8 +825,10 @@ services:
       CORS_ORIGIN: ${CORS_ORIGIN:-https://atrium.dev}
       VOICE_SIGNAL_PATH: /voice-socket
       MEDIASOUP_LISTEN_IP: ${MEDIASOUP_LISTEN_IP:-0.0.0.0}
-      MEDIASOUP_ANNOUNCED_IP: ${MEDIASOUP_ANNOUNCED_IP}
-      MEDIASOUP_PREFER_TCP: ${MEDIASOUP_PREFER_TCP:-true}
+      # Swarm bỏ qua env_file. Phải export IP public (services/voice-service/.env) trước deploy.
+      # Để trống thì dừng deploy — chuỗi rỗng khiến ICE quảng bá IP private, client ngoài mạng mất cam/mic.
+      MEDIASOUP_ANNOUNCED_IP: ${MEDIASOUP_ANNOUNCED_IP:?public ip required}
+      MEDIASOUP_PREFER_TCP: ${MEDIASOUP_PREFER_TCP:-false}
       MEDIASOUP_LOG_LEVEL: ${MEDIASOUP_LOG_LEVEL:-warn}
       MEDIASOUP_INITIAL_OUTGOING_BITRATE: ${MEDIASOUP_INITIAL_OUTGOING_BITRATE:-1000000}
       MEDIASOUP_IN_DOCKER: ${MEDIASOUP_IN_DOCKER:-true}
@@ -738,10 +852,26 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${VOICE_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
       placement:
         constraints:
           - node.labels.voice == true
@@ -762,12 +892,85 @@ services:
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
       - NOTIFICATION_ASYNC_DISPATCH=${NOTIFICATION_ASYNC_DISPATCH:-false}
       - NOTIFICATION_DISPATCH_WORKER=false
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       replicas: ${NOTIFICATION_SERVICE_REPLICAS:-1}
       restart_policy:
         condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 80M
+
+  report-service:
+    image: ${REPORT_SERVICE_IMAGE}
+    env_file:
+      - .env
+      - ./services/report-service/.env
+    environment:
+      - PORT=3026
+      - GATEWAY_INTERNAL_TOKEN=${GATEWAY_INTERNAL_TOKEN}
+      - REPORT_SERVICE_URL=${REPORT_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
+      - NOTIFICATION_SERVICE_URL=${NOTIFICATION_SERVICE_URL}
+      - VOICE_SERVICE_URL=${VOICE_SERVICE_URL}
+      - PROJECT_SERVICE_URL=${PROJECT_SERVICE_URL}
+      - DASHBOARD_RM_MAX_AGE_SEC=${DASHBOARD_RM_MAX_AGE_SEC:-120}
+      - DASHBOARD_STATS_MAX_ORGS=${DASHBOARD_STATS_MAX_ORGS:-1}
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_PORT=${REDIS_PORT}
+      - REDIS_URL=${REDIS_URL:-}
+      - REDIS_SENTINELS=${REDIS_SENTINELS:-}
+      - REDIS_SENTINEL_NAME=${REDIS_SENTINEL_NAME:-mymaster}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USE_AUTH=${REDIS_USE_AUTH:-true}
+      - RABBITMQ_URL=${RABBITMQ_URL}
+      - ENABLE_DASHBOARD_PROJECTION_CONSUMER=${ENABLE_DASHBOARD_PROJECTION_CONSUMER:-false}
+    networks:
+      - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3026/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    deploy:
+      replicas: ${REPORT_SERVICE_REPLICAS:-1}
+      restart_policy:
+        condition: on-failure
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
       resources:
         limits:
           cpus: "0.50"
@@ -823,6 +1026,8 @@ services:
       - NOTIFICATION_INTERNAL_TOKEN=${NOTIFICATION_INTERNAL_TOKEN}
       - NOTIFICATION_ASYNC_DISPATCH=true
       - NOTIFICATION_DISPATCH_WORKER=true
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
+      - SOCKET_SERVICE_URL=${SOCKET_SERVICE_URL}
       - RABBITMQ_URL=${RABBITMQ_URL}
     networks:
       - enterprise-network
@@ -891,6 +1096,9 @@ services:
       - ./services/socket-service/.env
     environment:
       - USER_SERVICE_URL=${USER_SERVICE_URL}
+      - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
+      - FRIEND_SERVICE_URL=${FRIEND_SERVICE_URL}
+      - ORGANIZATION_SERVICE_URL=${ORGANIZATION_SERVICE_URL}
       - USER_SERVICE_INTERNAL_TOKEN=${USER_SERVICE_INTERNAL_TOKEN}
       - REDIS_HOST=${REDIS_HOST}
       - REDIS_PORT=${REDIS_PORT}
@@ -905,6 +1113,18 @@ services:
       - SOCKET_IO_REDIS_ADAPTER=${SOCKET_IO_REDIS_ADAPTER:-true}
     networks:
       - enterprise-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3017/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
     deploy:
       # Scale >=2 cần SOCKET_IO_REDIS_ADAPTER=true + socket-edge sticky (host :3017).
       replicas: ${SOCKET_SERVICE_REPLICAS:-1}

@@ -283,6 +283,7 @@ function validateResourceImportRows(rows, options = {}) {
 
   const emailSeen = new Set();
   const employeeCodeSeen = new Set();
+  const phoneSeen = new Set();
   const normalizedRows = [];
   const details = [];
 
@@ -381,6 +382,15 @@ function validateResourceImportRows(rows, options = {}) {
         rowNumber,
         message: 'phone không hợp lệ (để trống hoặc 10 số VN, ví dụ 09xxxxxxxx / +84…).',
         errorCode: 'VALIDATION_PHONE_INVALID',
+      });
+      continue;
+    }
+
+    if (phoneParts.phone && phoneSeen.has(phoneParts.phone)) {
+      details.push({
+        rowNumber,
+        message: `phone bị trùng trong cùng file: ${phoneParts.phone}`,
+        errorCode: 'VALIDATION_PHONE_DUPLICATE',
       });
       continue;
     }
@@ -491,6 +501,7 @@ function validateResourceImportRows(rows, options = {}) {
 
     emailSeen.add(email);
     if (codeParts.value) employeeCodeSeen.add(codeParts.value);
+    if (phoneParts.phone) phoneSeen.add(phoneParts.phone);
     normalizedRows.push({
       rowNumber,
       employeeCode: codeParts.value,

@@ -10,14 +10,29 @@ ENV npm_config_fetch_retries=10 \
 
 COPY services/auth-service/package*.json ./
 
-RUN apk add --no-cache --virtual .build-deps python3 make g++ \
+RUN apk upgrade --no-cache \
+  && apk add --no-cache --virtual .build-deps python3 make g++ \
   && npm install --ignore-scripts && npm install -g nodemon \
   && apk del .build-deps
 
 COPY shared /shared
-RUN cd /shared && npm install --omit=dev --ignore-scripts
+RUN cd /shared && npm ci --omit=dev --ignore-scripts
 COPY services/auth-service/ .
 RUN node /shared/postinstall-link.cjs
+
+FROM build AS dev
+
+FROM node:20-alpine AS runtime
+
+WORKDIR /app
+
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm \
+           /usr/local/lib/node_modules/corepack \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+
+COPY --from=build /app /app
+COPY --from=build /shared /shared
 
 EXPOSE 3001
 

@@ -4,12 +4,25 @@ const roomManager = require('../sfu/roomManager');
 const voiceRoomSessionService = require('../services/voiceRoomSession.service');
 const voiceRoomLobby = require('../services/voiceRoomLobby.service');
 const voiceBroadcast = require('./voiceBroadcast');
+const { socketErrorMessage } = require('../utils/voiceErrorResponse');
+const {
+  resolveJoinedRoom,
+  resolveTrustedVoiceUserId,
+  createJoinRateLimiter,
+} = require('../utils/voiceSocketRoomGuard');
 
 const getUserFromSocket = (socket) => socket.data?.user || socket.user || {};
+const assertJoinRate = createJoinRateLimiter();
+
 const callbackError = (error, eventName = 'voice') => {
-  const msg = error?.message || 'Không thể xử lý thao tác thoại lúc này';
-  logger.warn(`[voice] ${eventName} failed: ${msg}`);
-  return { success: false, error: msg };
+  if (error?.errorCode === 'VOICE_ROOM_MISMATCH') {
+    logger.warn(`[voice] ${eventName} denied`, { errorCode: error.errorCode });
+  } else {
+    logger.warn(`[voice] ${eventName} failed: ${error?.message || 'unknown error'}`);
+  }
+  const body = { success: false, error: socketErrorMessage(error) };
+  if (error?.errorCode) body.errorCode = error.errorCode;
+  return body;
 };
 
 /** Grace period trước khi đóng phòng khi disconnect (F5 / mất mạng tạm thời). */
@@ -83,14 +96,20 @@ function registerVoiceNamespace(io) {
 
   voiceNamespace.on('connection', (socket) => {
     const authUser = getUserFromSocket(socket);
-    const userId = authUser.id || authUser.userId || authUser._id || socket.id;
-    const displayName = authUser.displayName || authUser.username || authUser.email || `user-${userId}`;
+    const userId = resolveTrustedVoiceUserId(authUser);
+    if (!userId) {
+      logger.warn(`[voice] reject socket without trusted user socket:${socket.id}`);
+      socket.disconnect(true);
+      return;
+    }
+    const displayName = authUser.displayName || authUser.username || `user-${userId}`;
     logger.info(`[voice] user connected ${userId} socket:${socket.id}`);
 
     socket.on('voice:joinRoom', async (payload = {}, callback = () => {}) => {
       try {
         const roomId = payload.roomId;
         if (!roomId) throw new Error('roomId is required');
+        assertJoinRate(userId);
 
         cancelPendingRoomFinalize(roomId);
 
@@ -145,14 +164,13 @@ function registerVoiceNamespace(io) {
           displayName,
         });
       } catch (error) {
-        const msg = error?.statusCode === 403 ? 'Forbidden' : error?.message;
-        callback({ success: false, error: msg || 'Không thể tham gia phòng thoại' });
+        callback(callbackError(error, 'voice:joinRoom'));
       }
     });
 
     socket.on('voice:createTransport', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const direction = payload.direction || 'send';
         const transport = await roomManager.createWebRtcTransport({
           roomId,
@@ -167,7 +185,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:connectTransport', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.connectTransport({
           roomId,
           socketId: socket.id,
@@ -182,7 +200,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:produce', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const result = await roomManager.produce({
           roomId,
           socketId: socket.id,
@@ -208,7 +226,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:getProducers', (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const producers = roomManager.getProducersForRoom({ roomId, socketId: socket.id });
         callback({ success: true, producers });
       } catch (error) {
@@ -218,7 +236,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:consume', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const consumer = await roomManager.consume({
           roomId,
           socketId: socket.id,
@@ -234,7 +252,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:resumeConsumer', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.resumeConsumer({
           roomId,
           socketId: socket.id,
@@ -248,7 +266,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:pauseProducer', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.pauseProducer({
           roomId,
           socketId: socket.id,
@@ -262,7 +280,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:resumeProducer', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.resumeProducer({
           roomId,
           socketId: socket.id,
@@ -320,7 +338,7 @@ function registerVoiceNamespace(io) {
 
     socket.on('voice:endRoomAsHost', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         if (!roomId) throw new Error('roomId is required');
 
         const allowed = await voiceRoomLobby.canActAsRoomHost(roomId, userId);
@@ -357,7 +375,8 @@ function registerVoiceNamespace(io) {
 
         callback({ success: true, ...closedPayload });
       } catch (error) {
-        callback({ success: false, error: error?.message || 'Không thể kết thúc phòng' });
+        logger.warn(`[voice] voice:endRoomAsHost failed: ${error?.message || 'unknown error'}`);
+        callback({ success: false, error: socketErrorMessage(error, 'Không thể kết thúc phòng') });
       }
     });
 

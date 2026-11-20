@@ -582,7 +582,20 @@ function roleReadPath(req) {
     .replace(/\/+/g, '/');
 }
 
-/** GET quyền/role của chính mình — không yêu cầu role:read (tránh vòng gà-trứng khi chưa gán role). */
+/**
+ * GET /api/documents?uploadedBy=<chính mình> — không cần file.file.download.
+ * organization-service từ chối uploadedBy khác user. Danh sách cả dự án vẫn cần grant.
+ */
+function isSelfDocumentLibraryRead(req, action) {
+  if (String(action || '') !== 'file.file.download') return false;
+  if (String(req.method || '').toUpperCase() !== 'GET') return false;
+  const path = normalizePathKey(roleReadPath(req));
+  if (path !== '/api/documents') return false;
+  const actorId = String(req.user?.id || '').trim();
+  const uploadedBy = String(req.query?.uploadedBy || '').trim();
+  return Boolean(actorId && uploadedBy === actorId);
+}
+
 function isSelfRoleReadRequest(req, action) {
   if (action !== 'role:read' || req.method !== 'GET') return false;
   const actorId = String(req.user?.id || '').trim();
@@ -728,6 +741,7 @@ module.exports = {
   classifyPermissionRoute,
   AUDITED_CLIENT_API_PATHS,
   isSelfRoleReadRequest,
+  isSelfDocumentLibraryRead,
   isOrgRoleCatalogRead,
   isRbacV2CatalogRead,
   isPositionGrantAction,

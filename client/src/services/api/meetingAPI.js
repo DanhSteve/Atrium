@@ -16,7 +16,11 @@ export const meetingAPI = {
     return apiClient.get(q ? `/meetings?${q}` : '/meetings');
   },
 
-  createMeeting: (data) => apiClient.post('/meetings', data),
+  createMeeting: (data) => {
+    const orgId = String(data?.organizationId || data?.serverId || '').trim();
+    const query = orgId ? `?organizationId=${encodeURIComponent(orgId)}` : '';
+    return apiClient.post(`/meetings${query}`, data);
+  },
 
   getMeetingById: (meetingId) => apiClient.get(`/meetings/${meetingId}`),
 

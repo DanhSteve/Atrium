@@ -2304,10 +2304,12 @@ async function getProjectFiles({ userId, projectId }) {
   }
   const boardIds = (project.boards || []).map((b) => b._id);
   if (!boardIds.length) return [];
+  const { buildParticipantTaskClause } = require('../utils/project/collabVisibility');
   const cards = await Task.find({
     boardId: { $in: boardIds },
     isActive: true,
     'attachments.0': { $exists: true },
+    ...buildParticipantTaskClause(userId),
   })
     .select('title attachments boardId')
     .lean();
@@ -2327,6 +2329,7 @@ async function getProjectFiles({ userId, projectId }) {
         taskId: c._id,
         taskTitle: decrypted.title || c.title,
         boardId: c.boardId,
+        projectId: String(projectId),
       });
     }
   }

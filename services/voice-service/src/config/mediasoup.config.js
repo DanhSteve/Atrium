@@ -39,12 +39,17 @@ const listenIps = resolveListenIps(process.env.MEDIASOUP_ANNOUNCED_IP);
 const preferTcp =
   process.env.MEDIASOUP_PREFER_TCP === '1' || process.env.MEDIASOUP_PREFER_TCP === 'true';
 
-if (process.env.NODE_ENV !== 'production') {
+// Log cả production: IP này là candidate ICE. Rỗng trong Docker → client publish không có RTP.
+// eslint-disable-next-line no-console
+console.info(
+  '[voice] mediasoup listenIps:',
+  JSON.stringify(listenIps),
+  preferTcp ? '(preferTcp)' : '(udpOnly)'
+);
+if (inDocker && listenIps.every((item) => !item.announcedIp)) {
   // eslint-disable-next-line no-console
-  console.info(
-    '[voice] mediasoup listenIps:',
-    JSON.stringify(listenIps),
-    preferTcp ? '(preferTcp)' : ''
+  console.error(
+    '[voice] Docker thiếu MEDIASOUP_ANNOUNCED_IP (IP public của host). Client ngoài mạng không nhận cam/mic.'
   );
 }
 
@@ -90,7 +95,7 @@ module.exports = {
   webRtcTransport: {
     listenIps,
     enableUdp: true,
-    enableTcp: true,
+    enableTcp: preferTcp,
     preferUdp: !preferTcp,
     initialAvailableOutgoingBitrate: parseNumber(
       process.env.MEDIASOUP_INITIAL_OUTGOING_BITRATE,

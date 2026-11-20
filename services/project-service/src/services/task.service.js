@@ -528,6 +528,41 @@ class TaskService {
         }
       }
 
+      // Execution Control: task mutate → outbox
+      if (task.projectId && task.organizationId) {
+        try {
+          const {
+            shouldEnqueueFromPatch,
+            enqueueTaskScanTriggerBestEffort,
+          } = require('./executionControl/triggers');
+          const keys = Object.keys(updateFields);
+          if (shouldEnqueueFromPatch(keys)) {
+            enqueueTaskScanTriggerBestEffort({
+              organizationId: task.organizationId,
+              projectId: task.projectId,
+              taskId,
+              origin: 'board',
+              reason: `updateTask:${keys.slice(0, 6).join(',')}`,
+            });
+          }
+        } catch {
+          /* EC optional */
+        }
+      }
+
+      // Effort release ledger (best-effort; does not fail task save)
+      try {
+        const { onTaskUpdated } = require('./effortRelease/effortReleaseHooks');
+        const afterPlain = updated?.toObject ? updated.toObject() : updated;
+        void onTaskUpdated({
+          beforeTask: task,
+          afterTask: afterPlain,
+          changedFields: Object.keys(updateFields),
+        });
+      } catch (err) {
+        logger.warn('[effortRelease] updateTask hook failed: %s', err?.message || err);
+      }
+
       logger.info(`Task updated: ${taskId}`);
       return await toClientTask(updated);
     } catch (error) {

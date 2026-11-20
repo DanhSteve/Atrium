@@ -660,8 +660,6 @@ function OrganizationsPage({
   const shouldRedirectEmptyOrganizations =
     organizationsLoaded &&
     organizations.length === 0 &&
-    !createOrgModalOpen &&
-    !location.state?.openCreateWorkspace &&
     !hasInviteQuery;
   useEffect(() => {
     if (suiteMode === 'communicate') {
@@ -1028,14 +1026,6 @@ function OrganizationsPage({
       return { orgId, token };
     }
   };
-
-  const toWorkspaceSlug = (value) =>
-    String(value || '')
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80);
 
   const loadOrganizations = async () => {
     try {
@@ -4899,7 +4889,6 @@ function OrganizationsPage({
           organizations={enrichedOrganizationsForPicker}
           locale={locale}
           onEnterOrg={handleEnterOrgFromPicker}
-          onCreateOrg={handleCreateOrganization}
           quickInviteValue={quickInviteInput}
           onQuickInviteChange={setQuickInviteInput}
           onQuickInviteSubmit={handleJoinQuickInvite}

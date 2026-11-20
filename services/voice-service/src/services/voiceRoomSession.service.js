@@ -47,8 +47,6 @@ async function onUserJoinRoom({ roomId, userId, organizationId, channelLabel, pe
       lobbyRoomId: isFreePublicLobbyRoom(roomKey) ? roomKey : undefined,
       status: 'active',
       startTime: new Date(),
-      isRecording: false,
-      recordingStatus: 'none',
       participants: [{ userId: hostOid, joinedAt: new Date() }],
     });
     await meeting.save();
@@ -92,7 +90,6 @@ async function finalizeRoomSession(roomId) {
       $set: {
         status: 'ended',
         endTime: new Date(),
-        isRecording: false,
         durationSec,
         recordingStatus: 'none',
       },

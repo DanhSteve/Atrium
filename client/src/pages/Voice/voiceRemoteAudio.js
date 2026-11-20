@@ -17,6 +17,37 @@ export async function applyRemoteAudioElement(el, { speakerOff, speakerVolume, s
   }
 }
 
+const pendingRemoteAudio = new Set();
+let remoteAudioUnlockBound = false;
+
+function retryPendingRemoteAudio() {
+  remoteAudioUnlockBound = false;
+  const elements = [...pendingRemoteAudio];
+  pendingRemoteAudio.clear();
+  elements.forEach((el) => {
+    el.play?.().catch((err) => {
+      console.warn('[voice] remote audio play failed', err?.message || err);
+      pendingRemoteAudio.add(el);
+    });
+  });
+  if (pendingRemoteAudio.size > 0) {
+    armRemoteAudioUnlock();
+  }
+}
+
+/** HTTPS chặn autoplay audio sau chuỗi await của mediasoup. Lần tương tác kế tiếp sẽ play. */
+function armRemoteAudioUnlock() {
+  if (remoteAudioUnlockBound || typeof document === 'undefined') return;
+  remoteAudioUnlockBound = true;
+  const once = () => {
+    document.removeEventListener('pointerdown', once, true);
+    document.removeEventListener('keydown', once, true);
+    retryPendingRemoteAudio();
+  };
+  document.addEventListener('pointerdown', once, true);
+  document.addEventListener('keydown', once, true);
+}
+
 export async function bindAndPlayRemoteAudio(el, stream, outputOpts) {
   if (!el || !stream) return;
   await applyRemoteAudioElement(el, outputOpts);
@@ -25,7 +56,10 @@ export async function bindAndPlayRemoteAudio(el, stream, outputOpts) {
   }
   try {
     await el.play();
+    pendingRemoteAudio.delete(el);
   } catch (err) {
     console.warn('[voice] remote audio play failed', err?.message || err);
+    pendingRemoteAudio.add(el);
+    armRemoteAudioUnlock();
   }
 }

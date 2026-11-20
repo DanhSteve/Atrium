@@ -81,6 +81,7 @@ const crypto = require('crypto');
 const {
   attachPlacementFromStructure,
   buildDepartmentRoster,
+  findPlacementByStructureMembers,
 } = require('../services/structurePlacement.service');
 // Không log JWT/link mời đầy đủ — production nên dùng HTTPS cho FRONTEND_URL.
 const ALLOWED_ROLES = ['owner', 'admin', 'hr', 'member'];

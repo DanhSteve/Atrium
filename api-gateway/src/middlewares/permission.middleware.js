@@ -8,6 +8,7 @@ const {
   isTaskAuthBypassRoute,
   isDownstreamAuthorizedRoute,
   isSelfRoleReadRequest,
+  isSelfDocumentLibraryRead,
   isOrgRoleCatalogRead,
   isRbacV2CatalogRead,
   isDelegatedUserRoleRead,
@@ -157,6 +158,7 @@ const permissionMiddleware = async (req, res, next) => {
     // Role CRUD/assign: ủy quyền xuống role-service (gateway không parse JSON body → không lấy được serverId từ body).
     if (
       isSelfRoleReadRequest(req, action) ||
+      isSelfDocumentLibraryRead(req, action) ||
       isOrgRoleCatalogRead(req, action) ||
       isRbacV2CatalogRead(req, action) ||
       isDelegatedUserRoleRead(req, action) ||
@@ -208,6 +210,12 @@ const permissionMiddleware = async (req, res, next) => {
       // Một số actions không cần serverId
       const globalActions = ['friend:', 'user:read', 'user:write'];
       if (globalActions.some((prefix) => action.startsWith(prefix))) {
+        return next();
+      }
+
+      // Lobby / join / end theo meetingId không gửi organizationId.
+      // Có organizationId trên query thì check đúng meeting.meeting.*.
+      if (String(action).startsWith('meeting.meeting.')) {
         return next();
       }
       

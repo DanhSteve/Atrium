@@ -27,12 +27,14 @@ import {
   ADMIN_DOMAIN_STORAGE_KEY,
   ADMIN_SUITE_COLOR,
   applyOrgLevelFilterToDomain,
+  flattenAdminNavItems,
   getVisibleAdminDomains,
   normalizeAdminPath,
   resolveAdminDomainFromPath,
   splitNavSectionItems,
 } from '../../config/adminDomainsConfig';
 import { useShellLayout } from '../../context/ShellLayoutContext';
+import { useWorkspaceSuite, SUITE } from '../../context/WorkspaceSuiteContext';
 import { useAppStrings } from '../../locales/appStrings';
 import useCompanyAdminAccess from '../../hooks/useCompanyAdminAccess';
 import { useEffectiveMasterGrants } from '../../hooks/useEffectiveMasterGrants';
@@ -54,9 +56,15 @@ import {
   FIGMA_SIDEBAR_NAV,
   FIGMA_SIDEBAR_SECTION_LABEL,
   FIGMA_SIDEBAR_SUITE_STRIP,
+  SUITE_COLORS,
   figmaNavItemBg,
   figmaNavItemClass,
 } from './figmaShellClasses';
+
+function firstVisibleNavPath(domain) {
+  const item = flattenAdminNavItems(domain || {}).find((entry) => entry?.nav !== 'hidden' && entry?.path);
+  return item?.path || domain?.path || '/admin';
+}
 
 const COLLAPSE_KEY = 'vh_admin_sidebar_collapsed';
 const ADMIN_COLOR = ADMIN_SUITE_COLOR;
@@ -86,15 +94,7 @@ function AdminDomainPicker({ domains, selectedDomain, onSelect }) {
   const { t } = useAppStrings();
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onDocClick = (event) => {
-      if (!rootRef.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [open]);
+  const triggerRef = useRef(null);
 
   useEffect(() => {
     setOpen(false);
@@ -108,13 +108,18 @@ function AdminDomainPicker({ domains, selectedDomain, onSelect }) {
         {t('adminDomains.selectDomain')}
       </label>
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-haspopup="listbox"
-        className="flex w-full items-center gap-2 rounded-lg border border-red-500/25 bg-[#0f0a12] py-2 pl-2.5 pr-2 text-left outline-none transition hover:border-red-500/40 focus:border-red-500/50 focus:ring-1 focus:ring-red-500/30"
+        className="flex w-full items-center gap-2 rounded-lg border bg-[#0f0a12] py-2 pl-2.5 pr-2 text-left outline-none transition focus:ring-1"
+        style={{
+          borderColor: 'var(--admin-suite-accent-border)',
+          boxShadow: open ? '0 0 0 1px var(--admin-suite-accent-border)' : undefined,
+        }}
       >
-        <Icon size={14} className="shrink-0 text-red-400" aria-hidden />
+        <Icon size={14} className="shrink-0" style={{ color: ADMIN_COLOR }} aria-hidden />
         <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-white/90">
           {selectedDomain ? t(selectedDomain.labelKey) : t('adminDomains.allDomains')}
         </span>
@@ -374,10 +379,9 @@ function AdminNavSectionGroup({
           onClick={onToggle}
           aria-expanded={isExpanded}
           className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-2 text-left transition ${
-            hasActive
-              ? 'bg-red-500/15 text-red-200'
-              : 'text-white/50 hover:bg-white/[0.05] hover:text-white/75'
+            hasActive ? 'text-white' : 'text-white/50 hover:bg-white/[0.05] hover:text-white/75'
           }`}
+          style={hasActive ? { background: 'var(--admin-suite-accent-soft)' } : undefined}
         >
           <span className="text-[0.625rem] font-bold uppercase tracking-[0.08em]">{t(section.labelKey)}</span>
           <ChevronDown
@@ -417,6 +421,7 @@ export default function AdminNavigationSidebar({ isFullAccess: _isFullAccess = f
       return false;
     }
   });
+  const [showSuitePicker, setShowSuitePicker] = useState(false);
   const [expandedSectionByDomain, setExpandedSectionByDomain] = useState({});
 
   const grantCtx = useMemo(
@@ -499,6 +504,7 @@ export default function AdminNavigationSidebar({ isFullAccess: _isFullAccess = f
     const next = !collapsed;
     setCollapsed(next);
     localStorage.setItem(COLLAPSE_KEY, JSON.stringify(next));
+    if (next) setShowSuitePicker(false);
   };
 
   const handleDomainSelect = useCallback(
@@ -543,8 +549,11 @@ export default function AdminNavigationSidebar({ isFullAccess: _isFullAccess = f
         />
       ) : null}
       <div
-        className={`${FIGMA_SIDEBAR} ${widthClass} fixed inset-y-0 left-0 z-[250] transform border-r-[#EF444422] transition-transform duration-200 ease-enterprise lg:relative lg:z-30 lg:translate-x-0 ${sidebarTranslate}`}
-        style={{ background: 'linear-gradient(180deg, #12080A 0%, #0D0D1A 55%, #0A0A14 100%)' }}
+        className={`${FIGMA_SIDEBAR} ${widthClass} fixed inset-y-0 left-0 z-[250] transform border-r transition-transform duration-200 ease-enterprise lg:relative lg:z-30 lg:translate-x-0 ${sidebarTranslate}`}
+        style={{
+          borderRightColor: 'var(--admin-suite-accent-border)',
+          background: 'linear-gradient(180deg, #0b1220 0%, #0D0D1A 55%, #0A0A14 100%)',
+        }}
       >
         <div className={`relative ${FIGMA_SIDEBAR_SUITE_STRIP}`}>
           <div
@@ -598,12 +607,78 @@ export default function AdminNavigationSidebar({ isFullAccess: _isFullAccess = f
               </button>
             )}
           </div>
+
+          <MotionPresence open={suitePickerOpen}>
+            <motion.div
+              key="manage-suite-picker"
+              className="absolute left-2 right-2 top-[calc(100%+4px)] z-[200] overflow-hidden rounded-xl border border-white/10 bg-[#0D0D1A] shadow-2xl vh-motion-respect"
+              role="menu"
+              {...motionPopover}
+            >
+              <div className="px-2.5 pb-1 pt-2 text-[0.575rem] font-bold uppercase tracking-widest text-white/25">
+                {t('nav.chooseSpace')}
+              </div>
+              {allowedSuites.map((sId) => {
+                const isCurrent = sId === 'manage';
+                const labels = {
+                  label: sId === 'manage' ? adminSuiteLabel : t(`nav.suite.${sId}.label`),
+                  sublabel: t(`nav.suite.${sId}.sublabel`),
+                };
+                const sc = SUITE_COLORS[sId] || ADMIN_COLOR;
+                return (
+                  <button
+                    key={sId}
+                    type="button"
+                    onClick={() => {
+                      const suiteMap = {
+                        communicate: SUITE.COMMUNICATE,
+                        company: SUITE.COMPANY,
+                        projects: SUITE.PROJECTS,
+                        manage: SUITE.MANAGE,
+                      };
+                      const targetSuite = suiteMap[sId];
+                      const path =
+                        sId === 'manage' ? adminSuitePath : getDefaultPathForSuite(targetSuite);
+                      navigateToSuite(targetSuite, { path });
+                      setShowSuitePicker(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 border-none px-3 py-2 text-left transition duration-fast ease-enterprise motion-reduce:transition-none"
+                    style={{
+                      background: isCurrent ? `${sc}18` : 'transparent',
+                      borderLeft: `3px solid ${isCurrent ? sc : 'transparent'}`,
+                    }}
+                  >
+                    <div
+                      className="h-[7px] w-[7px] shrink-0 rounded-full"
+                      style={{ background: sc, boxShadow: isCurrent ? `0 0 6px ${sc}` : 'none' }}
+                    />
+                    <div>
+                      <div
+                        className="text-[0.7812rem]"
+                        style={{
+                          fontWeight: isCurrent ? 700 : 500,
+                          color: isCurrent ? sc : 'rgba(255,255,255,0.6)',
+                        }}
+                      >
+                        {labels.label}
+                      </div>
+                      <div className="text-[0.625rem] text-white/25">{labels.sublabel}</div>
+                    </div>
+                    {isCurrent ? (
+                      <ChevronsRight size={11} className="ml-auto" style={{ color: sc }} />
+                    ) : null}
+                  </button>
+                );
+              })}
+              <div className="h-1.5" />
+            </motion.div>
+          </MotionPresence>
         </div>
 
         <nav className={`${FIGMA_SIDEBAR_NAV} relative`}>
           {!collapsed ? (
             <AdminDomainPicker
-              domains={visibleDomains}
+              domains={selectableDomains.length ? selectableDomains : visibleDomains}
               selectedDomain={selectedDomain}
               onSelect={handleDomainSelect}
             />
@@ -643,7 +718,14 @@ export default function AdminNavigationSidebar({ isFullAccess: _isFullAccess = f
 
       <OrgStructureSetupModal
         orgId={orgId}
-        open={Boolean(orgId) && selectedDomainId === 'org-structure' && orgStructureSetupCompleted === false}
+        open={
+          Boolean(orgId) &&
+          selectedDomainId === 'org-structure' &&
+          canViewStructure &&
+          canUpdateStructure &&
+          !orgStructureLevelsError &&
+          orgStructureSetupCompleted === false
+        }
         onCompleted={async (payload) => {
           const levels = Array.isArray(payload?.levels) ? payload.levels : [];
           await reloadOrgStructureLevels();

@@ -19,6 +19,14 @@ function unwrap(res) {
   return res?.data?.data ?? res?.data ?? res;
 }
 
+function mondayOfWeek(date = new Date()) {
+  const d = new Date(date);
+  const day = d.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
 function barColor(row) {
   if (!row.headcount) return 'bg-muted';
   const used = row.allocatedFtePct / Math.max(1, row.capacityFtePct);
@@ -28,12 +36,12 @@ function barColor(row) {
 }
 
 /**
- * Admin — Department Capacity (headcount / allocated / available).
+ * Admin — Department Capacity (execution ledger hours / week).
  */
 export default function DepartmentCapacityPanel({ orgId }) {
   const { t } = useAppStrings();
   const [loading, setLoading] = useState(false);
-  const [asOf, setAsOf] = useState(() => new Date().toISOString().slice(0, 10));
+  const [weekStart, setWeekStart] = useState(() => mondayOfWeek());
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState('');
 
@@ -42,7 +50,7 @@ export default function DepartmentCapacityPanel({ orgId }) {
     setLoading(true);
     setLoadError('');
     try {
-      const res = await projectAPI.getDepartmentCapacity(orgId, { asOf });
+      const res = await projectAPI.getDepartmentCapacity(orgId, { weekStart, asOf: weekStart });
       setData(unwrap(res));
     } catch (error) {
       setLoadError(resolveApiErrorMessage(error, { t, fallback: t('adminTasks.capacityLoadFail') }));
@@ -50,7 +58,7 @@ export default function DepartmentCapacityPanel({ orgId }) {
     } finally {
       setLoading(false);
     }
-  }, [orgId, asOf, t]);
+  }, [orgId, weekStart, t]);
 
   useEffect(() => {
     load();
@@ -86,12 +94,13 @@ export default function DepartmentCapacityPanel({ orgId }) {
       }
     >
       {totals ? (
-        <div className="mb-4 grid gap-3 sm:grid-cols-4">
+        <div className="mb-4 grid gap-3 sm:grid-cols-5">
           {[
             { label: t('adminTasks.capacityHeadcount'), value: totals.headcount },
-            { label: t('adminTasks.capacityAllocated'), value: `${totals.allocatedFtePct}%` },
-            { label: t('adminTasks.capacityAvailable'), value: `${totals.availableFtePct}%` },
-            { label: t('adminTasks.capacityOverPeople'), value: totals.overallocatedPeople },
+            { label: t('adminTasks.capacityAllocated'), value: `${totals.allocationHours ?? 0}h` },
+            { label: t('adminTasks.capacityActual'), value: `${totals.actualHours ?? 0}h` },
+            { label: t('adminTasks.capacityRemaining'), value: `${totals.remainingCommittedHours ?? 0}h` },
+            { label: t('adminTasks.capacityAvailable'), value: `${totals.availableHours ?? 0}h` },
           ].map((card) => (
             <div key={card.label} className="rounded-xl border border-border bg-card px-3 py-2.5">
               <p className="text-[11px] uppercase tracking-wide text-muted-foreground">{card.label}</p>
@@ -112,9 +121,11 @@ export default function DepartmentCapacityPanel({ orgId }) {
         ) : (
           <ul className="space-y-3">
             {items.map((row) => {
+              const used =
+                (Number(row.actualHours) || 0) + (Number(row.remainingCommittedHours) || 0);
               const pct =
-                row.capacityFtePct > 0
-                  ? Math.min(100, Math.round((row.allocatedFtePct / row.capacityFtePct) * 100))
+                row.allocationHours > 0
+                  ? Math.min(100, Math.round((used / row.allocationHours) * 100))
                   : 0;
               return (
                 <li key={row.departmentId} className="rounded-lg border border-border px-3 py-2.5">
@@ -143,9 +154,8 @@ export default function DepartmentCapacityPanel({ orgId }) {
                   </div>
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
                     {t('adminTasks.capacityPeopleBreakdown', {
-                      available: row.availablePeople,
-                      partial: row.partialPeople,
-                      over: row.overallocatedPeople,
+                      over: row.overloadedPeople ?? 0,
+                      remaining: row.remainingCommittedHours ?? 0,
                     })}
                   </p>
                 </li>

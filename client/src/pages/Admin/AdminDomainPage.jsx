@@ -95,6 +95,7 @@ import TasksStatusPriorityPanel from '../../features/adminTasks/TasksStatusPrior
 import TasksExportPanel from '../../features/adminTasks/TasksExportPanel';
 import TasksProjectVisibilityPolicyPanel from '../../features/adminTasks/TasksProjectVisibilityPolicyPanel';
 import DepartmentCapacityPanel from '../../features/adminTasks/DepartmentCapacityPanel';
+import ResourceAllocationPanel from '../../features/adminTasks/ResourceAllocationPanel';
 import ResourcePlannerPanel from '../../features/adminTasks/ResourcePlannerPanel';
 import RoleEffortBudgetTemplatePanel from '../../features/adminTasks/RoleEffortBudgetTemplatePanel';
 import RequirementTemplatePanel from '../../features/adminRequirements/RequirementTemplatePanel';
@@ -281,6 +282,7 @@ const TASK_PANELS = {
   'tasks-export': TasksExportPanel,
   'tasks-project-visibility-policy': TasksProjectVisibilityPolicyPanel,
   'tasks-department-capacity': DepartmentCapacityPanel,
+  'tasks-resource-allocation': ResourceAllocationPanel,
   'tasks-resource-planner': ResourcePlannerPanel,
   'tasks-role-effort-budget-template': RoleEffortBudgetTemplatePanel,
   'tasks-utilization': UtilizationPanel,

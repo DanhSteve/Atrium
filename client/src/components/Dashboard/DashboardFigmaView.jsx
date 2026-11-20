@@ -23,7 +23,7 @@ import { buildCompanyWorkspacePath, buildProjectsPickerPath } from '../../utils/
  * Blueprint 3 cấp theo thiết kế Figma:
  * - Level 1: Role banner + AI Insight Hero
  * - Level 2: 4 thẻ KPI (metric cards)
- * - Level 3: Chart + Analytics + Quick Nav + Pending + 3 cột (Messages/Meetings/Workspaces)
+ * - Level 3: Chart + Analytics + Quick Nav + Pending + 2 cột (Messages/Meetings)
  */
 export default function DashboardFigmaView({
   isGuest,

@@ -65,6 +65,7 @@ async function getCapacity(req, res) {
       organizationId,
       departmentIds: parseDeptIds(req.query.departmentIds),
       asOf: req.query.asOf,
+      weekStart: req.query.weekStart || req.query.weekKey || req.query.asOf,
       actorUserId: userId,
     });
     return res.json({ success: true, data });

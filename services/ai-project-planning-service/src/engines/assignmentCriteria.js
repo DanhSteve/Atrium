@@ -522,7 +522,6 @@ module.exports = {
   evaluateHard,
   skillCoverageRatio,
   requiredSkillNames,
-  roleKeysForMatch,
   roleMatches,
   isAtProjectCap,
   availableCapacityHours,

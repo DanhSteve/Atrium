@@ -1054,53 +1054,6 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
       })
     );
   }
-
-  // Epic/story owners — separate from leaf assignments (resource.containerOwners).
-  for (const owner of Array.isArray(container?.resource?.containerOwners)
-    ? container.resource.containerOwners
-    : []) {
-    const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
-    const userId = String(owner?.userId || '').trim();
-    if (!wbsId || !userId || userId === 'UNASSIGNED') continue;
-    if (coveredTaskIds.has(wbsId)) continue;
-    const task = taskById.get(wbsId);
-    if (!task) continue;
-    const level = String(owner?.level || task?.level || '').toLowerCase();
-    if (level !== 'epic' && level !== 'story' && level !== 'module') continue;
-    const effortHours =
-      owner?.effortHours != null && Number.isFinite(Number(owner.effortHours))
-        ? Number(owner.effortHours)
-        : null;
-    const displayName = resolveAssigneeLabel(userId, owner, null, nameByUserId);
-    const levelLabel =
-      level === 'epic' || level === 'module'
-        ? tr(t, 'requirements.gate2OwnerEpic', 'Epic owner')
-        : tr(t, 'requirements.gate2OwnerStory', 'Story owner');
-    const taskTitle = task.name || task.title || wbsId;
-    rows.push(
-      makeAssignmentRow({
-        logicalId: `asg-owner:${wbsId}`,
-        id: wbsId,
-        title: `${levelLabel}: ${taskTitle}`,
-        assignee: displayName,
-        assigneeUserId: userId,
-        suggestedRoleKey: task?.suggestedRoleKey || '',
-        taskIds: [wbsId],
-        effortHours,
-        score:
-          owner?.score != null && Number.isFinite(Number(owner.score))
-            ? Number(owner.score)
-            : null,
-        status: 'READY',
-        summary: [levelLabel, displayName, effortHours != null ? `${effortHours}h` : '']
-          .filter(Boolean)
-          .join(' · '),
-        provenance: 'container_owner',
-      })
-    );
-    coveredTaskIds.add(wbsId);
-  }
-
   const projectStart =
     pack?.overview?.startDate ||
     pack?.calendar?.startDate ||

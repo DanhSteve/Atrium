@@ -457,10 +457,9 @@ services:
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - LLM_CHAT_MODEL=${LLM_CHAT_MODEL:-}
       - LLM_CHAT_FALLBACK_MODELS=${LLM_CHAT_FALLBACK_MODELS:-}
-      # HOW-sec chunk pool (Dependency / Quality / …). Worker WBS keeps its own LLM_MAX_INFLIGHT.
+      # Dependency chunk pool (howSecs) — do not put LLM_MAX_INFLIGHT in root .env (worker stays 6).
       - LLM_MAX_INFLIGHT=4
-      - LLM_QUEUE_TIMEOUT_MS=180000
-      - HOW_QUALITY_SLICE_CONCURRENCY=4
+      - LLM_QUEUE_TIMEOUT_MS=1800000
       # DashScope free embed when LLM_PROVIDER=openai_compatible|dashscope; Ollama tags ignored in code
       - RAG_EMBEDDING_MODEL=${RAG_EMBEDDING_MODEL:-text-embedding-v4}
       - RAG_EMBEDDING_VERSION=${RAG_EMBEDDING_VERSION:-dashscope-text-embedding-v4}
@@ -561,11 +560,10 @@ services:
       - LLM_JOBS_TYPES=${LLM_JOBS_TYPES:-*}
       - LLM_JOBS_QUEUE=${LLM_JOBS_QUEUE:-ai.planning.llm_jobs}
       - LLM_JOBS_DLQ=${LLM_JOBS_DLQ:-ai.planning.llm_jobs.dlq}
-      - LLM_JOBS_PREFETCH=${LLM_JOBS_PREFETCH:-4}
+      - LLM_JOBS_PREFETCH=${LLM_JOBS_PREFETCH:-2}
       - LLM_WORKER_MAX=${LLM_WORKER_MAX:-3}
       - LLM_WORKER_TASKS=${LLM_WORKER_TASKS:-2}
       - LLM_MAX_INFLIGHT=${LLM_MAX_INFLIGHT:-6}
-      - LLM_QUEUE_TIMEOUT_MS=${LLM_QUEUE_TIMEOUT_MS:-180000}
       - ARTIFACT_STORE=${ARTIFACT_STORE:-0}
       - AI_PLANNING_LLM=${AI_PLANNING_LLM:-1}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}

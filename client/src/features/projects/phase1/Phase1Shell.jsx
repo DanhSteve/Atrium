@@ -148,27 +148,8 @@ export default function Phase1Shell({
   const onHitlPromoted = useCallback(() => {
     setLeavingAfterPromote(true);
     showHeaderLoading(t('nav.projectsModuleSwitching'));
-    // Optimistic: stale RA cache would make isAiHitlIncomplete bounce back to /ai-hitl.
-    queryClient.setQueryData(queryKeys.projectHub.project(projectId), (prev) => {
-      if (!prev || typeof prev !== 'object') {
-        return {
-          _id: projectId,
-          deliveryPhase: 'development',
-          status: 'in_development',
-        };
-      }
-      return {
-        ...prev,
-        deliveryPhase: 'development',
-        status: 'in_development',
-      };
-    });
-    queryClient.setQueryData(aiHitlNavLinkedPackQueryKey(orgId, projectId), (prev) => {
-      if (!prev || typeof prev !== 'object') return prev;
-      return { ...prev, status: 'project_linked' };
-    });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
-    void queryClient.invalidateQueries({
+    queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
+    queryClient.invalidateQueries({
       queryKey: aiHitlNavLinkedPackQueryKey(orgId, projectId),
     });
     navigate(postPromotePath, { replace: true });
@@ -177,13 +158,6 @@ export default function Phase1Shell({
   useEffect(() => {
     if (orgId) writeStoredLastOrganizationId(orgId);
   }, [orgId]);
-
-  // Drop the promote leave-lock once the URL is no longer /ai-hitl.
-  useEffect(() => {
-    if (!leavingAfterPromote) return;
-    if (String(module) === 'ai-hitl') return;
-    setLeavingAfterPromote(false);
-  }, [leavingAfterPromote, module]);
 
   if (!projectId) {
     return <Navigate to={buildProjectsPickerPath(orgId)} replace />;

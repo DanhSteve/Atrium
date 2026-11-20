@@ -834,25 +834,6 @@ async function runEmployeeMatching(
     hardGateSummary: policyEnabled ? { ...hardGateSummary } : null,
   });
 
-  // Dedicated Lead/QL shortlists for story + epic (container owners).
-  const { appendContainerOwnerRecommendations } = require('./containerOwnerAssign');
-  recommendations = appendContainerOwnerRecommendations(recommendations, {
-    tasks: container?.planning?.tasks || [],
-    poolItems: pool,
-    shortlistK: effectiveShortlistK,
-    scoreFn: (item, node) =>
-      scorePoolItemForTask({
-        item,
-        task: node,
-        container,
-        blockers,
-        criticalIds,
-        bookedHoursByUserDay: bookedMap,
-        requiredSkillIds: reqSkillIds,
-        planningHints,
-      }),
-  });
-
   return {
     status: 'ready',
     model: null,

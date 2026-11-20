@@ -252,15 +252,7 @@ function nextPlanningSortOrder(ctx, type, explicit) {
   return next;
 }
 
-async function createPlanningItemFast(ctx, {
-  userId,
-  type,
-  title,
-  description,
-  parentPlanningMeta,
-  sortOrder,
-  assigneeId = null,
-}) {
+async function createPlanningItemFast(ctx, { userId, type, title, description, parentPlanningMeta, sortOrder }) {
   const itemType = type;
   let parentOid = null;
   if (parentPlanningMeta && itemType === 'feature') {
@@ -274,7 +266,6 @@ async function createPlanningItemFast(ctx, {
     }
   }
 
-  const assigneeOid = parseOid(assigneeId);
   const row = await PlanningItem.create({
     organizationId: ctx.project.organizationId,
     projectId: ctx.project._id,
@@ -286,11 +277,7 @@ async function createPlanningItemFast(ctx, {
     priority: normalizePlanningPriority(),
     sortOrder: nextPlanningSortOrder(ctx, itemType, sortOrder),
     createdBy: userId,
-    ...(assigneeOid ? { assigneeId: assigneeOid } : {}),
   });
-  if (assigneeOid) {
-    ctx.assigneeIds.add(String(assigneeOid));
-  }
   return row.toObject();
 }
 
@@ -662,7 +649,6 @@ async function importBlueprintWorkItemsFast(input) {
           description,
           parentPlanningMeta: planningType === 'feature' ? links.parentPlanningMeta : null,
           sortOrder: row.sortOrder,
-          assigneeId: planningType === 'epic' ? assigneeId : null,
         });
 
         idMap.set(blueprintTaskId, {
@@ -674,7 +660,6 @@ async function importBlueprintWorkItemsFast(input) {
           featureId: planningType === 'feature' ? created._id : null,
         });
         stats.planningItems += 1;
-        if (planningType === 'epic' && assigneeId) stats.assigned += 1;
         continue;
       }
 

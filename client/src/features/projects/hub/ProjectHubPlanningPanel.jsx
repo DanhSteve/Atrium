@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DndContext,
   PointerSensor,
@@ -35,7 +35,7 @@ import {
 } from './projectHubUtils';
 import { visibleCreateMenuTypes, isBoardCreateType, isPlanningCreateType } from './projectWorkTypes';
 import { useProjectWorkTypes } from './useProjectWorkTypes';
-import { buildBacklogTree, flattenBacklogIssues, isBoardSprintReady, typesInBand } from './projectHubHierarchy';
+import { buildBacklogTree, isBoardSprintReady, typesInBand } from './projectHubHierarchy';
 
 const PLAN_VIEWS = [
   { id: 'backlog', labelKey: 'workspace.projectHubTabPlanning' },
@@ -285,7 +285,7 @@ export default function ProjectHubPlanningPanel({
   const productBacklogRoots = productBacklogTree.roots || [];
 
   const productBacklog = useMemo(
-    () => flattenBacklogIssues(productBacklogRoots),
+    () => productBacklogRoots.map((r) => r.issue).filter(Boolean),
     [productBacklogRoots]
   );
 
@@ -310,7 +310,7 @@ export default function ProjectHubPlanningPanel({
   const issuesBySprint = useMemo(() => {
     const map = new Map();
     for (const [sid, roots] of sprintBacklogTrees.entries()) {
-      map.set(sid, flattenBacklogIssues(roots));
+      map.set(sid, (roots || []).map((r) => r.issue).filter(Boolean));
     }
     return map;
   }, [sprintBacklogTrees]);
@@ -931,23 +931,6 @@ export default function ProjectHubPlanningPanel({
     />
   );
 
-  const renderTreeRows = (rows, containerId, depth = 0) =>
-    (rows || []).map((row) => {
-      const issue = row?.issue;
-      if (!issue) return null;
-      const children = Array.isArray(row.children) ? row.children : [];
-      const issueId = String(issue._id || issue.id || '');
-      return (
-        <Fragment key={issueId || `${containerId}:${depth}`}>
-          {renderIssueRow(issue, containerId, {
-            depth,
-            hasChildren: children.length > 0,
-          })}
-          {renderTreeRows(children, containerId, depth + 1)}
-        </Fragment>
-      );
-    });
-
   if (loading) {
     return (
       <div className={`px-4 py-8 text-center text-sm ${muted}`} role="status">
@@ -1074,7 +1057,14 @@ export default function ProjectHubPlanningPanel({
                       t={t}
                       isDarkMode={isDarkMode}
                     >
-                      {renderTreeRows(sprintRoots, `sprint:${sid}`)}
+                      {sprintRoots.map((root) => {
+                        const rootId = String(root?.issue?._id || root?.issue?.id || '');
+                        const children = Array.isArray(root?.children) ? root.children : [];
+                        return renderIssueRow(root.issue, `sprint:${sid}`, {
+                          depth: 0,
+                          hasChildren: children.length > 0,
+                        });
+                      })}
                     </ProjectHubSprintSection>
                   );
                 })
@@ -1118,7 +1108,13 @@ export default function ProjectHubPlanningPanel({
                           {t('workspace.projectHubPlanBacklogEmpty')}
                         </p>
                       ) : (
-                        renderTreeRows(productBacklogRoots, 'backlog')
+                        productBacklogRoots.map((root) => {
+                          const children = Array.isArray(root?.children) ? root.children : [];
+                          return renderIssueRow(root.issue, 'backlog', {
+                            depth: 0,
+                            hasChildren: children.length > 0,
+                          });
+                        })
                       )}
                     </BacklogDropZone>
                     <ProjectHubInlineCreateBar

@@ -1,6 +1,6 @@
 /**
  * AI HITL navigation — incomplete AI draft stays on /ai-hitl (Phase 0 in suite shell);
- * after Gate2 promote → Phase 2 board.
+ * after Gate2 promote → project /overview.
  */
 
 import { buildProjectsAiHitlPath, buildProjectsModulePath } from '../../../../utils/suitePathUtils.js';
@@ -94,16 +94,14 @@ export function resolveAiProjectEntryPath({
 
 /**
  * Path after HITL promote / when leaving HITL because ready.
+ * Always project overview (not board) so PO lands on the phase hub after promote.
  */
 export function resolvePostHitlProjectPath({ projectId, project = null, boardId = '' } = {}) {
   const pid = String(projectId || project?._id || project?.projectId || '').trim();
   if (!pid) return '/projects';
   const bid = String(boardId || project?.defaultBoardId || '').trim();
   const defaultBoardId = String(project?.defaultBoardId || '').trim();
-  // RULE-04: after promote → Phase 2 home
-  const phase = norm(project?.deliveryPhase) || 'development';
-  const home = phaseHomeModule(PROMOTED_PHASES.has(phase) ? phase : 'development');
-  return buildProjectsModulePath(pid, home, {
+  return buildProjectsModulePath(pid, 'overview', {
     boardId: bid,
     defaultBoardId: defaultBoardId || bid,
   });

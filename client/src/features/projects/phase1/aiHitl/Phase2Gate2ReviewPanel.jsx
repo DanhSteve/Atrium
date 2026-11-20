@@ -326,6 +326,9 @@ export default function Phase2Gate2ReviewPanel({
   );
   const assignmentPoolFailed = peopleQueries.some((query) => query.isError);
 
+  const decisionsRef = useRef(decisions);
+  decisionsRef.current = decisions;
+
   const shownAssignmentById = () => {
     const list = bySection.assignments || [];
     const filled = fillUnassignedWithReadyPeople(list, peopleByRole);
@@ -344,11 +347,12 @@ export default function Phase2Gate2ReviewPanel({
         (item, index) => getGate2RowId(item, index) === String(logicalId)
       );
     const nextPatch = withRecalcSprintDecision(row, patch, pack);
-    const current = isControlled ? controlledDecisions : localDecisions;
+    const prev = decisionsRef.current || {};
     const nextDecisions = {
-      ...(current || {}),
-      [logicalId]: { ...(current?.[logicalId] || {}), ...nextPatch },
+      ...prev,
+      [logicalId]: { ...(prev[logicalId] || {}), ...nextPatch },
     };
+    decisionsRef.current = nextDecisions;
     if (String(row?.section || '') === 'assignments') {
       const shown = shownAssignmentById();
       const dirty = Object.entries(nextDecisions).some(([id, decision]) =>

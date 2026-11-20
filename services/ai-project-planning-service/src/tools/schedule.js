@@ -165,6 +165,7 @@ async function schedule(input = {}, context = {}) {
     projectStart: resolvedStart,
     projectDeadline: toolData.overview?.deadline || pack.overview?.deadline || null,
     calendar,
+    employees,
     meetingHoursByUserDay:
       toolData.meetingHoursByUserDay &&
       typeof toolData.meetingHoursByUserDay === 'object' &&

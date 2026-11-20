@@ -24,7 +24,6 @@ import {
   assignmentSchedulePayloadChanged,
   assignmentsNeedScheduleRefresh,
   enrichAssignmentRowsWithSchedule,
-  UNASSIGNED_SCHEDULE_USER_ID,
 } from '../gate2/assignmentScheduleTrust';
 import { buildGate2ProposalItems } from '../buildGate2ProposalItems';
 import { useProjectMemberNames } from '../planning/useProjectMemberNames';
@@ -37,7 +36,6 @@ import { shouldShowHowMonitorResults } from './howMonitorResultsVisibility';
 import DependencyFlowPanel from '../gate2/DependencyFlowPanel';
 import {
   assignmentSelectOptions,
-  fillUnassignedWithReadyPeople,
   patchAssignmentCatalogValue,
 } from '../gate2/assignmentCatalogEdit';
 import {
@@ -331,8 +329,7 @@ export default function Phase2Gate2ReviewPanel({
 
   const shownAssignmentById = () => {
     const list = bySection.assignments || [];
-    const filled = fillUnassignedWithReadyPeople(list, peopleByRole);
-    const shown = enrichAssignmentRowsWithSchedule(filled, resolveAiContainer(pack), {
+    const shown = enrichAssignmentRowsWithSchedule(list, resolveAiContainer(pack), {
       scheduleDirty: false,
     });
     return new Map(shown.map((item, index) => [getGate2RowId(item, index), item]));
@@ -433,28 +430,12 @@ export default function Phase2Gate2ReviewPanel({
   const decisionsOk = decisionsComplete;
   const activeTab = visibleTabs.find((tab) => tab.key === activeSection) || null;
   const sourceRows = bySection[activeSection] || [];
-  const filledAssignmentRows =
-    activeSection === 'assignments'
-      ? fillUnassignedWithReadyPeople(sourceRows, peopleByRole)
-      : sourceRows;
   let activeRows =
     activeSection === 'assignments'
-      ? enrichAssignmentRowsWithSchedule(filledAssignmentRows, resolveAiContainer(pack), {
+      ? enrichAssignmentRowsWithSchedule(sourceRows, resolveAiContainer(pack), {
           scheduleDirty,
         })
       : sourceRows;
-  const poolClosedOpenAssignments =
-    activeSection === 'assignments' &&
-    sourceRows.some((row) => {
-      const saved = String(row?.assigneeUserId || '').trim();
-      return !saved || saved === UNASSIGNED_SCHEDULE_USER_ID;
-    }) &&
-    sourceRows.every((row, index) => {
-      const saved = String(row?.assigneeUserId || '').trim();
-      if (saved && saved !== UNASSIGNED_SCHEDULE_USER_ID) return true;
-      const filled = String(filledAssignmentRows[index]?.assigneeUserId || '').trim();
-      return Boolean(filled) && filled !== UNASSIGNED_SCHEDULE_USER_ID;
-    });
   if (activeSection === 'quality') {
     activeRows = activeRows.filter((row) => row?.recordKind !== 'test_strategy');
   }
@@ -674,9 +655,8 @@ export default function Phase2Gate2ReviewPanel({
           ) : null}
           {activeSection === 'assignments' &&
           (scheduleDirty ||
-            (!poolClosedOpenAssignments &&
-              (assignmentsNeedScheduleRefresh(resolveAiContainer(pack), sourceRows) ||
-                activeRows.some((r) => r.scheduleDerived)))) ? (
+            assignmentsNeedScheduleRefresh(resolveAiContainer(pack), sourceRows) ||
+            activeRows.some((r) => r.scheduleDerived)) ? (
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-100">
               <p>
                 {scheduleDirty

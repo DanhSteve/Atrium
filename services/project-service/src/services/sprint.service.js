@@ -168,6 +168,30 @@ async function deleteSprint({ userId, boardId, sprintId }) {
   return { deleted: true, sprintId: String(sprintId) };
 }
 
+/** Story được gán sprint thì task/subtask con chưa có sprint đi theo. */
+async function expandWithUnassignedDescendants(boardId, seedIds) {
+  const all = new Set(seedIds.map(String));
+  let frontier = [...all];
+  while (frontier.length) {
+    const children = await Task.find({
+      boardId,
+      isActive: true,
+      parentTaskId: { $in: frontier },
+      $or: [{ sprintId: null }, { sprintId: { $exists: false } }],
+    })
+      .select('_id')
+      .lean();
+    frontier = [];
+    for (const child of children) {
+      const id = String(child._id);
+      if (!id || all.has(id)) continue;
+      all.add(id);
+      frontier.push(child._id);
+    }
+  }
+  return [...all];
+}
+
 async function assignCardsToSprint({ userId, boardId, sprintId, cardIds }) {
   await requireBoardAdmin(boardId, userId);
   const sprint = await Sprint.findOne({ _id: sprintId, boardId }).lean();
@@ -175,8 +199,9 @@ async function assignCardsToSprint({ userId, boardId, sprintId, cardIds }) {
   if (sprint.status === 'closed') throw new Error('Không gắn thẻ vào sprint đã đóng');
   const ids = [...new Set((cardIds || []).map((id) => String(id).trim()).filter(Boolean))];
   if (!ids.length) throw new Error('cardIds bắt buộc');
+  const withChildren = await expandWithUnassignedDescendants(boardId, ids);
   const taskResult = await Task.updateMany(
-    { _id: { $in: ids }, boardId, isActive: true },
+    { _id: { $in: withChildren }, boardId, isActive: true },
     { $set: { sprintId } }
   );
   const taskMatched = taskResult.matchedCount ?? taskResult.n ?? 0;

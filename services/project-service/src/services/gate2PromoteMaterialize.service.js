@@ -319,10 +319,29 @@ async function materializeGate2HowArtifacts({
           });
         }
         if (mongoIds.length) {
+          const linkedIds = new Set(mongoIds.map(String));
+          let frontier = [...linkedIds];
+          while (frontier.length) {
+            const children = await Task.find({
+              projectId,
+              isActive: true,
+              parentTaskId: { $in: frontier },
+              $or: [{ sprintId: null }, { sprintId: { $exists: false } }],
+            })
+              .select('_id')
+              .lean();
+            frontier = [];
+            for (const child of children) {
+              const id = String(child._id);
+              if (!id || linkedIds.has(id)) continue;
+              linkedIds.add(id);
+              frontier.push(child._id);
+            }
+          }
           const res = await Task.updateMany(
             {
               projectId,
-              _id: { $in: mongoIds },
+              _id: { $in: [...linkedIds] },
               isActive: true,
               $or: [{ sprintId: null }, { sprintId: { $exists: false } }],
             },

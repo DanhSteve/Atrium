@@ -739,6 +739,7 @@ async function createTestCasesFromSuggestions({ userId, projectId, suggestions =
 
 module.exports = {
   listTestCases,
+  enrichTestCasesWithBugRetestCue,
   getTestCase,
   createTestCase,
   patchTestCase,

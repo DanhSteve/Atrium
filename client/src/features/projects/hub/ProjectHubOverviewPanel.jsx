@@ -1,23 +1,15 @@
 /**
  * Project hub Overview — Tabler-style dashboard (aligned with closure report).
- * Composition: header → KPI strip → charts → actions / delivery → activity.
+ * Composition: header → work meter → test lanes + change requests → charts → actions → activity.
  */
 import { useId, useState } from 'react';
-import {
-  AlertTriangle,
-  Calendar,
-  CheckCircle2,
-  ClipboardList,
-  Eye,
-  LayoutGrid,
-  ListTodo,
-  RefreshCw,
-} from 'lucide-react';
+import { Calendar, LayoutGrid, ListTodo, RefreshCw } from 'lucide-react';
 import QueryStateView from '../../../components/Shared/QueryStateView';
 import MotionFadeIn from '../../../motion/primitives/MotionFadeIn';
-import MotionStagger from '../../../motion/primitives/MotionStagger';
 import { VH_MOTION_BTN } from '../../../motion/classes';
 import ProjectHubOverviewCharts from './ProjectHubOverviewCharts';
+import ProjectHubOverviewQuality from './ProjectHubOverviewQuality';
+import useMotionReveal from './reports/useMotionReveal';
 import useCountUp from './reports/useCountUp';
 import {
   REPORT_BTN_PRIMARY,
@@ -39,6 +31,14 @@ import {
 import { deliveryPhaseLabelKey } from '../../../utils/projectPhaseNav';
 
 function OverviewMetricSkeleton({ count = 4 }) {
+  if (count <= 1) {
+    return (
+      <div
+        className="h-40 animate-pulse rounded-lg border border-border bg-muted motion-reduce:animate-none"
+        aria-hidden
+      />
+    );
+  }
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {Array.from({ length: count }, (_, i) => (
@@ -179,79 +179,6 @@ function KpiCountValue({ numeric, suffix = '', decimals = 0, className = '' }) {
   );
 }
 
-/** Tabler metric card — label on top, big value, optional foot / icon. */
-function KpiTile({
-  numeric,
-  suffix = '',
-  label,
-  extra,
-  tone,
-  icon: Icon,
-  tipItems,
-  tipTotal,
-  tipHeading,
-  moreLabel,
-}) {
-  const valueTone =
-    tone === 'destructive'
-      ? 'text-destructive'
-      : tone === 'warning'
-        ? 'text-amber-700 dark:text-amber-300'
-        : tone === 'success'
-          ? 'text-emerald-700 dark:text-emerald-300'
-          : 'text-foreground';
-  const iconWrap =
-    tone === 'destructive'
-      ? 'bg-destructive/15 text-destructive'
-      : tone === 'warning'
-        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
-        : tone === 'success'
-          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-          : 'bg-primary/15 text-primary';
-
-  const tile = (
-    <div
-      data-testid="overview-kpi-card"
-      className={`${REPORT_CARD} flex h-full min-h-[5.5rem] flex-col gap-2 p-4 ${
-        tipItems?.length ? 'cursor-help' : ''
-      }`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-xs font-medium text-muted-foreground">{label}</p>
-        {Icon ? (
-          <span
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md ${iconWrap}`}
-            aria-hidden
-          >
-            <Icon size={16} strokeWidth={2} />
-          </span>
-        ) : null}
-      </div>
-      <div className={`text-2xl font-bold tabular-nums tracking-tight sm:text-[1.65rem] ${valueTone}`}>
-        <KpiCountValue numeric={numeric} suffix={suffix} />
-      </div>
-      {extra ? <p className="mt-auto text-[11px] text-muted-foreground">{extra}</p> : null}
-    </div>
-  );
-
-  if (!(tipItems?.length > 0)) return tile;
-
-  return (
-    <OverviewHealthTip
-      items={tipItems}
-      totalCount={tipTotal}
-      heading={tipHeading}
-      moreLabel={moreLabel}
-    >
-      {({ tipId, hasItems }) => (
-        <div tabIndex={hasItems ? 0 : undefined} aria-describedby={hasItems ? tipId : undefined}>
-          {tile}
-        </div>
-      )}
-    </OverviewHealthTip>
-  );
-}
-
 function DetailRow({ label, value }) {
   return (
     <div className="flex items-baseline justify-between gap-3 border-b border-border/50 py-2 text-sm last:border-0">
@@ -293,6 +220,10 @@ export default function ProjectHubOverviewPanel({
   onViewAllActivity,
   overviewVisibility = null,
   activityRestricted = false,
+  quality = null,
+  qualityLoading = false,
+  onOpenChangeRequests,
+  onOpenTestCases,
   t,
 }) {
   const vis = overviewVisibility || {
@@ -305,7 +236,10 @@ export default function ProjectHubOverviewPanel({
     canShowAssigneeNames: false,
     canOpenBacklog: false,
     canOpenBoard: false,
+    canViewChangeRequests: false,
+    canViewTestMetrics: false,
   };
+  const revealed = useMotionReveal();
   const muted = 'text-muted-foreground';
   const titleCls = 'text-foreground';
   const chartCardCls = `${REPORT_CARD_PAD}`;
@@ -325,7 +259,7 @@ export default function ProjectHubOverviewPanel({
   const showActivity = Boolean(vis.canViewActivity) && !activityRestricted;
   const donePct = Math.min(100, Math.max(0, Number(summary.donePercent) || 0));
 
-  const kpiItems = [
+  const workFacts = [
     {
       key: 'total',
       numeric: Number(summary.total) || 0,
@@ -333,20 +267,17 @@ export default function ProjectHubOverviewPanel({
       label: t('workspace.projectHubStatCards'),
       extra: '',
       tone: '',
-      icon: ClipboardList,
       tipItems: null,
       tipTotal: 0,
       tipHeading: '',
     },
     {
       key: 'done',
-      numeric: Number(summary.donePercent) || 0,
-      suffix: '%',
+      numeric: Number(summary.done) || 0,
+      suffix: '',
       label: t('workspace.projectHubStatDone'),
-      extra:
-        summary.total > 0 ? t('workspace.projectHubStatDoneSub', { n: summary.done || 0 }) : '',
+      extra: summary.total > 0 ? t('workspace.projectHubStatDonePct', { pct: donePct }) : '',
       tone: summary.donePercent >= 80 ? 'success' : '',
-      icon: CheckCircle2,
       tipItems: null,
       tipTotal: 0,
       tipHeading: '',
@@ -358,7 +289,6 @@ export default function ProjectHubOverviewPanel({
       label: t('workspace.projectHubStatInReview'),
       extra: t('workspace.projectHubStatInReviewPct', { pct: reviewPercent }),
       tone: Number(summary.inReview) > 0 ? 'warning' : '',
-      icon: Eye,
       tipItems: inReviewCards,
       tipTotal: Number(summary.inReview) || 0,
       tipHeading: t('workspace.projectHubHealthTipInReview'),
@@ -370,7 +300,6 @@ export default function ProjectHubOverviewPanel({
       label: t('workspace.projectHubStatOverdue'),
       extra: '',
       tone: attention === 'attention' ? 'destructive' : '',
-      icon: AlertTriangle,
       tipItems: overdueCards,
       tipTotal: Number(summary.overdue) || 0,
       tipHeading: t('workspace.projectHubHealthTipOverdue'),
@@ -384,10 +313,9 @@ export default function ProjectHubOverviewPanel({
         <header className={REPORT_CARD_PAD} aria-labelledby="overview-hero-title">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0 flex-1">
-              <p className={REPORT_EYEBROW}>{t('workspace.projectHubTabOverview')}</p>
               <h2
                 id="overview-hero-title"
-                className="mt-1 text-xl font-semibold tracking-tight text-foreground sm:text-2xl"
+                className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl"
               >
                 {board?.title || t('workspace.projectHubUntitled')}
               </h2>
@@ -457,7 +385,7 @@ export default function ProjectHubOverviewPanel({
         <MotionFadeIn delay={0.04}>
           <section aria-labelledby="overview-project-health" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <h3 id="overview-project-health" className={REPORT_EYEBROW}>
+              <h3 id="overview-project-health" className={REPORT_CARD_TITLE}>
                 {t('workspace.projectHubProjectHealth')}
               </h3>
               <div
@@ -481,56 +409,101 @@ export default function ProjectHubOverviewPanel({
             </div>
 
             {boardLoading ? (
-              <OverviewMetricSkeleton count={4} />
+              <OverviewMetricSkeleton count={1} />
             ) : (
-              <>
-                <MotionStagger
-                  className="grid grid-cols-2 items-stretch gap-3 lg:grid-cols-4"
-                  itemClassName="h-full min-w-0"
-                  data-testid="overview-kpi-strip"
-                >
-                  {kpiItems.map((item) => (
-                    <KpiTile
-                      key={item.key}
-                      {...item}
-                      moreLabel={t('workspace.projectHubHealthTipMore', {
-                        n: Math.max(0, item.tipTotal - (item.tipItems?.length || 0)),
-                      })}
-                    />
-                  ))}
-                </MotionStagger>
-
-                <div className={`${REPORT_CARD} space-y-3 p-4`}>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-muted-foreground">{t('workspace.projectHubStatDone')}</span>
-                    <span className="font-semibold tabular-nums text-foreground">
-                      <KpiCountValue numeric={donePct} suffix="%" />
-                    </span>
-                  </div>
-                  <div
-                    className="h-1.5 overflow-hidden rounded-full bg-muted"
-                    role="progressbar"
-                    aria-valuenow={donePct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={t('workspace.projectHubStatDone')}
-                  >
-                    <div
-                      className="h-full rounded-full bg-primary transition-[width] duration-[var(--vh-motion-slow)] ease-[var(--vh-motion-ease)] motion-reduce:transition-none"
-                      style={{ width: `${donePct}%` }}
-                    />
-                  </div>
-                  {Number(deliveryExtras.estimateHours) > 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      {t('workspace.projectHubStatEstimateTotal')}{' '}
-                      <span className="font-semibold text-foreground">{estimateLabel}h</span>
-                    </p>
-                  ) : null}
+              <div className={`${REPORT_CARD} space-y-4 p-4`} data-testid="overview-work-meter">
+                <div className="flex items-end justify-between gap-3">
+                  <p className="text-3xl font-semibold tabular-nums tracking-tight text-foreground">
+                    <KpiCountValue numeric={donePct} suffix="%" />
+                  </p>
+                  <p className="pb-1 text-xs text-muted-foreground">{t('workspace.projectHubStatDone')}</p>
                 </div>
-              </>
+                <div
+                  className="h-1.5 overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-valuenow={donePct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={t('workspace.projectHubStatDone')}
+                >
+                  <div
+                    className="h-full origin-left rounded-full bg-primary transition-transform duration-[var(--vh-motion-slow)] ease-[var(--vh-motion-ease)] motion-reduce:transition-none"
+                    style={{
+                      width: `${donePct}%`,
+                      transform: revealed ? 'scaleX(1)' : 'scaleX(0)',
+                    }}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                  {workFacts.map((item) => {
+                    const valueTone =
+                      item.tone === 'destructive'
+                        ? 'text-destructive'
+                        : item.tone === 'warning'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : item.tone === 'success'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-foreground';
+                    const fact = (
+                      <div className={item.tipItems?.length ? 'cursor-help' : ''}>
+                        <p className="text-[11px] text-muted-foreground">{item.label}</p>
+                        <p className={`mt-0.5 text-lg font-semibold tabular-nums ${valueTone}`}>
+                          <KpiCountValue numeric={item.numeric} suffix={item.suffix} />
+                        </p>
+                        {item.extra ? (
+                          <p className="text-[11px] text-muted-foreground">{item.extra}</p>
+                        ) : null}
+                      </div>
+                    );
+                    return (
+                      <div key={item.key}>
+                        {item.tipItems?.length ? (
+                          <OverviewHealthTip
+                            items={item.tipItems}
+                            totalCount={item.tipTotal}
+                            heading={item.tipHeading}
+                            moreLabel={t('workspace.projectHubHealthTipMore', {
+                              n: Math.max(0, item.tipTotal - (item.tipItems?.length || 0)),
+                            })}
+                          >
+                            {({ tipId, hasItems }) => (
+                              <div
+                                tabIndex={hasItems ? 0 : undefined}
+                                aria-describedby={hasItems ? tipId : undefined}
+                              >
+                                {fact}
+                              </div>
+                            )}
+                          </OverviewHealthTip>
+                        ) : (
+                          fact
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {Number(deliveryExtras.estimateHours) > 0 ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t('workspace.projectHubStatEstimateTotal')}{' '}
+                    <span className="font-semibold text-foreground">{estimateLabel}h</span>
+                  </p>
+                ) : null}
+              </div>
             )}
           </section>
         </MotionFadeIn>
+      ) : null}
+
+      {vis.canViewTestMetrics || vis.canViewChangeRequests ? (
+        <ProjectHubOverviewQuality
+          quality={quality}
+          loading={qualityLoading}
+          canViewChangeRequests={vis.canViewChangeRequests}
+          canViewTestMetrics={vis.canViewTestMetrics}
+          onOpenChangeRequests={onOpenChangeRequests}
+          onOpenTestCases={onOpenTestCases}
+          t={t}
+        />
       ) : null}
 
       {boardLoading ? (

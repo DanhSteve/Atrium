@@ -2108,6 +2108,45 @@ async function countPlanningByType({ projectId }) {
   return { epic, feature };
 }
 
+async function loadOverviewQualityPulse({ userId, projectId }) {
+  const { isProjectRbacEnabled, hasPermission } = require('../utils/project/projectPermissionMatrix');
+  const {
+    summarizeChangeRequests,
+    summarizeTestLanes,
+  } = require('../utils/project/overviewQualityPulse');
+
+  let canViewChangeRequests = true;
+  let canViewTestCases = true;
+  if (isProjectRbacEnabled()) {
+    const { resolveUserProjectPermissions } = require('./projectAccess.service');
+    const resolved = await resolveUserProjectPermissions({ userId, projectId });
+    const perms = resolved?.permissions;
+    canViewChangeRequests = hasPermission(perms, 'change_request:view');
+    canViewTestCases = hasPermission(perms, 'task:view');
+  }
+
+  let changeRequests = null;
+  let testing = null;
+
+  if (canViewChangeRequests) {
+    const ChangeRequest = require('../models/ChangeRequest');
+    const rows = await ChangeRequest.find({ projectId, isActive: { $ne: false } })
+      .select('status')
+      .lean();
+    changeRequests = summarizeChangeRequests(rows);
+  }
+
+  if (canViewTestCases) {
+    const TestCase = require('../models/TestCase');
+    const { enrichTestCasesWithBugRetestCue } = require('./testCase.service');
+    const rows = await TestCase.find({ projectId, isActive: true }).lean();
+    const enriched = await enrichTestCasesWithBugRetestCue(projectId, rows);
+    testing = summarizeTestLanes(enriched);
+  }
+
+  return { changeRequests, testing };
+}
+
 async function getProjectOverview({ userId, projectId }) {
   const { project, informationLevel, defaultBoardId: ctxBoardId } = await loadProjectReadContext({
     userId,
@@ -2194,6 +2233,7 @@ async function getProjectOverview({ userId, projectId }) {
     informationLevel,
   });
   aggregate.planningPulse = planningPulse;
+  aggregate.quality = await loadOverviewQualityPulse({ userId, projectId });
 
   // Caps/CTA từ GET ?view=hub — omit capabilities / boards trên overview slim.
   return {

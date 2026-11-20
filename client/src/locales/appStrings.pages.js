@@ -761,6 +761,32 @@ export const pageStrings = {
       projectHubStatInReview: 'Đang duyệt',
       projectHubStatInReviewPct: '{pct}% tổng',
       projectHubStatOverdue: 'Quá hạn',
+      projectHubQualityTitle: 'Ca kiểm thử',
+      projectHubQualityDevTitle: 'Kiểm thử trong quá trình phát triển',
+      projectHubQualityDevHint:
+        'Ca gắn với việc trên bảng, và ca tạo tay khi đang làm. Chạy lúc thẻ đi qua kiểm thử — không phải bộ đầu ra.',
+      projectHubQualityOutTitle: 'Kiểm thử đầu ra',
+      projectHubQualityOutHint:
+        'Ca từ kế hoạch chất lượng, theo use case. Cổng bàn giao, không phụ thuộc cột trên bảng.',
+      projectHubQualityTotal: 'Tổng',
+      projectHubQualityPass: 'Đạt',
+      projectHubQualityFail: 'Lỗi',
+      projectHubQualityNone: 'Chưa chạy',
+      projectHubQualityPassPct: '{pct}% đạt',
+      projectHubQualityResultLabel: '{pass} đạt, {fail} lỗi, {none} chưa chạy',
+      projectHubQualityRetest: '{n} cần chạy lại',
+      projectHubQualityOnWork: '{n} đã gắn việc',
+      projectHubQualityUnlinked: '{n} chưa gắn việc',
+      projectHubQualityEmptyDev: 'Chưa có ca kiểm thử trong quá trình làm.',
+      projectHubQualityEmptyOut:
+        'Chưa có ca đầu ra. Bộ này có sau khi kế hoạch chất lượng được đưa vào dự án.',
+      projectHubQualityOpenTests: 'Mở kiểm thử',
+      projectHubQualityOverlapNote:
+        'Ca đầu ra đã gắn việc được tính ở cả hai: một lần là cổng bàn giao, một lần là lần chạy trên việc đó.',
+      projectHubCrPulseTitle: 'Yêu cầu thay đổi',
+      projectHubCrPulseOpen: '{n} đang mở',
+      projectHubCrPulseEmpty: 'Chưa có yêu cầu thay đổi.',
+      projectHubCrPulseOpenLink: 'Mở yêu cầu thay đổi',
       projectHubStatStories: 'Story',
       projectHubStatTasks: 'Task',
       projectHubStatBugs: 'Bug',
@@ -2114,9 +2140,22 @@ export const pageStrings = {
       phase2AiNeedsLinkedProject:
         'Gói là đặc tả. Gắn gói với dự án giai đoạn 1 đã đủ điều kiện, rồi dùng nhập đặc tả từ Tổng quan.',
       phase2AiBackToProject: 'Quay lại dự án',
-      phaseQaTestCasesTitle: 'Ca kiểm thử',
+      phaseQaTestCasesTitle: 'Kiểm thử đầu ra',
+      phaseQaDevNavTitle: 'Ca kiểm thử thẻ',
+      phaseQaOutputNavTitle: 'Kiểm thử đầu ra',
+      phaseQaDevHint:
+        'Kiểm thử trong phát triển: chọn thẻ Ready for QA → gắn TC → Pass/Fail → Confirm Done trên board.',
       phaseQaTestCasesHint:
-        'Chọn thẻ ở cột sẵn sàng kiểm thử để gắn ca kiểm thử. Hàng đợi gom theo thẻ (Cần sửa / Chờ duyệt); bấm ca kiểm thử để Pass/Fail.',
+        'Phase 2: kiểm thử theo thẻ. Phase 3: kiểm thử đầu ra từ catalog kế hoạch — hai bộ tách biệt.',
+      phaseQaOutputSuiteTitle: 'Bộ kiểm thử đầu ra',
+      phaseQaOutputSuiteHint:
+        'TC UAT/đầu ra từ qualityPlan.catalogPlan (kế hoạch). Không gồm TC gắn thẻ lúc phát triển.',
+      phaseQaOutputFromPlan: 'Từ kế hoạch',
+      phaseQaOutputEmpty: 'Chưa có TC đầu ra — kiểm tra seed catalog kế hoạch sau Gate 2.',
+      phaseQaOutputEmptyHint:
+        'Promote Gate 2 phải seed qualityPlan.catalogPlan vào TestCase. Chạy lại seed hoặc tạo TC thủ công.',
+      phaseQaOutputStatTotal: 'Tổng TC',
+      phaseQaBoardQueueTitle: 'Hàng đợi theo thẻ (Ready for QA)',
       phaseQaSectionFocus: 'Thẻ đang kiểm thử',
       phaseQaSectionStats: 'Tổng quan kết quả',
       phaseQaSectionQueue: 'Hàng đợi theo thẻ',
@@ -2340,6 +2379,14 @@ export const pageStrings = {
       phase4OverviewCtaTitle: 'Bàn giao',
       phase4OverviewCtaHint:
         'Mở từng tab để hoàn tất xác nhận thủ công. Bảng / ca kiểm thử / yêu cầu thay đổi chỉ để tra cứu.',
+      phase4ConfirmCompleteProject: 'Xác nhận hoàn thành dự án',
+      phase4ConfirmCompleteProjectHint: 'Chỉ chủ sản phẩm (PO) thấy và được phép đóng dự án sau khi checklist bàn giao đạt 100%.',
+      phase4ConfirmCompleteProjectReady:
+        'Checklist bàn giao đã đủ. PO có thể xác nhận hoàn thành dự án.',
+      phase4ConfirmCompleteProjectWaiting:
+        'Hoàn tất checklist bàn giao (100%) để mở nút xác nhận hoàn thành — chỉ PO.',
+      phase4ConfirmCompleteProjectDone: 'Dự án đã hoàn thành.',
+      phase4ConfirmCompleteProjectPoOnly: 'Chỉ PO',
       phase4NoDeployHint: 'Atrium không có nút triển khai / CI — Ops deploy Production ngoài app.',
       phase4HandoverHint:
         'PM xác nhận ghi chú phát hành và đã kiểm tra triển khai; PO xác nhận nghiệm thu và hoàn tất.',
@@ -8540,6 +8587,32 @@ export const pageStrings = {
       projectHubStatInReview: 'In Review',
       projectHubStatInReviewPct: '{pct}% of total',
       projectHubStatOverdue: 'Overdue',
+      projectHubQualityTitle: 'Test cases',
+      projectHubQualityDevTitle: 'Testing during development',
+      projectHubQualityDevHint:
+        'Cases linked to work on the board, and cases created while building. They run as a card moves through testing — separate from the output suite.',
+      projectHubQualityOutTitle: 'Output testing',
+      projectHubQualityOutHint:
+        'Cases from the quality plan, by use case. The delivery gate, independent of the board column.',
+      projectHubQualityTotal: 'Total',
+      projectHubQualityPass: 'Pass',
+      projectHubQualityFail: 'Fail',
+      projectHubQualityNone: 'Not run',
+      projectHubQualityPassPct: '{pct}% passed',
+      projectHubQualityResultLabel: '{pass} passed, {fail} failed, {none} not run',
+      projectHubQualityRetest: '{n} need retest',
+      projectHubQualityOnWork: '{n} linked to work',
+      projectHubQualityUnlinked: '{n} not linked',
+      projectHubQualityEmptyDev: 'No in-development test cases yet.',
+      projectHubQualityEmptyOut:
+        'No output cases yet. This suite appears after the quality plan is seeded into the project.',
+      projectHubQualityOpenTests: 'Open testing',
+      projectHubQualityOverlapNote:
+        'An output case linked to work is counted in both lanes: once as the delivery gate, once as a run on that work item.',
+      projectHubCrPulseTitle: 'Change requests',
+      projectHubCrPulseOpen: '{n} open',
+      projectHubCrPulseEmpty: 'No change requests yet.',
+      projectHubCrPulseOpenLink: 'Open change requests',
       projectHubStatStories: 'Story',
       projectHubStatTasks: 'Task',
       projectHubStatBugs: 'Bug',
@@ -9891,9 +9964,22 @@ export const pageStrings = {
       phase2AiNeedsLinkedProject:
         'The pack is the specification. Link it to a ready Phase 1 project, then import from Overview.',
       phase2AiBackToProject: 'Back to project',
-      phaseQaTestCasesTitle: 'Test case',
+      phaseQaTestCasesTitle: 'Output testing',
+      phaseQaDevNavTitle: 'Card test cases',
+      phaseQaOutputNavTitle: 'Output testing',
+      phaseQaDevHint:
+        'In-development testing: pick a Ready-for-QA card → attach TCs → Pass/Fail → Confirm Done on the board.',
+      phaseQaOutputSuiteTitle: 'Output test suite',
+      phaseQaOutputSuiteHint:
+        'UAT/output TCs from qualityPlan.catalogPlan. Excludes card-linked TCs from development.',
+      phaseQaOutputFromPlan: 'From plan',
+      phaseQaOutputEmpty: 'No output TCs yet — check Gate 2 catalog seed.',
+      phaseQaOutputEmptyHint:
+        'Gate 2 promote should seed qualityPlan.catalogPlan into TestCase. Re-seed or create TCs manually.',
+      phaseQaOutputStatTotal: 'Total TCs',
+      phaseQaBoardQueueTitle: 'Queue by card (Ready for QA)',
       phaseQaTestCasesHint:
-        'Select a card in the ready-for-QA column to attach test cases. The queue groups by card (Needs fix / Awaiting review); click a test case to Pass/Fail.',
+        'Phase 2: card testing. Phase 3: output suite from the planning catalog — kept separate.',
       phaseQaSectionFocus: 'Card under test',
       phaseQaSectionStats: 'Result overview',
       phaseQaSectionQueue: 'Queue by card',
@@ -10117,6 +10203,15 @@ export const pageStrings = {
       phase4OverviewCtaTitle: 'Handover',
       phase4OverviewCtaHint:
         'Open each tab to complete manual confirmations. Board / test cases / change requests are reference-only.',
+      phase4ConfirmCompleteProject: 'Confirm project complete',
+      phase4ConfirmCompleteProjectHint:
+        'Only the Product Owner can close the project after the handover checklist reaches 100%.',
+      phase4ConfirmCompleteProjectReady:
+        'Handover checklist is complete. The Product Owner can confirm project completion.',
+      phase4ConfirmCompleteProjectWaiting:
+        'Finish the handover checklist (100%) to unlock project completion — PO only.',
+      phase4ConfirmCompleteProjectDone: 'Project is complete.',
+      phase4ConfirmCompleteProjectPoOnly: 'PO only',
       phase4NoDeployHint: 'Atrium has no Deploy / CI button — Ops deploys Production outside the app.',
       phase4HandoverHint: 'PM ticks release notes & deploy verify; PO ticks acceptance & complete.',
       phase4AcceptanceHint: 'Only Product Owner signs acceptance and closes handover (SoD).',

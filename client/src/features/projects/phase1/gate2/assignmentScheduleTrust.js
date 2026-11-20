@@ -388,6 +388,23 @@ export function isScheduleDirtyField(field) {
   return ['assigneeUserId', 'startDate', 'dueDate'].includes(String(field || ''));
 }
 
+function scheduleFieldText(field, value) {
+  if (field !== 'assigneeUserId' && isEmptyScheduleDateValue(value)) return '';
+  return String(value ?? '').trim();
+}
+
+/**
+ * True only when an edited assignment payload differs from the row on screen.
+ * Seeding Sửa/Chấp nhận copies assignee and dates even when nothing changed.
+ */
+export function assignmentSchedulePayloadChanged(row, editedPayload) {
+  if (!row || !editedPayload || typeof editedPayload !== 'object') return false;
+  return ['assigneeUserId', 'startDate', 'dueDate'].some((field) => {
+    if (!Object.prototype.hasOwnProperty.call(editedPayload, field)) return false;
+    return scheduleFieldText(field, editedPayload[field]) !== scheduleFieldText(field, row[field]);
+  });
+}
+
 /** Empty edited date should not mask row dates after enrich. */
 export function isEmptyScheduleDateValue(value) {
   return value == null || String(value).trim() === '';

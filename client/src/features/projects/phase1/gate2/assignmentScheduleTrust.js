@@ -390,7 +390,13 @@ export function isScheduleDirtyField(field) {
 
 function scheduleFieldText(field, value) {
   if (field !== 'assigneeUserId' && isEmptyScheduleDateValue(value)) return '';
-  return String(value ?? '').trim();
+  const text = String(value ?? '').trim();
+  if (field === 'assigneeUserId') return text;
+  const iso = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  const dmy = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return text;
 }
 
 /**

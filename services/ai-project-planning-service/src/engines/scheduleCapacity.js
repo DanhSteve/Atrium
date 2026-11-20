@@ -1,7 +1,7 @@
 /**
  * Ported from project-service/src/utils/aiAnalysis/aiAnalysisScheduleCapacity.js.
  */
-const { greedyAssignFromShortlists } = require('./assignment');
+const { greedyAssignFromShortlists, assignOpenLeavesFromRolePool } = require('./assignment');
 const { buildTaskGraph } = require('./sequencingCpm');
 const { levelScheduleAroundCriticalPath } = require('./scheduleFloatLeveling');
 const { buildSchedulePlan } = require('./sprintReleasePlan');
@@ -447,9 +447,9 @@ function runScheduleCapacity(container, options = {}) {
     theoreticalCpm?.criticalPath ||
     [];
 
-  const realAssignments = options.assignments || greedyAssignFromShortlists(
-    container?.resource?.recommendations || [],
-    {
+  const greedyAssignments =
+    options.assignments ||
+    greedyAssignFromShortlists(container?.resource?.recommendations || [], {
       maxTasksPerUser: options.maxTasksPerUser || 12,
       tasks: container?.planning?.tasks || [],
       featureOwners: container?.resource?.featureOwners || [],
@@ -460,8 +460,16 @@ function runScheduleCapacity(container, options = {}) {
         options.policy?.globalAssign ||
         container?.resource?.matching?.assignmentPolicy?.globalAssign ||
         null,
-    }
-  );
+    });
+  // Role-pool fill for leaves greedy left empty — same rules as Gate2 display pool.
+  const realAssignments = assignOpenLeavesFromRolePool({
+    assignments: greedyAssignments,
+    tasks: container?.planning?.tasks || [],
+    employees: options.employees || [],
+    recommendations: container?.resource?.recommendations || [],
+    criticalWorkIds,
+    container,
+  });
   // Pack may pad UNASSIGNED for date stamps; keep resource.assignments people-only.
   const packed = packScheduleCapacity({
     tasks: container?.planning?.tasks || [],

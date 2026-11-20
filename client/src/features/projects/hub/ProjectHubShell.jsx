@@ -428,16 +428,22 @@ export default function ProjectHubShell({
     (tab === 'board' ||
       tab === 'list' ||
       tab === 'timeline' ||
+      tab === 'planning' ||
       (tab === 'overview' &&
         capsReady &&
         (overviewVisibility.canViewSprintContext || Boolean(hubCaps.canCompleteProject))));
 
   const needsChartWorkItems = tab === 'overview' && overviewVisibility.canViewTaskMetrics;
   const chartWorkItemsLoading = needsChartWorkItems && !boardCardsReady;
+  const planningNeedsCards = tab === 'planning' && Boolean(boardId);
 
   useEffect(() => {
     if (
-      (tab === 'board' || tab === 'list' || tab === 'timeline' || needsChartWorkItems) &&
+      (tab === 'board' ||
+        tab === 'list' ||
+        tab === 'timeline' ||
+        tab === 'planning' ||
+        needsChartWorkItems) &&
       typeof onNeedFullBoardCards === 'function'
     ) {
       onNeedFullBoardCards();
@@ -1167,7 +1173,9 @@ export default function ProjectHubShell({
             lists={lists}
             projectCode={resolvedBoard?.projectCode || ''}
             planningItems={planningItems}
-            planningLoading={planningLoading}
+            planningLoading={
+              planningLoading || (planningNeedsCards && loadingBoardDetail && !boardCardsReady)
+            }
             planningError={planningError}
             sprints={sprints}
             onPatchPlanningItems={patchPlanningItems}

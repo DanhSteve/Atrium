@@ -4,11 +4,19 @@
  * Skips infeasible and overloaded candidates, then rechecks remaining hours
  * against assignments already accepted in this pass. Prefers feature owner.
  * Load-balances by hours then task count; assigns critical-path work first.
+ * Open leaves without a shortlist pick are filled by role-pool rules (same
+ * idea as the Gate2 display fill) so artifact.assignments carry real people.
  */
-const { evaluateCapacityForAssignment, isAssignableCandidate } = require('./assignmentCriteria');
+const {
+  evaluateCapacityForAssignment,
+  isAssignableCandidate,
+  roleMatches,
+} = require('./assignmentCriteria');
 
 const RATIONALE_MAX = 160;
 const HOURS_PER_FTE = 40;
+const UNASSIGNED_USER_ID = 'UNASSIGNED';
+const ROLE_POOL_RATIONALE = 'role_pool_assign';
 
 function truncate(raw, max) {
   const value = String(raw || '').trim().replace(/\s+/g, ' ');
@@ -131,6 +139,199 @@ function sortCandidatesMaxRankEpsilon(candidates, { preferredFromRec, hoursUsed,
   });
 }
 
+function isRealAssigneeUserId(userId) {
+  const id = String(userId || '').trim();
+  return Boolean(id) && id !== UNASSIGNED_USER_ID;
+}
+
+function isLeafTaskForRolePool(task) {
+  const level = String(task?.level || 'task').toLowerCase();
+  return (
+    level !== 'epic' &&
+    level !== 'feature' &&
+    level !== 'story' &&
+    level !== 'work_package'
+  );
+}
+
+/**
+ * Hours the Gate2 pool fill would treat as known. Prefer availablePct /
+ * capacityRange from the HOW snapshot — do not treat matching's default
+ * capacityRemaining=0 as "no hours left".
+ * @returns {number|null} null = unknown → still assignable
+ */
+function knownPoolAvailableHours(item) {
+  const availablePct = Number(item?.availablePct);
+  if (Number.isFinite(availablePct)) {
+    return Math.round(Math.max(0, Math.min(100, availablePct) / 100) * HOURS_PER_FTE * 100) / 100;
+  }
+  const rangePct = Number(
+    item?.capacityRange?.avgAvailablePct ?? item?.capacityRange?.availablePctAvg
+  );
+  if (Number.isFinite(rangePct)) {
+    return Math.round(Math.max(0, Math.min(100, rangePct) / 100) * HOURS_PER_FTE * 100) / 100;
+  }
+  const explicit = Number(item?.availableHours ?? item?.available_capacity);
+  if (Number.isFinite(explicit)) return Math.max(0, Math.round(explicit * 100) / 100);
+  return null;
+}
+
+function employeeForRoleMatch(item) {
+  const inferred = Array.isArray(item?.inferredRoleKeys) ? item.inferredRoleKeys : [];
+  if (!inferred.length) return item;
+  const existing = Array.isArray(item?.projectRoleKeys) ? item.projectRoleKeys : [];
+  return {
+    ...item,
+    projectRoleKeys: [...existing, ...inferred],
+  };
+}
+
+function personMatchesTaskRole(item, task) {
+  const enriched = employeeForRoleMatch(item);
+  const role = roleMatches(enriched, task);
+  if (!role.required) return true;
+  // RULE-01: need a role stamp to prove the match (unlike soft suggest-any).
+  const hasStamp =
+    (Array.isArray(enriched?.projectRoleKeys) && enriched.projectRoleKeys.length) ||
+    (Array.isArray(enriched?.orgPositionRoleKeys) && enriched.orgPositionRoleKeys.length) ||
+    (Array.isArray(enriched?.orgRoleKeys) && enriched.orgRoleKeys.length);
+  if (!hasStamp) return false;
+  return role.matched === true;
+}
+
+/**
+ * Fill leaf tasks that greedy left empty, using role + hours rules from the
+ * Gate2 pool fill. Does not replace real assignees. No max-tasks-per-user cap.
+ */
+function assignOpenLeavesFromRolePool({
+  assignments = [],
+  tasks = [],
+  employees = [],
+  recommendations = [],
+  criticalWorkIds = [],
+  container = null,
+} = {}) {
+  const next = [];
+  const assignedTaskIds = new Set();
+  const hoursUsed = new Map();
+
+  for (const row of assignments || []) {
+    const taskId = String(row?.taskId || '').trim();
+    const userId = String(row?.userId || '').trim();
+    if (!taskId) continue;
+    if (!isRealAssigneeUserId(userId)) continue;
+    next.push(row);
+    assignedTaskIds.add(taskId);
+    const hours = taskHoursFromContainer(tasks, taskId);
+    if (hours > 0) hoursUsed.set(userId, (hoursUsed.get(userId) || 0) + hours);
+  }
+
+  const pool = (employees || []).filter(
+    (item) => item && item.isActive !== false && (item.userId || item.id)
+  );
+  if (!pool.length) return next;
+
+  const scoreByTaskUser = new Map();
+  for (const recommendation of recommendations || []) {
+    const taskId = String(recommendation?.taskId || '').trim();
+    if (!taskId) continue;
+    for (const candidate of candidatesOf(recommendation)) {
+      const userId = String(candidate?.userId || '').trim();
+      if (!userId) continue;
+      scoreByTaskUser.set(`${taskId}|${userId}`, candidateScore(candidate));
+    }
+  }
+
+  const criticalIds = buildCriticalIdSet(tasks, criticalWorkIds);
+  const openLeaves = (tasks || [])
+    .filter((task) => {
+      const id = String(task?.id || task?.taskId || '').trim();
+      return id && isLeafTaskForRolePool(task) && !assignedTaskIds.has(id);
+    })
+    .sort((a, b) => {
+      const aId = String(a.id || a.taskId);
+      const bId = String(b.id || b.taskId);
+      const aCrit = criticalIds.has(aId) ? 0 : 1;
+      const bCrit = criticalIds.has(bId) ? 0 : 1;
+      if (aCrit !== bCrit) return aCrit - bCrit;
+      const aH = Number(a.effortHours ?? a.effortSeedHours) || 0;
+      const bH = Number(b.effortHours ?? b.effortSeedHours) || 0;
+      if (bH !== aH) return bH - aH;
+      return aId.localeCompare(bId);
+    });
+
+  let scorePoolItemForTask = null;
+  const ensureScorer = () => {
+    if (!scorePoolItemForTask) {
+      ({ scorePoolItemForTask } = require('./employeeMatching'));
+    }
+    return scorePoolItemForTask;
+  };
+
+  const scoreCtx = container || { planning: { tasks } };
+
+  for (const task of openLeaves) {
+    const taskId = String(task.id || task.taskId);
+    const taskHours = taskHoursFromContainer(tasks, taskId);
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const raw of pool) {
+      const userId = String(raw.userId || raw.id || '').trim();
+      if (!userId) continue;
+      if (!personMatchesTaskRole(raw, task)) continue;
+
+      const known = knownPoolAvailableHours(raw);
+      const used = hoursUsed.get(userId) || 0;
+      if (known != null && taskHours > 0 && known - used < taskHours) continue;
+
+      let score = scoreByTaskUser.get(`${taskId}|${userId}`);
+      if (score == null || !Number.isFinite(score)) {
+        score = ensureScorer()({
+          item: {
+            ...raw,
+            userId,
+            displayName: String(raw.displayName || raw.fullName || raw.name || '').trim(),
+            projectRoleKeys: employeeForRoleMatch(raw).projectRoleKeys,
+          },
+          task,
+          container: scoreCtx,
+        });
+      }
+      score = Number(score) || 0;
+      const betterScore = score > bestScore;
+      const sameScoreEarlierId =
+        score === bestScore && best && userId.localeCompare(String(best.userId)) < 0;
+      if (!betterScore && !sameScoreEarlierId) continue;
+
+      const label = String(raw.displayName || raw.fullName || raw.name || '').trim();
+      best = {
+        userId,
+        displayName: label,
+        score,
+        remainingHours: known != null ? Math.round((known - used) * 100) / 100 : null,
+      };
+      bestScore = score;
+    }
+
+    if (!best) continue;
+    if (taskHours > 0) {
+      hoursUsed.set(best.userId, (hoursUsed.get(best.userId) || 0) + taskHours);
+    }
+    assignedTaskIds.add(taskId);
+    next.push({
+      taskId,
+      userId: best.userId,
+      ...(best.displayName ? { displayName: best.displayName } : {}),
+      rationale: ROLE_POOL_RATIONALE,
+      score: best.score,
+      ...(best.remainingHours != null ? { available_capacity: best.remainingHours } : {}),
+    });
+  }
+
+  return next;
+}
+
 function greedyAssignFromShortlists(
   recommendations = [],
   {
@@ -243,6 +444,9 @@ module.exports = {
   shortlistMapFromRecommendations,
   normalizeAssignment,
   greedyAssignFromShortlists,
+  assignOpenLeavesFromRolePool,
+  knownPoolAvailableHours,
+  personMatchesTaskRole,
   validateAssignmentsAgainstShortlist,
   applyAssignmentToContainer,
   candidatesOf,
@@ -250,4 +454,7 @@ module.exports = {
   sortCandidatesMaxRankEpsilon,
   sortCandidatesLegacyLoadFirst,
   candidateScore,
+  ROLE_POOL_RATIONALE,
+  UNASSIGNED_USER_ID,
+  HOURS_PER_FTE,
 };

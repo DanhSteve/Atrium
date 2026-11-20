@@ -252,14 +252,20 @@ export default function ProjectHubPage({
     }
   }, [orgId, projectId, queryClient, applyBoardPickerList, t]);
 
-  /** Board/list/timeline: full cards ngay 1 request; overview: lists-first rồi escalate. */
+  /** Board/list/timeline/planning: full cards ngay 1 request; overview: lists-first rồi escalate. */
   const moduleWantsFullCards =
-    currentModule === 'board' || currentModule === 'list' || currentModule === 'timeline';
+    currentModule === 'board' ||
+    currentModule === 'list' ||
+    currentModule === 'timeline' ||
+    currentModule === 'planning';
   const [wantFullBoardCards, setWantFullBoardCards] = useState(() => moduleWantsFullCards);
 
   useEffect(() => {
     setWantFullBoardCards(
-      currentModule === 'board' || currentModule === 'list' || currentModule === 'timeline'
+      currentModule === 'board' ||
+        currentModule === 'list' ||
+        currentModule === 'timeline' ||
+        currentModule === 'planning'
     );
   }, [projectId, selectedTaskBoardId, currentModule]);
 

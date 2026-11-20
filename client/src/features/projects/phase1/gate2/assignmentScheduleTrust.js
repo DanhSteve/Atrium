@@ -197,6 +197,13 @@ export function placeEffortOnCalendar(effortHours, startKey) {
  * @param {string|null} projectStart
  * @returns {Map<string, { startDate: string, dueDate: string }>}
  */
+function isContainerOwnerAssignmentRow(row) {
+  if (String(row?.assignmentKind || '') === 'container_owner') return true;
+  if (String(row?.logicalId || '').startsWith('asg-owner:')) return true;
+  const level = String(row?.wbsLevel || row?.level || '').toLowerCase();
+  return level === 'epic' || level === 'story' || level === 'feature' || level === 'module';
+}
+
 export function buildProvisionalDateMap(rows, container, projectStart = null) {
   const cursorByUser = new Map();
   const map = new Map();
@@ -206,6 +213,8 @@ export function buildProvisionalDateMap(rows, container, projectStart = null) {
   );
 
   for (const row of ordered) {
+    // Epic/story/feature dates come from descendant leaves (rollup) — do not invent.
+    if (isContainerOwnerAssignmentRow(row)) continue;
     const assignee = String(row?.assigneeUserId || '').trim() || UNASSIGNED_SCHEDULE_USER_ID;
     const ids =
       Array.isArray(row?.taskIds) && row.taskIds.length

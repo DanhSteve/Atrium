@@ -11,6 +11,12 @@ import {
 import { pickHighestReadyCandidate } from './gate2/assignmentCatalogEdit.js';
 import { enrichAssignmentRowsWithSchedule } from './gate2/assignmentScheduleTrust.js';
 import {
+  resolveLeafEffortHours,
+  resolveOwnerEffortHours,
+  isContainerOwnerRecommendation,
+  sortAssignmentRowsByWbs,
+} from './gate2/assignmentWbsOrder.js';
+import {
   readSprintPlanningMeta,
   gate2StatusFromSprintExecution,
 } from './gate2/gate2SprintPlanningStatus.js';
@@ -762,6 +768,9 @@ function makeAssignmentRow({
   provenance,
   origin,
   source,
+  assignmentKind,
+  wbsLevel,
+  level,
 }) {
   return withAiProvenance({
     logicalId,
@@ -783,6 +792,9 @@ function makeAssignmentRow({
     provenance,
     origin,
     source,
+    ...(assignmentKind ? { assignmentKind } : {}),
+    ...(wbsLevel ? { wbsLevel } : {}),
+    ...(level ? { level } : {}),
   });
 }
 
@@ -840,12 +852,11 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     const task = taskById.get(taskId);
     // Skip stale matching rows (old WBS ids) — otherwise Gate2 shows bare taskId as title.
     if (!task) continue;
+    // Container shortlists are owner-only — never leaf assignment rows (RULE-01).
+    if (isContainerOwnerRecommendation(rec, task) || !isLeafTaskRow(task)) continue;
     const shortlist = Array.isArray(rec.shortlist) ? rec.shortlist : [];
     const picked = finalAssign.get(taskId) || null;
-    const effortValue =
-      task?.effortHours != null && Number.isFinite(Number(task.effortHours))
-        ? Number(task.effortHours)
-        : null;
+    const effortValue = resolveLeafEffortHours(task);
     const suggested = resolveSuggestedCandidate(shortlist, picked, effortValue);
     const userId = String(suggested?.userId || '').trim();
     const displayName = resolveAssigneeLabel(userId, picked, suggested, nameByUserId);
@@ -971,7 +982,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     const picked = finalAssign.get(taskId) || null;
     const pickedId = String(picked?.userId || '').trim();
     if (pickedId) {
-      const effort = Number(task?.effortHours);
+      const effort = resolveLeafEffortHours(task);
       const available =
         picked.available_capacity != null ? Number(picked.available_capacity) : null;
       const overload =
@@ -986,7 +997,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
           assigneeUserId: pickedId,
           suggestedRoleKey: task?.suggestedRoleKey || '',
           taskIds: [taskId],
-          effortHours: Number.isFinite(effort) ? effort : null,
+          effortHours: effort,
           score: picked.score != null && Number.isFinite(Number(picked.score)) ? Number(picked.score) : null,
           availableHours: Number.isFinite(available) ? available : null,
           overload,
@@ -1005,6 +1016,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
         assignee: '—',
         taskIds: [taskId],
         suggestedRoleKey: task?.suggestedRoleKey || '',
+        effortHours: resolveLeafEffortHours(task),
         score: null,
         availableHours: null,
         overload: false,
@@ -1020,6 +1032,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     if (!isLeafTaskRow(task) || coveredTaskIds.has(taskId)) continue;
     const picked = finalAssign.get(taskId) || null;
     const pickedId = String(picked?.userId || '').trim();
+    const leafEffort = resolveLeafEffortHours(task);
     // Only accept assignment if it maps to a real current leaf (already in taskById).
     if (pickedId && taskById.has(taskId)) {
       rows.push(
@@ -1031,7 +1044,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
           assigneeUserId: pickedId,
           suggestedRoleKey: task.suggestedRoleKey || '',
           taskIds: [taskId],
-          effortHours: task.effortHours != null ? Number(task.effortHours) : null,
+          effortHours: leafEffort,
           score: picked.score != null && Number.isFinite(Number(picked.score)) ? Number(picked.score) : null,
           status: 'READY',
           summary: resolveAssigneeLabel(pickedId, picked, null, nameByUserId),
@@ -1047,7 +1060,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
         assignee: '—',
         taskIds: [taskId],
         suggestedRoleKey: task.suggestedRoleKey || '',
-        effortHours: task.effortHours != null ? Number(task.effortHours) : null,
+        effortHours: leafEffort,
         score: null,
         status: 'UNASSIGNED',
         summary: tr(t, 'requirements.gate2SynthUnassigned', 'unassigned'),
@@ -1055,22 +1068,32 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     );
   }
 
-  // Epic/story owners — separate from leaf assignments (resource.containerOwners).
+  const planningTasks = Array.isArray(container?.planning?.tasks)
+    ? container.planning.tasks
+    : [];
+
+  // Epic/story owners — only from containerOwners (never matching shortlist).
   for (const owner of Array.isArray(container?.resource?.containerOwners)
     ? container.resource.containerOwners
     : []) {
     const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
     const userId = String(owner?.userId || '').trim();
     if (!wbsId || !userId || userId === 'UNASSIGNED') continue;
-    if (coveredTaskIds.has(wbsId)) continue;
     const task = taskById.get(wbsId);
     if (!task) continue;
     const level = String(owner?.level || task?.level || '').toLowerCase();
     if (level !== 'epic' && level !== 'story' && level !== 'module') continue;
-    const effortHours =
-      owner?.effortHours != null && Number.isFinite(Number(owner.effortHours))
-        ? Number(owner.effortHours)
-        : null;
+    // Drop any leaf-shaped row that collided on the same id (should not happen after filter).
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const r = rows[i];
+      const isOwnerRow =
+        String(r?.assignmentKind || '') === 'container_owner' ||
+        String(r?.logicalId || '').startsWith('asg-owner:');
+      if (String(r?.id) === wbsId && !isOwnerRow) {
+        rows.splice(i, 1);
+      }
+    }
+    const effortHours = resolveOwnerEffortHours(owner, task, planningTasks);
     const displayName = resolveAssigneeLabel(userId, owner, null, nameByUserId);
     const levelLabel =
       level === 'epic' || level === 'module'
@@ -1095,7 +1118,9 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
         summary: [levelLabel, displayName, effortHours != null ? `${effortHours}h` : '']
           .filter(Boolean)
           .join(' · '),
-        provenance: 'container_owner',
+        assignmentKind: 'container_owner',
+        wbsLevel: level,
+        level,
       })
     );
     coveredTaskIds.add(wbsId);
@@ -1106,7 +1131,9 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     pack?.calendar?.startDate ||
     container?.planning?.completion?.projectStart ||
     null;
-  return enrichAssignmentRowsWithSchedule(rows, container, { projectStart });
+  // Dates for owners/containers come from planning.tasks SoT (BE Schedule) — no FE rollup.
+  const enriched = enrichAssignmentRowsWithSchedule(rows, container, { projectStart });
+  return sortAssignmentRowsByWbs(enriched, planningTasks);
 }
 
 function isoDay(value) {

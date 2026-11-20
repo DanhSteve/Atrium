@@ -910,6 +910,12 @@ function mergeRemoteHowContainer(current, remote, job) {
         ...(remote.resource?.assignmentsMeta || {}),
       },
       schedule: remote.resource?.schedule || [],
+      ...(Array.isArray(remote.resource?.containerOwners)
+        ? { containerOwners: remote.resource.containerOwners }
+        : {}),
+      ...(Array.isArray(remote.resource?.capacityConflicts)
+        ? { capacityConflicts: remote.resource.capacityConflicts }
+        : {}),
     };
   } else if (job === 'hierarchyDecomposition') {
     next.analyses = {

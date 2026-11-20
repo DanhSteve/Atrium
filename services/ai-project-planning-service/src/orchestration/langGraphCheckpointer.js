@@ -1,19 +1,28 @@
 /**
  * Agent Core — LangGraph checkpointer factory (RULE-LG-CP-01 SoT).
- * Prefer MongoDBSaver on the service Atlas URI (same cluster as other services).
- * Else RedisSaver when Redis has RedisJSON (JSON.SET).
+ * When LG_REDIS_URL is set, checkpoint blobs use RedisSaver on redis-lg.
+ * The thread lock for that saver is Mongo collection lg_locks (not the checkpoint body).
+ * MongoDBSaver is only the fallback when redis-lg is not configured.
  * Plain redis:7-alpine → MemorySaver (explicit AGENT_CORE_LG_MEMORY=1 to silence warn).
  * checkpoint saveCheckpoint is telemetry/projection only — not phase resume SoT.
  * When AGENT_CORE_HITL_INTERRUPT=1, callers must assertDurableCheckpointerForInRunHitl.
  */
 
 const { MemorySaver } = require('@langchain/langgraph');
+const {
+  LG_LOCK_COLLECTION,
+  createMongoLgLock,
+  withMongoLgLock,
+} = require('./mongoLgLock');
 
 let cachedRedis = null;
 let cachedRedisUrl = null;
+let cachedRedisLockUri = null;
 let cachedProbe = null;
 let cachedMongo = null;
 let cachedMongoUri = null;
+let cachedLock = null;
+let cachedLockUri = null;
 
 /** Minutes. RedisSaver stores seconds as defaultTTL * 60. redis-lg checkpoints expire after 1 day. */
 const CHECKPOINT_TTL_MINUTES = 60 * 24;
@@ -163,6 +172,67 @@ function unwrapCheckpointer(value) {
 }
 
 /**
+ * redis-lg wins over Atlas whenever LG_REDIS_URL is set.
+ * MongoDBSaver is not used for blobs in that case — only lg_locks.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {'memory'|'redis-lg'|'mongodb'|'redis'}
+ */
+function selectCheckpointerBackend(env = process.env) {
+  if (preferMemory(env)) return 'memory';
+  const lg = String(env.LG_REDIS_URL || env.AGENT_CORE_LG_REDIS_URL || '').trim();
+  if (lg) return 'redis-lg';
+  if (mongoCheckpointTarget(env)) return 'mongodb';
+  return 'redis';
+}
+
+async function openMongoLgLock(target) {
+  if (cachedLock && cachedLockUri === target.uri) return cachedLock;
+  const { MongoClient } = require('mongodb');
+  const client = new MongoClient(target.uri, { serverSelectionTimeoutMS: 10000 });
+  await client.connect();
+  const collection = client.db(target.dbName).collection(LG_LOCK_COLLECTION);
+  try {
+    await collection.createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: 'lg_lock_ttl' }
+    );
+  } catch (error) {
+    await client.close().catch(() => {});
+    throw error;
+  }
+  const lock = createMongoLgLock({ collection });
+  cachedLock = lock;
+  cachedLockUri = target.uri;
+  console.info('[agent_core] checkpointer lock=mongodb collection=%s', LG_LOCK_COLLECTION);
+  return lock;
+}
+
+async function openRedisCheckpointer(url, env) {
+  const lockTarget =
+    selectCheckpointerBackend(env) === 'redis-lg' ? mongoCheckpointTarget(env) : null;
+  const lockUri = lockTarget ? lockTarget.uri : '';
+  if (cachedRedis && cachedRedisUrl === url && cachedRedisLockUri === lockUri) {
+    return cachedRedis;
+  }
+  const { RedisSaver } = require('@langchain/langgraph-checkpoint-redis');
+  const saver = await RedisSaver.fromUrl(url, {
+    defaultTTL: CHECKPOINT_TTL_MINUTES,
+    refreshOnRead: true,
+  });
+  bindRedisSaverErrorHandler(saver);
+  const lock = lockTarget ? await openMongoLgLock(lockTarget) : null;
+  const wrapped = withMongoLgLock(saver, lock);
+  cachedRedis = wrapped;
+  cachedRedisUrl = url;
+  cachedRedisLockUri = lockUri;
+  console.info(
+    '[agent_core] checkpointer=redis lock=%s',
+    lock ? 'mongodb' : 'none'
+  );
+  return wrapped;
+}
+
+/**
  * @param {{ env?: NodeJS.ProcessEnv, forceMemory?: boolean }} [opts]
  * @returns {Promise<{ checkpointer: object, kind: 'mongodb'|'redis'|'memory' }>}
  */
@@ -173,9 +243,9 @@ async function getLangGraphCheckpointer(opts = {}) {
     return { checkpointer: new MemorySaver(), kind: 'memory' };
   }
 
-  const mongo = mongoCheckpointTarget(env);
-  if (mongo) {
-    return openMongoCheckpointer(mongo);
+  const backend = selectCheckpointerBackend(env);
+  if (backend === 'mongodb') {
+    return openMongoCheckpointer(mongoCheckpointTarget(env));
   }
 
   try {
@@ -187,21 +257,12 @@ async function getLangGraphCheckpointer(opts = {}) {
       );
       return { checkpointer: new MemorySaver(), kind: 'memory' };
     }
-
-    const { RedisSaver } = require('@langchain/langgraph-checkpoint-redis');
-    if (cachedRedis && cachedRedisUrl === url) {
-      return { checkpointer: cachedRedis, kind: 'redis' };
-    }
-    const saver = await RedisSaver.fromUrl(url, {
-      defaultTTL: CHECKPOINT_TTL_MINUTES,
-      refreshOnRead: true,
-    });
-    bindRedisSaverErrorHandler(saver);
-    cachedRedis = saver;
-    cachedRedisUrl = url;
-    console.info('[agent_core] checkpointer=redis');
-    return { checkpointer: saver, kind: 'redis' };
+    const checkpointer = await openRedisCheckpointer(url, env);
+    return { checkpointer, kind: 'redis' };
   } catch (error) {
+    if (backend === 'redis-lg' && mongoCheckpointTarget(env)) {
+      throw error;
+    }
     console.warn(
       '[agent_core] RedisSaver unavailable, MemorySaver:',
       error?.message || error
@@ -214,9 +275,12 @@ async function getLangGraphCheckpointer(opts = {}) {
 function _resetLangGraphCheckpointerCacheForTests() {
   cachedRedis = null;
   cachedRedisUrl = null;
+  cachedRedisLockUri = null;
   cachedProbe = null;
   cachedMongo = null;
   cachedMongoUri = null;
+  cachedLock = null;
+  cachedLockUri = null;
 }
 
 module.exports = {
@@ -226,6 +290,7 @@ module.exports = {
   probeRedisJsonSupport,
   preferMemory,
   mongoCheckpointTarget,
+  selectCheckpointerBackend,
   bindRedisSaverErrorHandler,
   CHECKPOINT_TTL_MINUTES,
   _resetLangGraphCheckpointerCacheForTests,

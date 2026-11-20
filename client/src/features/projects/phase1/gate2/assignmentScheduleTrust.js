@@ -264,13 +264,28 @@ export function resolveAssignmentScheduleFields({
 } = {}) {
   const ids = (Array.isArray(taskIds) ? taskIds : []).map((id) => String(id || '').trim()).filter(Boolean);
   const spans = dateSpanByTaskFromSchedule(container);
+  const assigneeEarly = String(assigneeUserId || '').trim();
+  const hasRealAssignee = Boolean(assigneeEarly) && assigneeEarly !== UNASSIGNED_SCHEDULE_USER_ID;
+  const scheduleUsersEarly = scheduleUserIdsForTasks(container, ids);
+  const onlyPlaceholderUser =
+    scheduleUsersEarly.size > 0 &&
+    [...scheduleUsersEarly].every((uid) => uid === UNASSIGNED_SCHEDULE_USER_ID);
+  const poolOwnsDates = hasRealAssignee && onlyPlaceholderUser && provisionalByTask instanceof Map;
   let startDate = '';
   let dueDate = '';
   let usedProvisional = false;
+  let poolSchedule = false;
   for (const id of ids) {
     const fromTask = taskDatesFromPlanning(container, id);
     const span = spans.get(id);
     const provisional = provisionalByTask?.get(id);
+    if (poolOwnsDates && provisional?.startDate) {
+      poolSchedule = true;
+      usedProvisional = true;
+      if (!startDate || provisional.startDate < startDate) startDate = provisional.startDate;
+      if (provisional.dueDate && (!dueDate || provisional.dueDate > dueDate)) dueDate = provisional.dueDate;
+      continue;
+    }
     const s = fromTask.startDate || span?.startDate || provisional?.startDate || '';
     const d = fromTask.dueDate || span?.dueDate || provisional?.dueDate || '';
     if (provisional && !fromTask.startDate && !span?.startDate) usedProvisional = true;
@@ -311,8 +326,9 @@ export function resolveAssignmentScheduleFields({
   } else if (!hasAssignee) {
     displayStatus = 'UNASSIGNED';
   } else if (
-    scheduleTrust === SCHEDULE_TRUST.PLACEHOLDER ||
-    scheduleTrust === SCHEDULE_TRUST.PROVISIONAL
+    !poolSchedule &&
+    (scheduleTrust === SCHEDULE_TRUST.PLACEHOLDER ||
+      scheduleTrust === SCHEDULE_TRUST.PROVISIONAL)
   ) {
     displayStatus = 'PROVISIONAL';
   } else if (displayStatus === 'SCHEDULED') {
@@ -324,8 +340,9 @@ export function resolveAssignmentScheduleFields({
     dueDate: dueDate || null,
     conflictCount,
     scheduleTrust,
-    scheduleStale: Boolean(scheduleDirty) || usedProvisional,
-    scheduleDerived: usedProvisional,
+    scheduleStale: Boolean(scheduleDirty) || (usedProvisional && !poolSchedule),
+    scheduleDerived: usedProvisional && !poolSchedule,
+    poolSchedule,
     status: displayStatus,
   };
 }
@@ -339,11 +356,7 @@ export function resolveAssignmentScheduleFields({
 export function enrichAssignmentRowsWithSchedule(rows, container, opts = {}) {
   const scheduleDirty = Boolean(opts.scheduleDirty);
   const list = Array.isArray(rows) ? rows : [];
-  const spans = dateSpanByTaskFromSchedule(container);
-  const needProvisional = spans.size === 0;
-  const provisionalByTask = needProvisional
-    ? buildProvisionalDateMap(list, container, opts.projectStart || null)
-    : null;
+  const provisionalByTask = buildProvisionalDateMap(list, container, opts.projectStart || null);
 
   return list.map((row) => {
     const taskIds =

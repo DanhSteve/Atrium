@@ -24,6 +24,7 @@ import {
   assignmentsNeedScheduleRefresh,
   enrichAssignmentRowsWithSchedule,
   isScheduleDirtyField,
+  UNASSIGNED_SCHEDULE_USER_ID,
 } from '../gate2/assignmentScheduleTrust';
 import { buildGate2ProposalItems } from '../buildGate2ProposalItems';
 import { useProjectMemberNames } from '../planning/useProjectMemberNames';
@@ -417,15 +418,28 @@ export default function Phase2Gate2ReviewPanel({
   const decisionsOk = decisionsComplete;
   const activeTab = visibleTabs.find((tab) => tab.key === activeSection) || null;
   const sourceRows = bySection[activeSection] || [];
-  let activeRows =
+  const filledAssignmentRows =
     activeSection === 'assignments'
       ? fillUnassignedWithReadyPeople(sourceRows, peopleByRole)
       : sourceRows;
-  if (activeSection === 'assignments' && scheduleDirty) {
-    activeRows = enrichAssignmentRowsWithSchedule(activeRows, resolveAiContainer(pack), {
-      scheduleDirty: true,
+  let activeRows =
+    activeSection === 'assignments'
+      ? enrichAssignmentRowsWithSchedule(filledAssignmentRows, resolveAiContainer(pack), {
+          scheduleDirty,
+        })
+      : sourceRows;
+  const poolClosedOpenAssignments =
+    activeSection === 'assignments' &&
+    sourceRows.some((row) => {
+      const saved = String(row?.assigneeUserId || '').trim();
+      return !saved || saved === UNASSIGNED_SCHEDULE_USER_ID;
+    }) &&
+    sourceRows.every((row, index) => {
+      const saved = String(row?.assigneeUserId || '').trim();
+      if (saved && saved !== UNASSIGNED_SCHEDULE_USER_ID) return true;
+      const filled = String(filledAssignmentRows[index]?.assigneeUserId || '').trim();
+      return Boolean(filled) && filled !== UNASSIGNED_SCHEDULE_USER_ID;
     });
-  }
   if (activeSection === 'quality') {
     activeRows = activeRows.filter((row) => row?.recordKind !== 'test_strategy');
   }
@@ -645,8 +659,9 @@ export default function Phase2Gate2ReviewPanel({
           ) : null}
           {activeSection === 'assignments' &&
           (scheduleDirty ||
-            assignmentsNeedScheduleRefresh(resolveAiContainer(pack), sourceRows) ||
-            activeRows.some((r) => r.scheduleDerived)) ? (
+            (!poolClosedOpenAssignments &&
+              (assignmentsNeedScheduleRefresh(resolveAiContainer(pack), sourceRows) ||
+                activeRows.some((r) => r.scheduleDerived)))) ? (
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-100">
               <p>
                 {scheduleDirty

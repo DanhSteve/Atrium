@@ -8,6 +8,7 @@ const os = require('os');
 
 const LG_LOCK_COLLECTION = 'lg_locks';
 const DEFAULT_LOCK_LEASE_MS = 120_000;
+const DEFAULT_RETRY_DELAYS_MS = Object.freeze([0, 40, 80, 160, 320]);
 const LOCK_OWNER = `lg:${os.hostname()}:${process.pid}:${crypto.randomBytes(4).toString('hex')}`;
 
 function canClaimLock(doc, owner, now) {
@@ -30,15 +31,25 @@ function threadIdOf(config) {
   return text;
 }
 
-function createMongoLgLock({ collection, owner = LOCK_OWNER, leaseMs = DEFAULT_LOCK_LEASE_MS } = {}) {
+function delay(ms, sleep) {
+  if (!ms) return Promise.resolve();
+  const wait = typeof sleep === 'function' ? sleep : (n) => new Promise((resolve) => setTimeout(resolve, n));
+  return wait(ms);
+}
+
+function createMongoLgLock({
+  collection,
+  owner = LOCK_OWNER,
+  leaseMs = DEFAULT_LOCK_LEASE_MS,
+  retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
+  sleep = null,
+} = {}) {
   if (!collection || typeof collection.findOneAndUpdate !== 'function') {
     throw new Error('MongoLG lock requires a collection');
   }
+  const depthByThread = new Map();
 
-  async function acquire(threadId) {
-    const id = String(threadId || '').trim();
-    if (!id) return async function releaseUnlocked() {};
-    const now = new Date();
+  async function claimOnce(id, now) {
     const expiresAt = new Date(now.getTime() + leaseMs);
     try {
       await collection.findOneAndUpdate(
@@ -46,20 +57,50 @@ function createMongoLgLock({ collection, owner = LOCK_OWNER, leaseMs = DEFAULT_L
         { $set: { owner, expiresAt }, $currentDate: { touchedAt: true } },
         { upsert: true, returnDocument: 'after' }
       );
+      return true;
     } catch (error) {
-      if (error?.code === 11000) {
-        const err = new Error('LangGraph thread lock is held');
-        err.code = 'MONGO_LG_LOCK_HELD';
-        throw err;
-      }
+      if (error?.code === 11000) return false;
       throw error;
     }
+  }
+
+  function releaseOf(id) {
     return async function release() {
+      const left = (depthByThread.get(id) || 1) - 1;
+      if (left > 0) {
+        depthByThread.set(id, left);
+        return;
+      }
+      depthByThread.delete(id);
       await collection.updateOne(
         { _id: id, owner },
         { $set: { expiresAt: new Date(0) } }
       );
     };
+  }
+
+  async function acquire(threadId) {
+    const id = String(threadId || '').trim();
+    if (!id) return async function releaseUnlocked() {};
+    const held = depthByThread.get(id) || 0;
+    if (held > 0) {
+      depthByThread.set(id, held + 1);
+      return releaseOf(id);
+    }
+    const delays = Array.isArray(retryDelaysMs) && retryDelaysMs.length
+      ? retryDelaysMs
+      : DEFAULT_RETRY_DELAYS_MS;
+    for (let attempt = 0; attempt < delays.length; attempt += 1) {
+      await delay(delays[attempt], sleep);
+      const claimed = await claimOnce(id, new Date());
+      if (!claimed) continue;
+      depthByThread.set(id, 1);
+      return releaseOf(id);
+    }
+    // A busy lock must not reject the checkpoint write. An unhandled rejection
+    // here is reported as "Lượt dừng vì lỗi" and stops the run.
+    console.warn('[agent_core] mongo lock busy thread=%s — checkpoint continues', id);
+    return async function releaseSkipped() {};
   }
 
   return { acquire, owner, collectionName: LG_LOCK_COLLECTION };
@@ -88,6 +129,7 @@ function withMongoLgLock(saver, lock) {
 module.exports = {
   LG_LOCK_COLLECTION,
   DEFAULT_LOCK_LEASE_MS,
+  DEFAULT_RETRY_DELAYS_MS,
   canClaimLock,
   lockClaimFilter,
   threadIdOf,

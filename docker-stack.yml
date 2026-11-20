@@ -1,4 +1,4 @@
-services:
+﻿services:
   api-gateway:
     image: ${API_GATEWAY_IMAGE}
     # Public entry = Traefik Host(api.$DOMAIN). Debug (no Traefik): docker service update --publish-add published=3000,target=3000 atrium_api-gateway
@@ -16,9 +16,9 @@ services:
       - PROJECT_SERVICE_URL=http://project-service:3009
       - REPORT_SERVICE_URL=${REPORT_SERVICE_URL:-http://report-service:3026}
       - REPORT_AGGREGATOR_MODE=${REPORT_AGGREGATOR_MODE:-c2_api}
-      - CORS_ORIGIN=${CORS_ORIGIN:-https://atrium.dev}
-      - FRONTEND_URL=${FRONTEND_URL:-https://atrium.dev}
-      - DOMAIN=${DOMAIN:-atrium.dev}
+      - CORS_ORIGIN=${CORS_ORIGIN:-https://voicehub.local}
+      - FRONTEND_URL=${FRONTEND_URL:-https://voicehub.local}
+      - DOMAIN=${DOMAIN:-voicehub.local}
       - TRUST_PROXY=${TRUST_PROXY:-1}
     networks:
       - enterprise-network
@@ -29,7 +29,7 @@ services:
         - traefik.enable=true
         - traefik.swarm.network=edge-public
         # REST/API only — /socket.io đi socket-edge (sticky) với priority cao hơn
-        - traefik.http.routers.gateway.rule=Host(`api.${DOMAIN:-atrium.dev}`) && !PathPrefix(`/socket.io`)
+        - traefik.http.routers.gateway.rule=Host(`api.${DOMAIN:-voicehub.local}`) && !PathPrefix(`/socket.io`)
         - traefik.http.routers.gateway.entrypoints=websecure
         - traefik.http.routers.gateway.tls=true
         - traefik.http.routers.gateway.priority=10
@@ -59,7 +59,7 @@ services:
       labels:
         - traefik.enable=true
         - traefik.swarm.network=edge-public
-        - traefik.http.routers.frontend.rule=Host(`${DOMAIN:-atrium.dev}`)
+        - traefik.http.routers.frontend.rule=Host(`${DOMAIN:-voicehub.local}`)
         - traefik.http.routers.frontend.entrypoints=websecure
         - traefik.http.routers.frontend.tls=true
         - traefik.http.services.frontend.loadbalancer.server.port=80
@@ -822,7 +822,7 @@ services:
       FRIEND_SERVICE_URL: ${FRIEND_SERVICE_URL}
       SOCKET_SERVICE_URL: ${SOCKET_SERVICE_URL}
       NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL}
-      CORS_ORIGIN: ${CORS_ORIGIN:-https://atrium.dev}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://voicehub.local}
       VOICE_SIGNAL_PATH: /voice-socket
       MEDIASOUP_LISTEN_IP: ${MEDIASOUP_LISTEN_IP:-0.0.0.0}
       # Swarm bỏ qua env_file. Phải export IP public (services/voice-service/.env) trước deploy.
@@ -1066,7 +1066,7 @@ services:
       labels:
         - traefik.enable=true
         - traefik.swarm.network=edge-public
-        - traefik.http.routers.socketio.rule=Host(`api.${DOMAIN:-atrium.dev}`) && PathPrefix(`/socket.io`)
+        - traefik.http.routers.socketio.rule=Host(`api.${DOMAIN:-voicehub.local}`) && PathPrefix(`/socket.io`)
         - traefik.http.routers.socketio.entrypoints=websecure
         - traefik.http.routers.socketio.tls=true
         - traefik.http.routers.socketio.priority=100
@@ -1291,10 +1291,10 @@ volumes:
   # Reuse Compose-extra volume names so existing models/objects survive cutover.
   ollama_data:
     external: true
-    name: atrium-extra_ollama_data
+    name: voicehub-extra_ollama_data
   minio_data:
     external: true
-    name: atrium-extra_minio_data
+    name: voicehub-extra_minio_data
   qdrant_data:
     external: true
-    name: atrium-extra_qdrant_data
+    name: voicehub-extra_qdrant_data

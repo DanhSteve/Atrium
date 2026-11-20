@@ -443,6 +443,8 @@ export default function ProjectHubShell({
         tab === 'list' ||
         tab === 'timeline' ||
         tab === 'planning' ||
+        tab === 'testCases' ||
+        tab === 'outputTestCases' ||
         needsChartWorkItems) &&
       typeof onNeedFullBoardCards === 'function'
     ) {
@@ -566,7 +568,16 @@ export default function ProjectHubShell({
       if (item.id === 'members' && !hubCaps.canViewMembers) return false;
       if (item.id === 'changeRequests' && !hubCaps.canViewChangeRequests) return false;
       if (item.id === 'executionControl' && !hubCaps.canViewWorkItems) return false;
-      if (item.id === 'testCases' && !hubCaps.canViewWorkItems) return false;
+      if (
+        (item.id === 'testCases' || item.id === 'outputTestCases') &&
+        !hubCaps.canViewWorkItems
+      ) {
+        return false;
+      }
+      if (item.id === 'outputTestCases') {
+        const phase = coerceDeliveryPhase(projectPayload?.deliveryPhase);
+        if (phase !== 'qa_uat' && phase !== 'release_handover') return false;
+      }
       if (item.id === 'planning' && !hubCaps.canViewBacklog) return false;
       // Timeline: SoT P2 default — show with work-items view (not gated on backlog:view)
       if (item.id === 'timeline' && !hubCaps.canViewWorkItems) return false;
@@ -581,7 +592,7 @@ export default function ProjectHubShell({
       if (item.id === 'chat' && !isProjectChatTabEnabled()) return false;
       return true;
     });
-  }, [hubCaps, isSummaryOnly, projectPayload?.status]);
+  }, [hubCaps, isSummaryOnly, projectPayload?.status, projectPayload?.deliveryPhase]);
 
   useEffect(() => {
     // Suite sidebar owns URL when hideTabBar — do not bounce Operations deep-links
@@ -607,7 +618,11 @@ export default function ProjectHubShell({
     Boolean(visitedTabs.changeRequests) && hubCaps.canViewChangeRequests;
   const showExecutionControlPanel =
     Boolean(visitedTabs.executionControl) && hubCaps.canViewWorkItems;
-  const showTestCasesPanel = Boolean(visitedTabs.testCases) && hubCaps.canViewWorkItems;
+  const showTestCasesPanel =
+    (Boolean(visitedTabs.testCases) || Boolean(visitedTabs.outputTestCases)) &&
+    hubCaps.canViewWorkItems;
+  const testCasesSuiteMode = tab === 'outputTestCases' ? 'output' : 'board_qa';
+  const testCasesTabActive = tab === 'testCases' || tab === 'outputTestCases';
   const showMembersPanel = Boolean(visitedTabs.members) && hubCaps.canViewMembers;
 
   const issueCounts = useMemo(() => countCardsByIssueType(cards), [cards]);
@@ -1099,6 +1114,10 @@ export default function ProjectHubShell({
             onViewAllActivity={handleViewAllActivity}
             overviewVisibility={overviewVisibility}
             activityRestricted={activityRestricted}
+            quality={overviewPayload?.quality || null}
+            qualityLoading={overviewLoading && !overviewPayload?.quality}
+            onOpenChangeRequests={() => setTab('changeRequests')}
+            onOpenTestCases={() => setTab('testCases')}
             t={t}
           />
         ) : null}
@@ -1345,19 +1364,21 @@ export default function ProjectHubShell({
         {showTestCasesPanel ? (
         <div
           className={
-            tab === 'testCases' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'
+            testCasesTabActive ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'
           }
-          hidden={tab !== 'testCases'}
-          aria-hidden={tab !== 'testCases'}
+          hidden={!testCasesTabActive}
+          aria-hidden={!testCasesTabActive}
         >
           <ProjectHubTestCasesPanel
             projectId={projectId}
-            listActive={tab === 'testCases'}
+            listActive={testCasesTabActive}
             isDarkMode={isDarkMode}
             boardCards={cards}
             boardLists={lists}
             onPatchBoardCards={onPatchBoardCards}
-            canCreate={Boolean(hubCaps.canCreateTask)}
+            deliveryPhase={overviewDeliveryPhase}
+            suiteMode={testCasesSuiteMode}
+            canCreate={Boolean(hubCaps.canCreateTask) && testCasesSuiteMode === 'board_qa'}
             canExecute={Boolean(
               Array.isArray(hubCaps.permissions) &&
                 hubCaps.permissions.includes('task:change_status')

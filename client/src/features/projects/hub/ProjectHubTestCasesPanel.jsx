@@ -31,6 +31,11 @@ import {
   buildQaCardQueueGroups,
 } from './qaTestCaseCardScope';
 import ProjectHubTcDetailModal from './ProjectHubTcDetailModal';
+import Phase3OutputTestSuite from './Phase3OutputTestSuite';
+import {
+  filterTestCasesForSuiteMode,
+  resolveTestCaseSuiteMode,
+} from './testCaseSuiteScope';
 
 /** apiClient returns response.data already ({ success, data }). */
 function unwrapPayload(res) {
@@ -87,7 +92,9 @@ function formatWorkItemOptionLabel(card, listsById, { includeColumn = true } = {
 }
 
 /**
- * QA/UAT — list / create / execute test cases; scope catalog to Ready-for-QA card.
+ * Two suites (must not merge in UI):
+ * - board_qa (Phase 2 development): TC theo thẻ Ready for QA → Confirm Done
+ * - output (Phase 3 qa_uat): TC đầu ra từ catalog kế hoạch
  */
 export default function ProjectHubTestCasesPanel({
   projectId = '',
@@ -98,8 +105,13 @@ export default function ProjectHubTestCasesPanel({
   boardCards = [],
   boardLists = [],
   onPatchBoardCards = null,
+  deliveryPhase = '',
+  /** 'board_qa' | 'output' — menu tách riêng; không gộp theo phase. */
+  suiteMode: suiteModeProp = 'board_qa',
 }) {
   const { t } = useAppStrings();
+  const suiteMode = resolveTestCaseSuiteMode(suiteModeProp, deliveryPhase);
+  const isOutputMode = suiteMode === 'output';
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -169,10 +181,10 @@ export default function ProjectHubTestCasesPanel({
   }, [focusCardId, workItemOptions]);
 
   /** Live board columns override stale API cues (parent back on QA / bug Done). */
-  const liveItems = useMemo(
-    () => enrichTestCasesWithBoardCue(items, boardCards, listsById),
-    [items, boardCards, listsById]
-  );
+  const liveItems = useMemo(() => {
+    const enriched = enrichTestCasesWithBoardCue(items, boardCards, listsById);
+    return filterTestCasesForSuiteMode(enriched, suiteMode);
+  }, [items, boardCards, listsById, suiteMode]);
 
   const partition = useMemo(
     () => partitionCatalogForCard(liveItems, focusCardId, focusCard),
@@ -231,19 +243,20 @@ export default function ProjectHubTestCasesPanel({
   }, [focusCardId, partition.linked, liveItems, workItemOptions]);
 
   const counts = useMemo(() => {
+    const source = isOutputMode ? liveItems : queueSource;
     let pass = 0;
     let fail = 0;
     let none = 0;
     let retest = 0;
-    for (const row of queueSource) {
+    for (const row of source) {
       if (row?.needsRetest) retest += 1;
       const r = normalizeResult(row?.lastResult);
       if (r === 'pass') pass += 1;
       else if (r === 'fail') fail += 1;
       else none += 1;
     }
-    return { total: queueSource.length, pass, fail, none, retest };
-  }, [queueSource]);
+    return { total: source.length, pass, fail, none, retest };
+  }, [isOutputMode, liveItems, queueSource]);
 
   const queueCardGroups = useMemo(
     () =>
@@ -549,46 +562,28 @@ export default function ProjectHubTestCasesPanel({
       aria-busy={loading || undefined}
     >
       <div className="scrollbar-overlay min-h-0 flex-1 space-y-3 overflow-auto px-4 py-3">
-        {/* Header + stats */}
+        {/* Header */}
         <section className={sectionShell}>
           <div className={sectionHead}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <h3 className={`flex items-center gap-2 text-sm font-bold ${titleCls}`}>
                   <FlaskConical className="h-4 w-4 shrink-0 text-primary" aria-hidden />
-                  {t('workspace.phaseQaTestCasesTitle')}
+                  {isOutputMode
+                    ? t('workspace.phaseQaOutputNavTitle')
+                    : t('workspace.phaseQaDevNavTitle')}
                 </h3>
+                <p className={`mt-1 max-w-2xl text-[11px] font-normal ${muted}`}>
+                  {isOutputMode
+                    ? t('workspace.phaseQaOutputSuiteHint')
+                    : t('workspace.phaseQaDevHint')}
+                </p>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Focus card */}
-        <section className={sectionShell}>
-          <div className="px-3.5 py-3">
-            <label className="flex min-w-0 max-w-xl flex-col text-xs font-semibold text-muted-foreground">
-              {t('workspace.phaseQaFocusCard')}
-              <select
-                value={focusCardId}
-                onChange={(e) => setFocusCardId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-normal text-foreground outline-none focus:border-primary"
-              >
-                <option value="">{t('workspace.phaseQaFocusCardAll')}</option>
-                {workItemOptions.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.label.slice(0, 80)}
-                  </option>
-                ))}
-              </select>
-              {workItemOptions.length === 0 ? (
-                <span className={`mt-1 text-[11px] font-normal ${muted}`}>
-                  {t('workspace.phaseQaNoReadyCards')}                </span>
-              ) : null}
-            </label>
-          </div>
-        </section>
-
-        {/* Filters */}
+        {/* Filters (both modes) */}
         <section className={sectionShell}>
           <div className="px-3.5 py-3">
             <label className="flex min-w-0 max-w-xs flex-col text-xs font-semibold text-muted-foreground">
@@ -615,6 +610,57 @@ export default function ProjectHubTestCasesPanel({
                   );
                 })}
               </select>
+            </label>
+          </div>
+        </section>
+
+        {isOutputMode ? (
+          <section className={sectionShell}>
+            <div className={sectionHead}>
+              <h4 className={`text-xs font-semibold ${titleCls}`}>
+                {t('workspace.phaseQaOutputSuiteTitle')}
+                <span className={`ml-1.5 font-normal ${muted}`}>({counts.total} TC)</span>
+              </h4>
+            </div>
+            <div className="px-3.5 py-3">
+              <Phase3OutputTestSuite
+                items={liveItems}
+                filter={filter}
+                loading={loading}
+                muted={muted}
+                titleCls={titleCls}
+                canExecute={canExecute}
+                onOpenDetail={setDetailId}
+                t={t}
+              />
+            </div>
+          </section>
+        ) : null}
+
+        {!isOutputMode ? (
+          <>
+        {/* Focus card — chỉ Phase 2 board QA */}
+        <section className={sectionShell}>
+          <div className="px-3.5 py-3">
+            <label className="flex min-w-0 max-w-xl flex-col text-xs font-semibold text-muted-foreground">
+              {t('workspace.phaseQaFocusCard')}
+              <select
+                value={focusCardId}
+                onChange={(e) => setFocusCardId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-normal text-foreground outline-none focus:border-primary"
+              >
+                <option value="">{t('workspace.phaseQaFocusCardAll')}</option>
+                {workItemOptions.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label.slice(0, 80)}
+                  </option>
+                ))}
+              </select>
+              {workItemOptions.length === 0 ? (
+                <span className={`mt-1 text-[11px] font-normal ${muted}`}>
+                  {t('workspace.phaseQaNoReadyCards')}
+                </span>
+              ) : null}
             </label>
           </div>
         </section>
@@ -739,13 +785,13 @@ export default function ProjectHubTestCasesPanel({
           </section>
         ) : null}
 
-        {/* TC queue — theo card, tách Cần sửa / Chờ duyệt; chi tiết trong popup */}
+        {/* TC queue — theo card Ready for QA */}
         <section className={sectionShell}>
           <div className={sectionHead}>
             <h4 className={`text-xs font-semibold ${titleCls}`}>
-              {t('workspace.phaseQaSectionQueue')}
+              {t('workspace.phaseQaBoardQueueTitle')}
               <span className={`ml-1.5 font-normal ${muted}`}>
-                ({queueCardGroups.length} {t('workspace.phaseQaQueueCardUnit')} · {counts.total} TC)
+                ({queueCardGroups.length} {t('workspace.phaseQaQueueCardUnit')})
               </span>
             </h4>
           </div>
@@ -753,9 +799,9 @@ export default function ProjectHubTestCasesPanel({
             {loading && items.length === 0 ? (
               <QueryStateView loading loadingClassName="py-6" skeletonLines={4} />
             ) : workItemOptions.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
-                <FlaskConical className={`h-7 w-7 ${muted}`} aria-hidden />
+              <div className="flex flex-col items-center justify-center gap-2 py-6 text-center">
                 <p className={`text-sm ${muted}`}>{t('workspace.phaseQaNoReadyCards')}</p>
+                <p className={`max-w-md text-[11px] ${muted}`}>{t('workspace.phaseQaDevHint')}</p>
               </div>
             ) : queueCardGroups.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
@@ -922,6 +968,8 @@ export default function ProjectHubTestCasesPanel({
             )}
           </div>
         </section>
+          </>
+        ) : null}
       </div>
 
       <ProjectHubTcDetailModal

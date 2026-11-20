@@ -21,9 +21,9 @@ import Gate2TcDetailPanel from '../gate2/Gate2TcDetailPanel';
 import AssignmentScheduleDetailDrawer from '../gate2/AssignmentScheduleDetailDrawer';
 import { withRecalcSprintDecision } from '../gate2/recalcSprintAllocationClient';
 import {
+  assignmentSchedulePayloadChanged,
   assignmentsNeedScheduleRefresh,
   enrichAssignmentRowsWithSchedule,
-  isScheduleDirtyField,
   UNASSIGNED_SCHEDULE_USER_ID,
 } from '../gate2/assignmentScheduleTrust';
 import { buildGate2ProposalItems } from '../buildGate2ProposalItems';
@@ -326,6 +326,15 @@ export default function Phase2Gate2ReviewPanel({
   );
   const assignmentPoolFailed = peopleQueries.some((query) => query.isError);
 
+  const shownAssignmentById = () => {
+    const list = bySection.assignments || [];
+    const filled = fillUnassignedWithReadyPeople(list, peopleByRole);
+    const shown = enrichAssignmentRowsWithSchedule(filled, resolveAiContainer(pack), {
+      scheduleDirty: false,
+    });
+    return new Map(shown.map((item, index) => [getGate2RowId(item, index), item]));
+  };
+
   const setDecision = (logicalId, patch) => {
     const row =
       (bySection.releases || []).find(
@@ -335,21 +344,23 @@ export default function Phase2Gate2ReviewPanel({
         (item, index) => getGate2RowId(item, index) === String(logicalId)
       );
     const nextPatch = withRecalcSprintDecision(row, patch, pack);
-    const edited = nextPatch?.editedPayload;
-    if (edited && typeof edited === 'object') {
-      const dirtyHit = Object.keys(edited).some((field) => isScheduleDirtyField(field));
-      if (dirtyHit && String(row?.section || '') === 'assignments') {
-        setScheduleDirty(true);
-      }
+    const current = isControlled ? controlledDecisions : localDecisions;
+    const nextDecisions = {
+      ...(current || {}),
+      [logicalId]: { ...(current?.[logicalId] || {}), ...nextPatch },
+    };
+    if (String(row?.section || '') === 'assignments') {
+      const shown = shownAssignmentById();
+      const dirty = Object.entries(nextDecisions).some(([id, decision]) =>
+        assignmentSchedulePayloadChanged(shown.get(String(id)), decision?.editedPayload)
+      );
+      setScheduleDirty(dirty);
     }
     if (isControlled) {
       controlledSetDecision(logicalId, nextPatch);
       return;
     }
-    setLocalDecisions((prev) => ({
-      ...prev,
-      [logicalId]: { ...(prev[logicalId] || {}), ...nextPatch },
-    }));
+    setLocalDecisions(nextDecisions);
   };
 
   const waitingMessage = resolveGate2WaitingMessage({ reviewView, reviewPlan, t });

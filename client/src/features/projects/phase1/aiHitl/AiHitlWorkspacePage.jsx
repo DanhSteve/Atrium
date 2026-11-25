@@ -178,6 +178,8 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   const [tab, setTab] = useState(() => tabFromPath);
   const [busy, setBusy] = useState(false);
   const [gateActionLabel, setGateActionLabel] = useState('');
+  /** Phase-2 confirm dialog is z-[10050]; overlay must paint above it while import runs. */
+  const [gateOverlayCoversDialog, setGateOverlayCoversDialog] = useState(false);
   const [loading, setLoading] = useState(true);
   const [packId, setPackId] = useState(packIdFromQuery);
   const [pack, setPack] = useState(null);
@@ -1331,6 +1333,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   } = {}) => {
     if (!organizationId || !packId || busy) return;
     setBusy(true);
+    setGateOverlayCoversDialog(true);
     setGateActionLabel(
       t('requirements.gate2PromotePhase2Overlay') || 'Đang chuyển sang phase 2…'
     );
@@ -1372,6 +1375,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     } finally {
       setBusy(false);
       setGateActionLabel('');
+      setGateOverlayCoversDialog(false);
     }
   };
 
@@ -1818,6 +1822,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       <GateActionOverlay
         message={gateActionLabel}
         hint={t('requirements.gateActionPleaseWait') || 'Vui lòng không đóng trang.'}
+        coverDialogs={gateOverlayCoversDialog}
       />
       <ConfirmDialog
         isOpen={Boolean(ackDialog)}
@@ -1833,6 +1838,9 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         onClose={() => setPromotePhase2Dialog(null)}
         onConfirm={() => {
           const meta = promotePhase2Dialog || {};
+          // Close first so the confirm layer is not the only visible surface.
+          // Overlay (coverDialogs) still paints above the exit animation.
+          setPromotePhase2Dialog(null);
           return runGate2PromoteToPhase2(meta);
         }}
         title={t('requirements.gate2PromotePhase2Title') || 'Chuyển sang phase 2'}

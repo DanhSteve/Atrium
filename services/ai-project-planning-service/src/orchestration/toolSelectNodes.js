@@ -524,10 +524,16 @@ function createSelectToolsNode(hooks = {}) {
     let selectTokens = 0;
 
     // RULE-P02: node-only — do not invent business substeps outside FR catalog.
+    const {
+      ACTIVITY_KINDS,
+      buildActivity,
+      listRequirementIdsFromState,
+    } = require('../run/activityLog');
     await onProgress?.({
       node: 'selectTools',
       phase,
       toolExecutions: Array.isArray(state.toolExecutions) ? state.toolExecutions : [],
+      activity: buildActivity(ACTIVITY_KINDS.select_layer, {}),
     });
 
     let decision = await decideToolCalls(state, {
@@ -761,6 +767,38 @@ function createSelectToolsNode(hooks = {}) {
     }
 
     const tool_calls = Array.isArray(decision.tool_calls) ? decision.tool_calls : [];
+    const selectedAgents = tool_calls
+      .map((c) => String(c.name || c.toolName || '').trim())
+      .filter(Boolean);
+    if (selectedAgents.length) {
+      const reqIds = listRequirementIdsFromState(state);
+      await onProgress?.({
+        node: 'selectTools',
+        phase,
+        tools: selectedAgents,
+        activity: buildActivity(ACTIVITY_KINDS.select_domain, {
+          agents: selectedAgents,
+        }),
+      });
+      await onProgress?.({
+        node: 'selectTools',
+        phase,
+        tools: selectedAgents,
+        activity: buildActivity(ACTIVITY_KINDS.assign, {
+          agents: selectedAgents,
+          requirementIds: reqIds,
+        }),
+      });
+      await onProgress?.({
+        node: 'selectTools',
+        phase,
+        tools: selectedAgents,
+        activity: buildActivity(ACTIVITY_KINDS.watch, {
+          agents: selectedAgents,
+          emitParallel: selectedAgents.length > 1,
+        }),
+      });
+    }
     const content = decision.done ? 'done' : `calling ${tool_calls.length} tool(s)`;
     let aiMessage;
     try {
@@ -806,7 +844,17 @@ function createSelectToolsNode(hooks = {}) {
 async function executeHowToolCall(state, toolName, args, hooks = {}) {
   const onProgress = hooks.onProgress || null;
   if (isHowSecPhaseOnly(toolName)) assertPhaseGraphOnly(toolName, 'how');
-  await onProgress?.({ node: 'call_tool', phase: 'how', tool: toolName, tools: [toolName] });
+  const { ACTIVITY_KINDS, buildActivity, listRequirementIdsFromState } = require('../run/activityLog');
+  await onProgress?.({
+    node: 'call_tool',
+    phase: 'how',
+    tool: toolName,
+    tools: [toolName],
+    activity: buildActivity(ACTIVITY_KINDS.analyzing, {
+      agents: [toolName],
+      requirementIds: listRequirementIdsFromState(state),
+    }),
+  });
   const layerBase =
     state.container && typeof state.container === 'object' ? state.container : {};
   const stepStarted = Date.now();
@@ -1065,12 +1113,17 @@ async function executeWhatToolCall(state, toolName, args, hooks = {}) {
       ? 'fr'
       : (WHAT_SECTION_TOOLS.find((s) => s.toolName === toolName) || {}).engineId || null;
 
+  const { ACTIVITY_KINDS, buildActivity, listRequirementIdsFromState } = require('../run/activityLog');
   await onProgress?.({
     node: 'call_tool',
     phase: 'what',
     tool: toolName,
     tools: [toolName],
     engineId: engineId || undefined,
+    activity: buildActivity(ACTIVITY_KINDS.analyzing, {
+      agents: [toolName],
+      requirementIds: listRequirementIdsFromState(state),
+    }),
   });
 
   const stepStarted = Date.now();

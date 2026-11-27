@@ -17,11 +17,15 @@ async function reportHowToolActivity(node) {
   const tools = Array.isArray(ctx.tools) && ctx.tools.length ? ctx.tools : tool ? [tool] : [];
   const activityNode = node === 'context' && tool ? `context:${tool}` : node;
   try {
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
     await ctx.onProgress({
       node: activityNode,
       phase: ctx.phase || 'how',
       tool: tool || null,
       tools,
+      activity: buildActivity(ACTIVITY_KINDS.analyzing, {
+        agents: tools.length ? tools : tool ? [tool] : [],
+      }),
     });
   } catch {
     /* Progress is presentation; the tool still runs. */

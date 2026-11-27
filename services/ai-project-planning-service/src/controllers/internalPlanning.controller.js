@@ -31,6 +31,11 @@ const { serializeAgentPhaseError } = require('../run/serializeAgentPhaseError');
 const { publishGatePreview } = require('../engines/frUnderstanding/pipelineProgress');
 const { reduceProgressState } = require('../run/progressStateReducer');
 const {
+  ACTIVITY_LOG_CAP,
+  buildActivityLogEntriesForProgress,
+  shouldAppendActivityLog,
+} = require('../run/activityLog');
+const {
   assertCallbackConfigured,
   notifyRunAccepted,
   notifyJobResult,
@@ -1172,14 +1177,15 @@ async function cancelLegacyDataGateRun(runId, reason = 'data_gate_removed') {
 
 async function reportPipelineProgress(runId, evt) {
   try {
+    const now = new Date();
     const doc = await PlanningRun.findById(runId)
       .select(
-        'pipelineStep pipelineSubstep currentNode currentTool currentToolNames progressVersion status'
+        'pipelineStep pipelineSubstep currentNode currentTool currentToolNames progressVersion status activityLog'
       )
       .lean();
     if (!doc) return;
 
-    const result = reduceProgressState(doc, evt, { runId: String(runId), now: new Date() });
+    const result = reduceProgressState(doc, evt, { runId: String(runId), now });
     if (result.action === 'ignore') {
       if (result.reason === 'stale_seq' || result.reason === 'backward_substep') {
         console.info(
@@ -1217,7 +1223,28 @@ async function reportPipelineProgress(runId, evt) {
       $set.currentToolNames = next.currentToolNames;
     }
 
-    await PlanningRun.updateOne({ _id: runId }, { $set });
+    const existingLog = Array.isArray(doc.activityLog) ? doc.activityLog : [];
+    const lastEntry = existingLog.length ? existingLog[existingLog.length - 1] : null;
+    const candidates = buildActivityLogEntriesForProgress(evt, result.event, now);
+    const toPush = [];
+    let prev = lastEntry;
+    for (const row of candidates) {
+      if (!shouldAppendActivityLog(prev, row)) continue;
+      toPush.push(row);
+      prev = row;
+    }
+
+    const update = { $set };
+    if (toPush.length) {
+      update.$push = {
+        activityLog: {
+          $each: toPush,
+          $slice: -ACTIVITY_LOG_CAP,
+        },
+      };
+    }
+
+    await PlanningRun.updateOne({ _id: runId }, update);
 
     if (
       result.from.pipelineSubstep !== next.pipelineSubstep ||

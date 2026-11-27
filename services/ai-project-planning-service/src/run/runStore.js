@@ -1,5 +1,6 @@
 const { PlanningRun, RUN_STATUSES } = require('./PlanningRun.model');
 const { publishGatePreview } = require('../engines/frUnderstanding/pipelineProgress');
+const { toPublicActivityLog } = require('./activityLog');
 const {
   deriveComputeStatus,
   deriveCallbackStatus,
@@ -270,6 +271,7 @@ function toPublicRun(doc, page) {
     pipelineStep: doc.pipelineStep ?? null,
     pipelineSubstep: doc.pipelineSubstep || null,
     progressUpdatedAt: doc.progressUpdatedAt || null,
+    activityLog: toPublicActivityLog(doc.activityLog),
     gate: doc.gate || null,
     gatePreview: publishGatePreview(doc.gatePreview, page),
     stage: deriveStage(doc),

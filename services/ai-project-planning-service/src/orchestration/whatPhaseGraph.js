@@ -337,11 +337,24 @@ function buildWhatPhaseGraph(hooks = {}) {
       };
     }
 
+    const { ACTIVITY_KINDS, buildActivity, listRequirementIdsFromState } = require('../run/activityLog');
     await onProgress?.({
       step: 1,
       substep: 'prepare',
       node: 'prepare',
       phase: 'what',
+      activity: buildActivity(ACTIVITY_KINDS.receive_command, {
+        requirementIds: listRequirementIdsFromState(state),
+      }),
+    });
+    await onProgress?.({
+      step: 1,
+      substep: 'prepare',
+      node: 'prepare',
+      phase: 'what',
+      activity: buildActivity(ACTIVITY_KINDS.prepare_dossier, {
+        requirementIds: listRequirementIdsFromState(state),
+      }),
     });
     const snapshotPayload = state.snapshot;
     if (!snapshotPayload || typeof snapshotPayload !== 'object') {
@@ -422,7 +435,12 @@ function buildWhatPhaseGraph(hooks = {}) {
   });
 
   graph.addNode('prepareLayer', async (state) => {
-    onProgress?.({ node: 'prepareLayer', phase: 'what' });
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
+    onProgress?.({
+      node: 'prepareLayer',
+      phase: 'what',
+      activity: buildActivity(ACTIVITY_KINDS.select_layer, {}),
+    });
     return {
       layerBase: state.container || null,
       history: ['prepareLayer'],
@@ -430,7 +448,17 @@ function buildWhatPhaseGraph(hooks = {}) {
   });
 
   graph.addNode('joinLayer', async (state) => {
-    onProgress?.({ node: 'joinLayer', phase: 'what' });
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
+    onProgress?.({
+      node: 'joinLayer',
+      phase: 'what',
+      activity: buildActivity(ACTIVITY_KINDS.confirm_origin, {}),
+    });
+    onProgress?.({
+      node: 'joinLayer',
+      phase: 'what',
+      activity: buildActivity(ACTIVITY_KINDS.merge, {}),
+    });
     return { history: ['joinLayer'] };
   });
 
@@ -498,7 +526,14 @@ function buildWhatPhaseGraph(hooks = {}) {
    * (same class as other section tools — no human FR confirm gate).
    */
   graph.addNode('frCheckpoint', async (state) => {
-    onProgress?.({ node: 'frCheckpoint', phase: 'what' });
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
+    onProgress?.({
+      node: 'frCheckpoint',
+      phase: 'what',
+      activity: buildActivity(ACTIVITY_KINDS.confirm_origin, {
+        agents: [WHAT_FR_TOOL],
+      }),
+    });
     const {
       stampFrRevisionAfterTool,
       pinFrBaseline,
@@ -634,11 +669,13 @@ function buildWhatPhaseGraph(hooks = {}) {
   }
 
   graph.addNode('metaGate', async (state) => {
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
     onProgress?.({
       node: 'metaGate',
       phase: 'what',
       step: 4,
       substep: 'meta_gate',
+      activity: buildActivity(ACTIVITY_KINDS.check, {}),
     });
     if (state.stopReason || state.paused) {
       const score = scoreArtifactCompleteness(state, 'what');
@@ -668,10 +705,12 @@ function buildWhatPhaseGraph(hooks = {}) {
   graph.addNode('scoreCompleteness', async (state) => {
     const score =
       state.completeness || scoreArtifactCompleteness(state, 'what');
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
     onProgress?.({
       node: 'scoreCompleteness',
       phase: 'what',
       ready: score.ready,
+      activity: buildActivity(ACTIVITY_KINDS.evaluate, {}),
     });
     return { completeness: score, history: ['scoreCompleteness'] };
   });
@@ -681,7 +720,13 @@ function buildWhatPhaseGraph(hooks = {}) {
     const gapReport = buildGapReport(score, state);
     const msg = gapReportToMessage(gapReport);
     const enrichLoop = (Number(state.enrichLoop) || 0) + 1;
-    onProgress?.({ node: 'injectGap', phase: 'what', enrichLoop });
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
+    onProgress?.({
+      node: 'injectGap',
+      phase: 'what',
+      enrichLoop,
+      activity: buildActivity(ACTIVITY_KINDS.record, {}),
+    });
     return {
       gapReport,
       enrichLoop,
@@ -691,7 +736,19 @@ function buildWhatPhaseGraph(hooks = {}) {
   });
 
   graph.addNode('emitReady', async (state) => {
-    onProgress?.({ node: 'feasibility', phase: 'what', ready: true });
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
+    onProgress?.({
+      node: 'feasibility',
+      phase: 'what',
+      ready: true,
+      activity: buildActivity(ACTIVITY_KINDS.check, {}),
+    });
+    onProgress?.({
+      node: 'feasibility',
+      phase: 'what',
+      ready: true,
+      activity: buildActivity(ACTIVITY_KINDS.open_review, {}),
+    });
     const payload = buildEmitPayload(state, { ready: true });
     await persistNode({ ...state, ...payload }, 'emitReady', onCheckpoint, {
       status: 'callback_pending',
@@ -701,7 +758,13 @@ function buildWhatPhaseGraph(hooks = {}) {
   });
 
   graph.addNode('emitIncomplete', async (state) => {
-    onProgress?.({ node: 'feasibility', phase: 'what', ready: false });
+    const { ACTIVITY_KINDS, buildActivity } = require('../run/activityLog');
+    onProgress?.({
+      node: 'feasibility',
+      phase: 'what',
+      ready: false,
+      activity: buildActivity(ACTIVITY_KINDS.record, {}),
+    });
     const payload = buildEmitPayload(state, { ready: false });
     await persistNode({ ...state, ...payload }, 'emitIncomplete', onCheckpoint, {
       status: 'callback_pending',

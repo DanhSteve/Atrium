@@ -6,6 +6,7 @@ import MotionPresence from '../../../../motion/primitives/MotionPresence';
 import { motionBackdrop, motionModalPanel } from '../../../../motion/overlayMotion';
 import useOverlayScrollLock from '../../../../motion/useOverlayScrollLock';
 import MonitorRunLoadingCard from './MonitorRunLoadingCard';
+import MonitorActivityLog from './MonitorActivityLog';
 
 /** Wall clock from run start; otherwise the longer of server elapsed and time since the modal opened. */
 function resolveOverlayElapsedMs({ elapsedMs, startedAt, localNow, openedAt }) {
@@ -33,6 +34,7 @@ export default function AiRunProgressOverlay({
   showSpinner = true,
   elapsedMs = null,
   startedAt = null,
+  activityLog = [],
   t,
 }) {
   const isOpen = Boolean(open);
@@ -84,7 +86,7 @@ export default function AiRunProgressOverlay({
           {...motionBackdrop}
         />
         <motion.div
-          className="relative mx-auto w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-lg"
+          className="relative mx-auto flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border bg-card p-5 shadow-lg"
           {...motionModalPanel}
         >
           <MonitorRunLoadingCard
@@ -98,6 +100,7 @@ export default function AiRunProgressOverlay({
             t={t}
             variant="overlay"
           />
+          <MonitorActivityLog entries={activityLog} t={t} />
         </motion.div>
       </motion.div>
     </MotionPresence>

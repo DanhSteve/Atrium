@@ -43,6 +43,23 @@ const planningRunSchema = new mongoose.Schema(
     /** Monotonic progress event version for stale-event protection. */
     progressVersion: { type: Number, default: 0 },
     progressUpdatedAt: { type: Date, default: null },
+    /**
+     * Slim Monitor activity rows (Supervisor / SubAgent actions). Cap enforced on write.
+     * No LLM output / proposal / rule slogans.
+     */
+    activityLog: {
+      type: [
+        {
+          at: { type: Date, default: null },
+          kind: { type: String, maxlength: 32 },
+          agents: { type: [String], default: [] },
+          requirementIds: { type: [String], default: [] },
+          textKey: { type: String, default: null, maxlength: 128 },
+          label: { type: String, default: null, maxlength: 200 },
+        },
+      ],
+      default: [],
+    },
     gate: { type: String, default: null, maxlength: 64 },
     gatePreview: { type: mongoose.Schema.Types.Mixed, default: null },
     iteration: { type: Number, default: 0 },

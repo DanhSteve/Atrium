@@ -287,6 +287,7 @@ function WhatMonitorBody({
         showSpinner={Boolean(forceLoading || vm.showSpinner)}
         elapsedMs={vm.elapsedMs}
         startedAt={vm.startedAt}
+        activityLog={liveRun?.activityLog}
         t={t}
       />
       {phaseDone &&
@@ -415,6 +416,7 @@ function HowMonitorBody({
         showSpinner={Boolean(forceLoading || vm.showSpinner)}
         elapsedMs={vm.elapsedMs}
         startedAt={vm.startedAt}
+        activityLog={liveRun?.activityLog}
         t={t}
       />
       {howNotStarted ? startHowButton : null}

@@ -162,3 +162,17 @@ docker-compose.override.yml
 
 # Local secret rotation backups (never commit)
 env-backup-*/
+
+# TLS private material và keypair — không commit
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.keystore
+id_rsa
+id_rsa.pub
+*credentials*.json
+*serviceAccount*.json
+*service-account*.json

@@ -35,6 +35,7 @@ export default function AiRunProgressOverlay({
   elapsedMs = null,
   startedAt = null,
   activityLog = [],
+  executionEvents = [],
   t,
 }) {
   const isOpen = Boolean(open);
@@ -100,7 +101,12 @@ export default function AiRunProgressOverlay({
             t={t}
             variant="overlay"
           />
-          <MonitorActivityLog entries={activityLog} t={t} />
+          <MonitorActivityLog
+            entries={activityLog}
+            executionEvents={executionEvents}
+            t={t}
+            active={isOpen}
+          />
         </motion.div>
       </motion.div>
     </MotionPresence>

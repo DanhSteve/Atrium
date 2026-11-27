@@ -771,30 +771,17 @@ function createSelectToolsNode(hooks = {}) {
       .map((c) => String(c.name || c.toolName || '').trim())
       .filter(Boolean);
     if (selectedAgents.length) {
+      // One assign row (not select_domain + assign + watch burst) so Monitor
+      // does not dump three same-second lines with empty detail.
       const reqIds = listRequirementIdsFromState(state);
       await onProgress?.({
         node: 'selectTools',
         phase,
         tools: selectedAgents,
-        activity: buildActivity(ACTIVITY_KINDS.select_domain, {
-          agents: selectedAgents,
-        }),
-      });
-      await onProgress?.({
-        node: 'selectTools',
-        phase,
-        tools: selectedAgents,
+        executionEventType: 'AGENT_DISPATCHED',
         activity: buildActivity(ACTIVITY_KINDS.assign, {
           agents: selectedAgents,
           requirementIds: reqIds,
-        }),
-      });
-      await onProgress?.({
-        node: 'selectTools',
-        phase,
-        tools: selectedAgents,
-        activity: buildActivity(ACTIVITY_KINDS.watch, {
-          agents: selectedAgents,
           emitParallel: selectedAgents.length > 1,
         }),
       });
@@ -845,14 +832,16 @@ async function executeHowToolCall(state, toolName, args, hooks = {}) {
   const onProgress = hooks.onProgress || null;
   if (isHowSecPhaseOnly(toolName)) assertPhaseGraphOnly(toolName, 'how');
   const { ACTIVITY_KINDS, buildActivity, listRequirementIdsFromState } = require('../run/activityLog');
+  const howReqIds = listRequirementIdsFromState(state);
   await onProgress?.({
     node: 'call_tool',
     phase: 'how',
     tool: toolName,
     tools: [toolName],
+    executionEventType: 'TOOL_EXECUTION_STARTED',
     activity: buildActivity(ACTIVITY_KINDS.analyzing, {
       agents: [toolName],
-      requirementIds: listRequirementIdsFromState(state),
+      requirementIds: howReqIds,
     }),
   });
   const layerBase =
@@ -894,10 +883,21 @@ async function executeHowToolCall(state, toolName, args, hooks = {}) {
         ? layerBase.planning.tasks.length
         : 0,
     });
-    const { runWithHowToolActivity } = require('./howActivityProgress');
-    const toolOut = await runWithHowToolActivity(
-      { onProgress, tool: toolName, tools: [toolName], phase: 'how' },
-      () => invokeTool(toolName, input, toolContext)
+    const { runWithHowToolActivity, runWithActivityHeartbeat } = require('./howActivityProgress');
+    const toolOut = await runWithActivityHeartbeat(
+      onProgress,
+      {
+        node: 'call_tool',
+        phase: 'how',
+        tool: toolName,
+        tools: [toolName],
+        requirementIds: howReqIds,
+      },
+      () =>
+        runWithHowToolActivity(
+          { onProgress, tool: toolName, tools: [toolName], phase: 'how' },
+          () => invokeTool(toolName, input, toolContext)
+        )
     );
     if (
       toolOut?.result?.waitingExternal ||
@@ -1000,6 +1000,20 @@ async function executeHowToolCall(state, toolName, args, hooks = {}) {
       };
     }
     const durationMs = Math.max(0, Date.now() - stepStarted);
+    await onProgress?.({
+      node: 'call_tool',
+      phase: 'how',
+      tool: toolName,
+      tools: [toolName],
+      durationMs,
+      status: 'completed',
+      executionEventType: 'TOOL_EXECUTION_COMPLETED',
+      activity: buildActivity(ACTIVITY_KINDS.record, {
+        agents: [toolName],
+        requirementIds: howReqIds,
+        label: `${Math.round(durationMs / 100) / 10}s`,
+      }),
+    });
     const rawPatch =
       toolOut?.result?.container && typeof toolOut.result.container === 'object'
         ? toolOut.result.container
@@ -1114,19 +1128,22 @@ async function executeWhatToolCall(state, toolName, args, hooks = {}) {
       : (WHAT_SECTION_TOOLS.find((s) => s.toolName === toolName) || {}).engineId || null;
 
   const { ACTIVITY_KINDS, buildActivity, listRequirementIdsFromState } = require('../run/activityLog');
+  const whatReqIds = listRequirementIdsFromState(state);
   await onProgress?.({
     node: 'call_tool',
     phase: 'what',
     tool: toolName,
     tools: [toolName],
     engineId: engineId || undefined,
+    executionEventType: 'TOOL_EXECUTION_STARTED',
     activity: buildActivity(ACTIVITY_KINDS.analyzing, {
       agents: [toolName],
-      requirementIds: listRequirementIdsFromState(state),
+      requirementIds: whatReqIds,
     }),
   });
 
   const stepStarted = Date.now();
+  const { runWithActivityHeartbeat } = require('./howActivityProgress');
   try {
     const proposal = ensureProposal(state);
     const env = state.env || process.env;
@@ -1134,15 +1151,26 @@ async function executeWhatToolCall(state, toolName, args, hooks = {}) {
     if (engineId === 'fr') {
       const { runFrSectionDerive } = require('../semantic/frSectionHooks');
       const { applyFrToolToState } = require('./whatPhaseToolNodes');
-      const frSem = await runFrSectionDerive({
-        snapshot: state.snapshot || null,
-        pack: state.pack || {},
-        frOpts: state.frOpts || {},
-        env,
-        generateJsonFn: state.generateJsonFn || null,
-        snapshotId: state.snapshotId || null,
-        runId: state.runId || null,
-      });
+      const frSem = await runWithActivityHeartbeat(
+        onProgress,
+        {
+          node: 'call_tool',
+          phase: 'what',
+          tool: toolName,
+          tools: [toolName],
+          requirementIds: whatReqIds,
+        },
+        () =>
+          runFrSectionDerive({
+            snapshot: state.snapshot || null,
+            pack: state.pack || {},
+            frOpts: state.frOpts || {},
+            env,
+            generateJsonFn: state.generateJsonFn || null,
+            snapshotId: state.snapshotId || null,
+            runId: state.runId || null,
+          })
+      );
       const { frProposeFailure } = require('../semantic/frProposeFailure');
       const applied = applyFrToolToState(state, frSem);
       const frFailure = frProposeFailure(frSem);
@@ -1183,6 +1211,20 @@ async function executeWhatToolCall(state, toolName, args, hooks = {}) {
         };
       }
       const durationMs = Math.max(0, Date.now() - stepStarted);
+      await onProgress?.({
+        node: 'call_tool',
+        phase: 'what',
+        tool: toolName,
+        tools: [toolName],
+        durationMs,
+        status: 'completed',
+        executionEventType: 'TOOL_EXECUTION_COMPLETED',
+        activity: buildActivity(ACTIVITY_KINDS.record, {
+          agents: [toolName],
+          requirementIds: whatReqIds,
+          label: `${Math.round(durationMs / 100) / 10}s`,
+        }),
+      });
       const containerBase =
         state.container && typeof state.container === 'object' ? state.container : {};
       let containerPatch = null;
@@ -1291,9 +1333,33 @@ async function executeWhatToolCall(state, toolName, args, hooks = {}) {
             ...(args && typeof args === 'object' ? args : {}),
           };
 
-    const toolOut = await invokeTool(toolName, input, toolContext);
+    const toolOut = await runWithActivityHeartbeat(
+      onProgress,
+      {
+        node: 'call_tool',
+        phase: 'what',
+        tool: toolName,
+        tools: [toolName],
+        requirementIds: whatReqIds,
+      },
+      () => invokeTool(toolName, input, toolContext)
+    );
     assertToolOutputHasEvidence(toolName, toolOut);
     const durationMs = Math.max(0, Date.now() - stepStarted);
+    await onProgress?.({
+      node: 'call_tool',
+      phase: 'what',
+      tool: toolName,
+      tools: [toolName],
+      durationMs,
+      status: 'completed',
+      executionEventType: 'TOOL_EXECUTION_COMPLETED',
+      activity: buildActivity(ACTIVITY_KINDS.record, {
+        agents: [toolName],
+        requirementIds: whatReqIds,
+        label: `${Math.round(durationMs / 100) / 10}s`,
+      }),
+    });
     const result = toolOut.result || {};
 
     if (engineId && engineId !== 'fr' && shouldRawDeriveSection(engineId, state.pack || {}, env)) {

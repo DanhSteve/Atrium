@@ -47,6 +47,7 @@ import {
 } from '../../../../utils/aiHitlPath';
 import { mergeCanonicalSearch } from '../../../../utils/canonicalSearchParams';
 import { queryKeys } from '../../../../lib/queryKeys';
+import { mergeLiveExecutionEvents } from './executionEventUi';
 
 const LINKED_PACK_STALE_MS = 30_000;
 
@@ -127,6 +128,8 @@ function clearStaleReviewLiveRun(prev, { startedAt = null } = {}) {
       runId: null,
       gatePreview: null,
       gate: null,
+      activityLog: [],
+      executionEvents: [],
       startedAt: epochStartedAt,
     };
   }
@@ -140,9 +143,28 @@ function clearStaleReviewLiveRun(prev, { startedAt = null } = {}) {
     pipelineSubstep: 'prepare',
     pipelineStep: 1,
     currentTool: null,
+    activityLog: [],
+    executionEvents: [],
     // Reset wall clock so HOW re-run is not immediately treated as wall-stale.
     startedAt: epochStartedAt,
   };
+}
+
+/** Prefer longer / newer activityLog so mid-run poll never shrinks the overlay list. */
+function mergeLiveActivityLog(prevLog, nextLog) {
+  const prev = Array.isArray(prevLog) ? prevLog : [];
+  const next = Array.isArray(nextLog) ? nextLog : [];
+  if (!prev.length) return next.slice();
+  if (!next.length) return prev.slice();
+  if (next.length >= prev.length) return next.slice();
+  const prevLast = prev[prev.length - 1];
+  const nextLast = next[next.length - 1];
+  const prevAt = prevLast?.at ? new Date(prevLast.at).getTime() : 0;
+  const nextAt = nextLast?.at ? new Date(nextLast.at).getTime() : 0;
+  if (Number.isFinite(nextAt) && Number.isFinite(prevAt) && nextAt >= prevAt && next.length === prev.length) {
+    return next.slice();
+  }
+  return prev.slice();
 }
 
 /**
@@ -313,9 +335,20 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       (!incoming || !isPhaseInFlightStatus(incoming.status))
     ) {
       nextLive = prevLive;
+    } else if (
+      !incoming &&
+      prevLive &&
+      isPhaseInFlightStatus(prevLive.status)
+    ) {
+      // attachLiveRun soft-fail / transient getRun miss — do not wipe activityLog mid-run.
+      nextLive = prevLive;
     } else if (prevLive && incoming) {
       if (String(prevLive.runId || '') !== String(incoming.runId || '')) {
-        nextLive = incoming;
+        nextLive = {
+          ...incoming,
+          activityLog: mergeLiveActivityLog([], incoming.activityLog),
+          executionEvents: mergeLiveExecutionEvents([], incoming.executionEvents),
+        };
       } else if (
         !prevLive.runId &&
         isPhaseInFlightStatus(prevLive.status) &&
@@ -327,11 +360,24 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         const prevStep = Number(prevLive.pipelineStep) || 0;
         const nextStep = Number(incoming.pipelineStep) || 0;
         // Same run: never regress business progress (post–Data Gate claim gaps).
+        const mergedLog = mergeLiveActivityLog(prevLive.activityLog, incoming.activityLog);
+        const mergedExec = mergeLiveExecutionEvents(
+          prevLive.executionEvents,
+          incoming.executionEvents
+        );
         if (prevLive.pipelineSubstep && (!incoming.pipelineSubstep || nextStep < prevStep)) {
           nextLive = {
             ...incoming,
             pipelineStep: prevLive.pipelineStep,
             pipelineSubstep: prevLive.pipelineSubstep,
+            activityLog: mergedLog,
+            executionEvents: mergedExec,
+          };
+        } else {
+          nextLive = {
+            ...incoming,
+            activityLog: mergedLog,
+            executionEvents: mergedExec,
           };
         }
       }
@@ -391,9 +437,10 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
 
   useEffect(() => {
     if (!shouldPollWhat) return undefined;
+    // 1s while overlay is open so activityLog heartbeats surface promptly.
     const timer = setInterval(() => {
       refresh().catch(() => {});
-    }, 2000);
+    }, 1000);
     return () => clearInterval(timer);
   }, [shouldPollWhat, refresh]);
 

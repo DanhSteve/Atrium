@@ -288,6 +288,7 @@ function WhatMonitorBody({
         elapsedMs={vm.elapsedMs}
         startedAt={vm.startedAt}
         activityLog={liveRun?.activityLog}
+        executionEvents={liveRun?.executionEvents}
         t={t}
       />
       {phaseDone &&
@@ -417,6 +418,7 @@ function HowMonitorBody({
         elapsedMs={vm.elapsedMs}
         startedAt={vm.startedAt}
         activityLog={liveRun?.activityLog}
+        executionEvents={liveRun?.executionEvents}
         t={t}
       />
       {howNotStarted ? startHowButton : null}

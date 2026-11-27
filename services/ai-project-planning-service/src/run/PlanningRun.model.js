@@ -60,6 +60,30 @@ const planningRunSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    /**
+     * Structured execution events (Wave 1 Observer). Cap enforced on write.
+     * executionId = run _id. No LLM body / proposal payloads.
+     */
+    executionEvents: {
+      type: [
+        {
+          at: { type: Date, default: null },
+          executionId: { type: String, maxlength: 64 },
+          eventType: { type: String, maxlength: 48 },
+          agentId: { type: String, default: null, maxlength: 64 },
+          agents: { type: [String], default: [] },
+          requirementIds: { type: [String], default: [] },
+          node: { type: String, default: null, maxlength: 64 },
+          tool: { type: String, default: null, maxlength: 64 },
+          textKey: { type: String, default: null, maxlength: 128 },
+          label: { type: String, default: null, maxlength: 200 },
+          durationMs: { type: Number, default: null },
+          status: { type: String, default: null, maxlength: 32 },
+          metadata: { type: mongoose.Schema.Types.Mixed, default: null },
+        },
+      ],
+      default: [],
+    },
     gate: { type: String, default: null, maxlength: 64 },
     gatePreview: { type: mongoose.Schema.Types.Mixed, default: null },
     iteration: { type: Number, default: 0 },

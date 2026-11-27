@@ -8,11 +8,30 @@ yarn.lock
 pnpm-lock.yaml
 
 # ========================
-# Environment Variables
+# Environment Variables & secrets
 # ========================
-# Repo private: track .env để server pull là có config, không copy tay.
-# Backup xoay secret vẫn không commit. Image không nhận .env nhờ .dockerignore.
+# Không commit secret. File local vẫn nằm trên máy; server/Swarm phải giữ .env ngoài git.
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
 env-backup-*/
+
+# TLS private material và keypair
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.keystore
+id_rsa
+id_rsa.pub
+*credentials*.json
+*serviceAccount*.json
+*service-account*.json
 
 # Thư mục nội bộ — không đưa vào source (docs lớn; devops có log nginx ~1GB)
 /docs/

@@ -248,14 +248,8 @@ export function buildListTree({ epics = [], features = [], cards = [], config } 
     if (!parentPid) return issue === 'story' || issue === 'bug' ? issue : 'task';
     const parent = byId.get(parentPid);
     const parentIssue = parent ? String(parent.issueType || 'task').toLowerCase() : 'task';
+    // Task dưới Task mới là subtask. Task dưới Story giữ loại Task (WBS story → task → subtask).
     if (issue === 'task' && parentIssue === 'task') return 'subtask';
-    if (
-      issue === 'task' &&
-      !canNestByDepth('task', parentIssue, cfg) &&
-      canNestByDepth('subtask', parentIssue, cfg)
-    ) {
-      return 'subtask';
-    }
     return issue === 'story' || issue === 'bug' ? issue : 'task';
   };
 
@@ -513,8 +507,21 @@ function enrichIssueForBacklogRow(node) {
   return next;
 }
 
-function sprintIdMatchesContainer(issue, sprintId) {
+/**
+ * Sprint id dùng để xếp container.
+ * Id không còn trong danh sách sprint hiện tại → coi như chưa xếp (product backlog).
+ */
+function containerSprintId(issue, knownSprintIds) {
   const sid = issue?.sprintId ? String(issue.sprintId) : '';
+  if (!sid) return '';
+  if (knownSprintIds instanceof Set && knownSprintIds.size > 0 && !knownSprintIds.has(sid)) {
+    return '';
+  }
+  return sid;
+}
+
+function sprintIdMatchesContainer(issue, sprintId, knownSprintIds) {
+  const sid = containerSprintId(issue, knownSprintIds);
   const want = sprintId == null ? '' : String(sprintId);
   return sid === want;
 }
@@ -523,32 +530,161 @@ function sprintIdMatchesContainer(issue, sprintId) {
  * Task/subtask chưa gán sprint đi theo story/feature cha.
  * Có sprint riêng thì chỉ vào đúng container đó.
  */
-function childInBacklogContainer(childIssue, sprintId, parentInContainer, { pullChildren = false } = {}) {
+function childInBacklogContainer(
+  childIssue,
+  sprintId,
+  parentInContainer,
+  { pullChildren = false, knownSprintIds = null } = {}
+) {
   if (pullChildren) return true;
-  const own = childIssue?.sprintId ? String(childIssue.sprintId) : '';
-  if (own) return sprintIdMatchesContainer(childIssue, sprintId);
+  const own = containerSprintId(childIssue, knownSprintIds);
+  if (own) return sprintIdMatchesContainer(childIssue, sprintId, knownSprintIds);
   return Boolean(parentInContainer);
 }
 
-function rowsUnderNode(node, { sprintId, matchesFilters, parentInContainer, pullChildren }) {
+function rowsUnderNode(node, { sprintId, matchesFilters, parentInContainer, pullChildren, knownSprintIds }) {
   const rows = [];
   for (const childNode of node?.children || []) {
     const childIssue = enrichIssueForBacklogRow(childNode);
     const inContainer = childInBacklogContainer(childIssue, sprintId, parentInContainer, {
       pullChildren,
+      knownSprintIds,
     });
-    if (!inContainer) continue;
+    // Luôn đi tiếp xuống task/subtask. Story không thuộc sprint này không được chặn con đã gán sprint.
     const nested = rowsUnderNode(childNode, {
       sprintId,
       matchesFilters,
-      parentInContainer: true,
+      parentInContainer: inContainer,
       pullChildren: false,
+      knownSprintIds,
     });
+    if (!inContainer) {
+      rows.push(...nested);
+      continue;
+    }
     const childMatches = matchesFilters ? matchesFilters(childIssue) : true;
     if (!childMatches && nested.length === 0) continue;
     rows.push({ issue: childIssue, children: nested });
   }
   return rows;
+}
+
+function readRollupAssignee(raw) {
+  const first = Array.isArray(raw?.assignees) ? raw.assignees[0] : null;
+  if (first && (first.userId || first.displayName || first.name)) {
+    return {
+      userId: first.userId || first.id || null,
+      name: String(first.displayName || first.name || '').trim(),
+      avatar: first.avatar || first.avatarUrl || '',
+    };
+  }
+  if (raw?.assigneeId || raw?.assigneeName) {
+    return {
+      userId: raw.assigneeId || null,
+      name: String(raw.assigneeName || '').trim(),
+      avatar: raw.assigneeAvatar || '',
+    };
+  }
+  return null;
+}
+
+function rollupInstant(value) {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Epic / feature / story không có ngày, giờ hoặc người riêng → lấy từ hạng mục con.
+ * `node` là list-node (`raw` + `children`) hoặc backlog row (`issue` + `children`).
+ */
+export function rollupContainerFields(node) {
+  let start = null;
+  let due = null;
+  let hours = 0;
+  let hoursSeen = false;
+  const people = new Map();
+
+  const walk = (current) => {
+    for (const child of current?.children || []) {
+      const raw = child?.raw || child?.issue || child;
+      const startAt = rollupInstant(raw?.startDate);
+      const dueAt = rollupInstant(raw?.dueDate || raw?.targetDate);
+      if (startAt && (!start || startAt < start)) start = startAt;
+      if (dueAt && (!due || dueAt > due)) due = dueAt;
+      const estimate = Number(raw?.estimateHours);
+      if (Number.isFinite(estimate) && estimate > 0) {
+        hours += estimate;
+        hoursSeen = true;
+      }
+      const person = readRollupAssignee(raw);
+      if (person && (person.userId || person.name)) {
+        people.set(String(person.userId || person.name), person);
+      }
+      walk(child);
+    }
+  };
+  walk(node);
+
+  const assignees = [...people.values()];
+  let assigneeName = '';
+  if (assignees.length === 1) assigneeName = assignees[0].name;
+  else if (assignees.length > 1) {
+    const names = assignees.map((p) => p.name).filter(Boolean);
+    assigneeName = names.slice(0, 2).join(', ');
+    if (names.length > 2) assigneeName = `${assigneeName} +${names.length - 2}`;
+  }
+
+  return {
+    startDate: start ? start.toISOString() : null,
+    dueDate: due ? due.toISOString() : null,
+    estimateHours: hoursSeen ? Math.round(hours * 100) / 100 : null,
+    assignees,
+    assigneeName,
+  };
+}
+
+const CONTAINER_ROLLUP_TYPES = new Set(['epic', 'feature', 'story']);
+
+/** Điền lịch / effort / assignee hiển thị cho epic, feature, story. Không ghi đè giá trị riêng. */
+export function applyContainerRollup(issue, treeRow) {
+  const type = String(issue?.issueType || issue?.type || issue?.workType || '').toLowerCase();
+  if (!CONTAINER_ROLLUP_TYPES.has(type)) return issue;
+  const rolled = rollupContainerFields(treeRow);
+  const next = { ...issue };
+  if (!next.startDate && rolled.startDate) next.startDate = rolled.startDate;
+  if (!next.dueDate && !next.targetDate && rolled.dueDate) {
+    next.dueDate = rolled.dueDate;
+    if (type === 'epic' || type === 'feature') next.targetDate = rolled.dueDate;
+  }
+  if (
+    (next.estimateHours == null || next.estimateHours === '') &&
+    rolled.estimateHours != null
+  ) {
+    next.estimateHours = rolled.estimateHours;
+  }
+  const hasAssignee = Boolean(
+    next.assigneeId || next.assigneeName || (Array.isArray(next.assignees) && next.assignees.length)
+  );
+  if (!hasAssignee && rolled.assignees.length) {
+    next.assigneeName = rolled.assigneeName;
+    next.assigneeFromChildren = true;
+    if (rolled.assignees.length === 1) {
+      const person = rolled.assignees[0];
+      next.assigneeId = person.userId || null;
+      next.assigneeAvatar = person.avatar || '';
+      next.assignees = [
+        {
+          userId: person.userId || null,
+          displayName: person.name,
+          avatar: person.avatar || '',
+        },
+      ];
+    } else {
+      next.assignees = [{ userId: null, displayName: rolled.assigneeName, avatar: '' }];
+    }
+  }
+  return next;
 }
 
 /** Mọi issue đang hiện (story + task/subtask lồng). */
@@ -578,6 +714,7 @@ export function flattenBacklogIssues(roots = []) {
  * @param {(issue:object)=>boolean} [params.matchesFilters]
  * @param {Set<string>|null} [params.epicIds] kept for compatibility (future)
  * @param {string|null} [params.sprintId] null => Product backlog container, otherwise a sprint id.
+ * @param {Set<string>|null} [params.knownSprintIds] sprint đang có trên board. Id lạ → backlog.
  * @returns {{ roots: Array<{ issue: object, children: Array<object> }> }}
  */
 export function buildBacklogTree({
@@ -587,6 +724,7 @@ export function buildBacklogTree({
   config,
   matchesFilters = null,
   sprintId = null,
+  knownSprintIds = null,
 } = {}) {
   const cfg = normalizeWorkTypeConfig(config);
   const { rootBandIndex } = backlogBands(cfg);
@@ -631,7 +769,7 @@ export function buildBacklogTree({
 
   for (const rootNode of bandRoots) {
     const rootIssue = enrichIssueForBacklogRow(rootNode);
-    const rootInContainer = sprintIdMatchesContainer(rootIssue, sprintId);
+    const rootInContainer = sprintIdMatchesContainer(rootIssue, sprintId, knownSprintIds);
     const rootMatches = matchesFilters ? matchesFilters(rootIssue) : true;
     const rootIsFeature = String(rootNode.workType || '').toLowerCase() === 'feature';
 
@@ -640,6 +778,7 @@ export function buildBacklogTree({
       matchesFilters,
       parentInContainer: rootInContainer,
       pullChildren: rootIsFeature && rootInContainer,
+      knownSprintIds,
     });
 
     const rootVisible = rootInContainer && (rootMatches || childRows.length > 0);
@@ -648,10 +787,7 @@ export function buildBacklogTree({
       continue;
     }
 
-    // Feature đã gán sprint khác → children thuộc Feature đó, không promote ra backlog.
-    if (rootIsFeature && !rootInContainer && rootIssue.sprintId) continue;
-
-    // Promotion: parent root không visible nhưng child visible => hiển thị child như một root.
+    // Feature/story không thuộc container này vẫn nhường task/subtask đã gán sprint.
     for (const row of childRows) {
       addRoot(row.issue, row.children || []);
     }

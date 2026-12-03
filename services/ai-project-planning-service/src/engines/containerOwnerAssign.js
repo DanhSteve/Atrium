@@ -219,10 +219,14 @@ function shortlistForWbsId(recommendations, wbsId) {
   return [];
 }
 
+function personIdOf(item) {
+  return String(item?.userId || item?.id || item?.employeeId || '').trim();
+}
+
 function employeeByIdMap(employees = []) {
   const map = new Map();
   for (const item of employees || []) {
-    const id = String(item?.userId || item?.id || '').trim();
+    const id = personIdOf(item);
     if (!id) continue;
     map.set(id, item);
   }
@@ -230,7 +234,7 @@ function employeeByIdMap(employees = []) {
 }
 
 function toOwnerCandidate(item, score = 0) {
-  const userId = String(item?.userId || item?.id || '').trim();
+  const userId = personIdOf(item);
   const displayName = String(item?.displayName || item?.fullName || item?.name || '').trim();
   return {
     userId,
@@ -255,21 +259,66 @@ function buildLeadShortlistForNode(node, employees, { scoreFn = null, shortlistK
         : Number(item?.score) || 0;
     return toOwnerCandidate(item, score);
   });
-  return sortCandidatesByScore(scored).slice(0, shortlistK);
+  return sortCandidatesByScore(scored).filter((c) => isRealUserId(c.userId)).slice(0, shortlistK);
+}
+
+/** When no Lead/QL is stamped, still pick someone: matching role, else any active person. */
+function buildOpenShortlistForNode(node, employees, { scoreFn = null, shortlistK = SHORTLIST_K } = {}) {
+  const wanted = canonicalizeProjectRoleKey(node?.suggestedRoleKey);
+  const active = (employees || []).filter(
+    (item) => item && item.isActive !== false && isRealUserId(personIdOf(item))
+  );
+  const matched = wanted
+    ? active.filter((item) => {
+        const keys = typeof roleKeysForMatch === 'function' ? roleKeysForMatch(item) : [];
+        return keys.includes(wanted);
+      })
+    : [];
+  const pool = matched.length ? matched : active;
+  const scored = pool.map((item) => {
+    const score =
+      typeof scoreFn === 'function' ? Number(scoreFn(item, node)) || 0 : Number(item?.score) || 0;
+    return toOwnerCandidate(item, score);
+  });
+  return sortCandidatesByScore(scored).filter((c) => isRealUserId(c.userId)).slice(0, shortlistK);
+}
+
+function ownerShortlistForNode(node, recommendations, employees, scoreFn) {
+  const fromRec = shortlistForWbsId(recommendations, taskIdOf(node))
+    .map((c) => {
+      const item = c;
+      return toOwnerCandidate(
+        { ...item, userId: personIdOf(c), displayName: c.displayName },
+        candidateScore(c)
+      );
+    })
+    .filter((c) => isRealUserId(c.userId));
+  if (fromRec.length) return fromRec;
+  const leads = buildLeadShortlistForNode(node, employees, { scoreFn });
+  if (leads.length) return leads;
+  return buildOpenShortlistForNode(node, employees, { scoreFn });
 }
 
 function pickOwnerFromCandidates(candidates, hoursUsed, needHours, { preferMgmtFirst = true } = {}) {
-  const ordered = sortCandidatesByScore(candidates);
-  if (preferMgmtFirst) {
-    const withMgmt = ordered.filter((c) => c.hasMgmtExperience);
-    for (const c of withMgmt) {
+  const ordered = sortCandidatesByScore(candidates).filter((c) => isRealUserId(c?.userId));
+  const firstWhoFits = (list) => {
+    for (const c of list) {
       if (canTakeHours(c.item || c, hoursUsed, needHours)) return c;
     }
+    return null;
+  };
+  if (preferMgmtFirst) {
+    const fitted = firstWhoFits(ordered.filter((c) => c.hasMgmtExperience));
+    if (fitted) return fitted;
   }
-  for (const c of ordered) {
-    if (canTakeHours(c.item || c, hoursUsed, needHours)) return c;
-  }
-  return null;
+  const fitted = firstWhoFits(ordered);
+  if (fitted) return fitted;
+  // Still name an owner when every lead is over the hour ledger. The card must not disappear.
+  const fallback = preferMgmtFirst
+    ? ordered.find((c) => c.hasMgmtExperience) || ordered[0]
+    : ordered[0];
+  if (!fallback) return null;
+  return { ...fallback, overload: true };
 }
 
 function pushOwner(owners, {
@@ -289,6 +338,7 @@ function pushOwner(owners, {
     score: candidateScore(pick),
     rationale: String(rationale || 'container_owner'),
     hasMgmtExperience: Boolean(pick.hasMgmtExperience),
+    ...(pick.overload ? { overload: true } : {}),
   });
 }
 
@@ -338,16 +388,12 @@ function assignContainerOwners({
     const leafSum = sumLeafHours(leaves);
     const need = ownerHoursForStory(leafSum);
 
-    let shortlist = shortlistForWbsId(recommendations, storyId).map((c) => {
-      const item = byEmployee.get(String(c.userId)) || c;
-      return toOwnerCandidate(
-        { ...item, userId: c.userId, displayName: c.displayName || item.displayName },
-        candidateScore(c)
-      );
-    });
-    if (!shortlist.length) {
-      shortlist = buildLeadShortlistForNode(story, employees, { scoreFn });
-    }
+    const shortlist = ownerShortlistForNode(story, recommendations, employees, scoreFn).map(
+      (c) => {
+        const item = byEmployee.get(String(c.userId));
+        return item ? toOwnerCandidate({ ...item, userId: c.userId, displayName: c.displayName || item.displayName }, c.score) : c;
+      }
+    );
 
     const pick = pickOwnerFromCandidates(shortlist, hoursUsed, need, {
       preferMgmtFirst: true,
@@ -374,16 +420,7 @@ function assignContainerOwners({
 
     let candidates = [];
     if (storyCount >= 3) {
-      let shortlist = shortlistForWbsId(recommendations, epicId).map((c) => {
-        const item = byEmployee.get(String(c.userId)) || c;
-        return toOwnerCandidate(
-          { ...item, userId: c.userId, displayName: c.displayName || item.displayName },
-          candidateScore(c)
-        );
-      });
-      if (!shortlist.length) {
-        shortlist = buildLeadShortlistForNode(epic, employees, { scoreFn });
-      }
+      const shortlist = ownerShortlistForNode(epic, recommendations, employees, scoreFn);
       candidates = shortlist.filter((c) => personIsLeadOrManager(c.item || c));
       if (!candidates.length) candidates = shortlist;
     } else {
@@ -406,6 +443,9 @@ function assignContainerOwners({
         );
       }
       candidates = sortCandidatesByScore(candidates);
+      if (!candidates.length) {
+        candidates = ownerShortlistForNode(epic, recommendations, employees, scoreFn);
+      }
     }
 
     // ≥3 stories: Lead/QL by score + hours (no KN QL prefer). <3: leaf assignees, prefer KN QL.
@@ -456,16 +496,17 @@ function appendContainerOwnerRecommendations(recommendations, {
   });
   for (const node of nodes) {
     const id = taskIdOf(node);
-    const shortlist = buildLeadShortlistForNode(node, poolItems, { scoreFn, shortlistK }).map(
-      (c) => ({
+    // Same pool as assignContainerOwners: lead shortlist, else role match, else any active person.
+    const shortlist = ownerShortlistForNode(node, base, poolItems, scoreFn)
+      .slice(0, shortlistK)
+      .map((c) => ({
         userId: c.userId,
         displayName: c.displayName,
         score: c.score,
         fitScore: c.score,
         feasible: true,
         hasMgmtExperience: c.hasMgmtExperience,
-      })
-    );
+      }));
     base.push({
       taskId: id,
       shortlist,

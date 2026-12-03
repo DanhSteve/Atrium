@@ -1,7 +1,7 @@
 /**
  * Ported from project-service/src/utils/aiAnalysis/aiAnalysisScheduleCapacity.js.
  */
-const { greedyAssignFromShortlists, assignOpenLeavesFromRolePool } = require('./assignment');
+const { assignPlanningLeaves } = require('./assignment');
 const { assignContainerOwners } = require('./containerOwnerAssign');
 const { rollupContainerDatesIntoTaskDates } = require('./wbsContainerDateRollup');
 const { buildTaskGraph } = require('./sequencingCpm');
@@ -449,13 +449,15 @@ function runScheduleCapacity(container, options = {}) {
     theoreticalCpm?.criticalPath ||
     [];
 
-  const greedyAssignments =
+  const realAssignments =
     options.assignments ||
-    greedyAssignFromShortlists(container?.resource?.recommendations || [], {
-      maxTasksPerUser: options.maxTasksPerUser || 12,
+    assignPlanningLeaves({
+      recommendations: container?.resource?.recommendations || [],
       tasks: container?.planning?.tasks || [],
+      employees: options.employees || [],
       featureOwners: container?.resource?.featureOwners || [],
       criticalWorkIds,
+      maxTasksPerUser: options.maxTasksPerUser || 12,
       policy: options.policy || null,
       globalAssign:
         options.globalAssign ||
@@ -463,15 +465,6 @@ function runScheduleCapacity(container, options = {}) {
         container?.resource?.matching?.assignmentPolicy?.globalAssign ||
         null,
     });
-  // Role-pool fill for leaves greedy left empty — same rules as Gate2 display pool.
-  const realAssignments = assignOpenLeavesFromRolePool({
-    assignments: greedyAssignments,
-    tasks: container?.planning?.tasks || [],
-    employees: options.employees || [],
-    recommendations: container?.resource?.recommendations || [],
-    criticalWorkIds,
-    container,
-  });
   // Epic/story owners — separate field; capacity after leaf hours.
   const { containerOwners, meta: containerOwnerMeta } = assignContainerOwners({
     tasks: container?.planning?.tasks || [],

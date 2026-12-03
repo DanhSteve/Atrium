@@ -1602,6 +1602,7 @@ async function startPhaseAiPlanningRun({
   feedback = '',
   impactScope = [],
   rerunTools = [],
+  rerunSections = [],
   action = '',
   decision = '',
   runId = '',
@@ -1883,15 +1884,24 @@ async function startPhaseAiPlanningRun({
 
   // HOW force / selective re-run BEFORE pending stamp so we can supersede prior toolExecutions.
   let howForceRerunSet = [];
+  const sectionIds = Array.isArray(rerunSections)
+    ? rerunSections.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
+  let seedTools = Array.isArray(rerunTools)
+    ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
   if (phaseJob === 'phase_how' && force) {
     const {
       resolveForceRerunSet,
+      toolsForHowSections,
     } = require('../utils/aiAnalysis/howRerunClosure');
     const { invalidateHowArtifacts } = require('../utils/aiAnalysis/invalidateHowArtifacts');
-    const seedTools = Array.isArray(rerunTools)
-      ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
-      : [];
-    howForceRerunSet = resolveForceRerunSet({ force: true, rerunTools: seedTools });
+    if (sectionIds.length) seedTools = toolsForHowSections(sectionIds);
+    howForceRerunSet = resolveForceRerunSet({
+      force: true,
+      rerunTools: seedTools,
+      rerunSections: sectionIds,
+    });
     const fullHowRerun = seedTools.length === 0;
     const needsGate2Reset = fullHowRerun || howForceRerunSet.includes('WbsTool');
     if (needsGate2Reset) {
@@ -2105,9 +2115,8 @@ async function startPhaseAiPlanningRun({
       toolData.inputFingerprint || `${phaseJob}:${snapshotId}`,
     ...(phaseJob === 'phase_how' && howForceRerunSet.length
       ? {
-          rerunTools: Array.isArray(rerunTools)
-            ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
-            : [],
+          rerunTools: seedTools,
+          rerunSections: sectionIds,
           forceRerunSet: howForceRerunSet,
         }
       : {}),

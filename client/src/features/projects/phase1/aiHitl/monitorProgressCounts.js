@@ -101,11 +101,13 @@ function collectEnginesIds(planningLayers = [], toolExecutions = [], activeStepI
     }
   }
 
-  const order = flatPlanningToolIds();
+  const catalogOrder = flatPlanningToolIds();
+  const involved = catalogOrder.filter((id) => doneSet.has(id) || currentSet.has(id));
+  const scope = involved.length ? involved : catalogOrder;
   return {
-    done: order.filter((id) => doneSet.has(id)).length,
-    total: order.length,
-    currentIds: order.filter((id) => currentSet.has(id)),
+    done: scope.filter((id) => doneSet.has(id)).length,
+    total: scope.length,
+    currentIds: scope.filter((id) => currentSet.has(id)),
   };
 }
 

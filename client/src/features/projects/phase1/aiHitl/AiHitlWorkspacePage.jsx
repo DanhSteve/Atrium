@@ -33,6 +33,7 @@ import {
   writeStoredAwaitingFreshRun,
 } from './freshRunUiGuard';
 import { isHowRunWallTimedOut } from './WHAT_MONITOR_CONFIG';
+import { toolsForHowSections } from './howRerunClosure';
 import {
   aiHitlNavLinkedPackQueryKey,
   linkedPackIdFromRow,
@@ -241,6 +242,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     [requirementAccess, projectCaps]
   );
   const canRun = hitlFlags.canRun;
+  const canRunPhase = hitlFlags.canRunPhase;
   const canSubmit = hitlFlags.canSubmit;
   const canApprove = hitlFlags.canApprove;
   const canPromote = hitlFlags.canPromote;
@@ -541,9 +543,9 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   ].includes(howStatusNorm);
   const packHowEligible =
     packStatusEarly === 'approved' || packStatusEarly === 'project_linked';
-  /** Every PO sees re-run HOW when Gate1 done and HOW not currently running (or wall-stale). */
+  /** Re-run HOW only when this account can call phase-run (PO / PM). */
   const canRerunHow =
-    canReviewGate2Po &&
+    canRunPhase &&
     packHowEligible &&
     !howInFlight &&
     (howHasResult || howWallStaleEarly);
@@ -573,20 +575,27 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       feedback = '',
       impactScope = null,
       rerunTools = null,
+      rerunSections = null,
     } = {}) => {
-      if (!organizationId || !packId || busy) return;
+      if (!canRunPhase || !organizationId || !packId || busy) return;
       const useForce = force === true;
       const scopes = Array.isArray(impactScope)
         ? impactScope.map((s) => String(s || '').trim()).filter(Boolean)
         : [];
-      const tools = Array.isArray(rerunTools)
-        ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
+      const sections = Array.isArray(rerunSections)
+        ? rerunSections.map((s) => String(s || '').trim()).filter(Boolean)
         : [];
-      const selective = useForce && tools.length > 0;
+      const tools = sections.length
+        ? toolsForHowSections(sections)
+        : Array.isArray(rerunTools)
+          ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
+          : [];
+      const selective = useForce && (sections.length > 0 || tools.length > 0);
       const fullForce = useForce && !scopes.length && !selective;
+      const resetsWbs = tools.includes('WbsTool') || sections.includes('tasks');
       setBusy(true);
-      onHowStarted({ clearResults: fullForce || (selective && tools.includes('WbsTool')) });
-      if (fullForce || (selective && tools.includes('WbsTool'))) setGate2Decisions({});
+      onHowStarted({ clearResults: fullForce || (selective && resetsWbs) });
+      if (fullForce || (selective && resetsWbs)) setGate2Decisions({});
       try {
         await requirementAPI.startPhaseAiPlanning(organizationId, packId, {
           phase: 'how',
@@ -594,7 +603,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
           ...(projectId ? { projectId: String(projectId) } : {}),
           ...(feedback ? { feedback: String(feedback) } : {}),
           ...(scopes.length ? { impactScope: scopes } : {}),
-          ...(selective ? { rerunTools: tools } : {}),
+          ...(selective ? { rerunSections: sections, rerunTools: tools } : {}),
         });
         toast.success(
           scopes.length
@@ -617,13 +626,13 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         setBusy(false);
       }
     },
-    [organizationId, packId, projectId, busy, onHowStarted, refresh, clearAwaitingFreshRun, t]
+    [canRunPhase, organizationId, packId, projectId, busy, onHowStarted, refresh, clearAwaitingFreshRun, t]
   );
 
   const startHowFirst = useCallback(() => startHowManual({ force: false }), [startHowManual]);
   const rerunHow = useCallback(() => startHowManual({ force: true }), [startHowManual]);
   const rerunHowSelected = useCallback(
-    (tools) => startHowManual({ force: true, rerunTools: tools }),
+    (sections) => startHowManual({ force: true, rerunSections: sections }),
     [startHowManual]
   );
   const refreshScheduleHow = useCallback(
@@ -632,7 +641,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         force: true,
         feedback: 'Refresh schedule after Gate2 assignment edits',
         impactScope: ['resource', 'schedule'],
-        rerunTools: ['ScheduleTool'],
+        rerunSections: ['assignments'],
       }),
     [startHowManual]
   );
@@ -1803,7 +1812,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
             awaitingFreshRun={awaitingFreshRun}
             canStartWhat={canStartWhat}
             canRerunWhat={canRerunWhat}
-            canRunHow={canRun && (packStatus === 'approved' || packStatus === 'project_linked')}
+            canRunHow={canRunPhase && (packStatus === 'approved' || packStatus === 'project_linked')}
             canRerunHow={canRerunHow}
             whatStartBusy={busy}
             howStartBusy={busy}
@@ -1852,7 +1861,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
             gate2Proposals={gate2Proposals}
             gate2ReviewPlan={gate2ReviewPlan}
             onGate2TrackSubmit={onGate2TrackSubmit}
-            onGate2RefreshSchedule={refreshScheduleHow}
+            onGate2RefreshSchedule={canRunPhase ? refreshScheduleHow : null}
             onGate2ProposeChange={onGate2ProposeChange}
             onGate2DecideChange={onGate2DecideChange}
             onGate2KeepOriginal={onGate2KeepOriginal}

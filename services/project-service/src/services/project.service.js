@@ -14,6 +14,7 @@ const { assertProjectCreateGrant } = require('../utils/projectCreateGrantPolicy'
 const {
   setUserProjectRoles,
   cloneOrgRolesToProject,
+  invalidateProjectRolesListCache,
 } = require('./projectTeam.service');
 const { applyDelegationTemplate } = require('./delegation.service');
 const { DEFAULT_PROJECT_ROLE_KEYS } = require('@enterprise/shared/config/roleTaxonomy');
@@ -166,6 +167,37 @@ function normalizeBudgetStub(raw) {
   const currency = String(raw.currency || 'VND').trim().slice(0, 8) || 'VND';
   const note = String(raw.note || '').trim().slice(0, 240);
   return { amount, currency, note };
+}
+
+/**
+ * Draft create: người được gán vào cổng phân tích yêu cầu nhận analysis:view
+ * trên bản role của dự án (không sửa template org, không đụng cổng lập kế hoạch).
+ */
+async function grantAnalysisViewForAnalysisRoster({ projectId, roleAssignments, gateRoleKeys }) {
+  const {
+    ANALYSIS_VIEW_PERMISSION,
+    analysisRoleKeysToGrantView,
+  } = require('../utils/project/analysisViewOnCreate');
+  const roleKeys = analysisRoleKeysToGrantView(roleAssignments, gateRoleKeys);
+  if (!roleKeys.length || !projectId) return;
+
+  const ProjectRole = require('../models/ProjectRole');
+  const result = await ProjectRole.updateMany(
+    { projectId, key: { $in: roleKeys } },
+    { $addToSet: { permissions: ANALYSIS_VIEW_PERMISSION } }
+  );
+  invalidateProjectRolesListCache(projectId);
+  try {
+    const { invalidateResolveCacheForProject } = require('./projectAccess.service');
+    invalidateResolveCacheForProject(String(projectId));
+  } catch {
+    /* cache best-effort */
+  }
+  logger.info('[createProject] granted analysis:view', {
+    projectId: String(projectId),
+    roleKeys,
+    matched: result?.matchedCount ?? result?.n ?? 0,
+  });
 }
 
 async function createProject({
@@ -534,6 +566,12 @@ async function createProject({
         })
       )
     );
+
+    await grantAnalysisViewForAnalysisRoster({
+      projectId: project._id,
+      roleAssignments,
+      gateRoleKeys: roleKeysByGate,
+    });
 
     await applyDelegationTemplate(board._id, templateId);
   } catch (err) {

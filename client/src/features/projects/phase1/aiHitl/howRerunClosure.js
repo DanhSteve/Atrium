@@ -30,6 +30,40 @@ const TOOL_LABELS = Object.freeze({
   ScheduleTool: 'Lịch / Sprint',
 });
 
+/**
+ * Result sections the user can re-run. Seeds are the tools that write that
+ * section; resolveHowRerunClosure adds dependents. Mirror of
+ * project-service howRerunClosure HOW_SECTION_TOOLS.
+ * Phân công and Sprint/Release are both written by ScheduleTool.
+ */
+export const HOW_RERUN_SECTIONS = Object.freeze([
+  { id: 'tasks', labelKey: 'requirements.gate2Section_tasks', fallback: 'WBS / Công việc', tools: Object.freeze(['WbsTool']) },
+  { id: 'dependencies', labelKey: 'requirements.gate2Section_dependencies', fallback: 'Phụ thuộc', tools: Object.freeze(['DependencyTool']) },
+  { id: 'risks', labelKey: 'requirements.gate2Section_risks', fallback: 'Rủi ro', tools: Object.freeze(['RiskTool']) },
+  { id: 'quality', labelKey: 'requirements.gate2Section_quality', fallback: 'Chất lượng / Kiểm thử', tools: Object.freeze(['QualityPlanTool']) },
+  { id: 'effort', labelKey: 'requirements.gate2Section_effort_roles', fallback: 'Công sức', tools: Object.freeze(['EffortTool']) },
+  { id: 'assignments', labelKey: 'requirements.gate2Section_assignments', fallback: 'Phân công', tools: Object.freeze(['ScheduleTool']) },
+  { id: 'releases', labelKey: 'requirements.gate2Section_releases', fallback: 'Sprint / Release', tools: Object.freeze(['ScheduleTool']) },
+]);
+
+const SECTION_TOOLS = Object.freeze(
+  Object.fromEntries(HOW_RERUN_SECTIONS.map((section) => [section.id, section.tools]))
+);
+
+/**
+ * @param {string[]} sectionIds
+ * @returns {string[]} catalog-ordered seed tools
+ */
+export function toolsForHowSections(sectionIds) {
+  const wanted = new Set();
+  for (const raw of Array.isArray(sectionIds) ? sectionIds : []) {
+    const tools = SECTION_TOOLS[String(raw || '').trim()];
+    if (!tools) continue;
+    for (const tool of tools) wanted.add(tool);
+  }
+  return HOW_REACT_CATALOG.filter((name) => wanted.has(name));
+}
+
 export function howToolLabel(toolName) {
   return TOOL_LABELS[toolName] || toolName;
 }

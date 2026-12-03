@@ -75,6 +75,15 @@ export default function ClosureReportKpiStrip({ view, t }) {
   const onTimeTone =
     k.onTime == null ? 'primary' : k.onTime ? 'success' : 'danger';
 
+  const userScope = view?.flags?.userFilterActive;
+  const lateFoot =
+    userScope && (Number(k.overdueCompletedCount) > 0 || Number(k.overdueOpenCount) > 0)
+      ? t('workspace.closureReportOnTimeLateFoot', {
+          done: Number(k.overdueCompletedCount) || 0,
+          open: Number(k.overdueOpenCount) || 0,
+        })
+      : null;
+
   const hoursFoot = (
     <p className="text-[11px] text-muted-foreground">
       {t('workspace.closureReportHoursPlanned')}{' '}
@@ -91,6 +100,13 @@ export default function ClosureReportKpiStrip({ view, t }) {
 
   return (
     <div className="space-y-3">
+      {userScope && view?.flags?.userLabel ? (
+        <p className="text-xs text-muted-foreground">
+          {view.flags.userWorkSliceMissing
+            ? t('workspace.closureReportUserSliceMissing', { name: view.flags.userLabel })
+            : t('workspace.closureReportUserScope', { name: view.flags.userLabel })}
+        </p>
+      ) : null}
       <MotionStagger className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard
           label={t('workspace.closureReportKpiWork')}
@@ -111,7 +127,9 @@ export default function ClosureReportKpiStrip({ view, t }) {
           label={t('workspace.closureReportKpiVelocity')}
           foot={
             <p className="text-[11px] text-muted-foreground">
-              {t('workspace.closureReportChartVelocity')}
+              {userScope && !view?.flags?.userWorkSliceMissing
+                ? t('workspace.closureReportVelocityUserHint')
+                : t('workspace.closureReportChartVelocity')}
             </p>
           }
         >
@@ -136,7 +154,7 @@ export default function ClosureReportKpiStrip({ view, t }) {
                     : 'text-muted-foreground'
               }`}
             >
-              {onTimeLabel}
+              {lateFoot || onTimeLabel}
             </p>
           }
         >

@@ -148,12 +148,24 @@ async function enrichScheduleWithSprintPlanning({
       sprintPlanningReady: executionStatus === EXECUTION_STATUS.DRAFT_READY,
       errors: sprintErrors,
     };
+    const validationIssues = enrichMeta.allocationValidation?.issues;
+    const issueCodes = (Array.isArray(validationIssues) ? validationIssues : [])
+      .map((issue) => issue?.code)
+      .filter(Boolean)
+      .slice(0, 8);
+    const errorCodes = (Array.isArray(sprintErrors) ? sprintErrors : [])
+      .map((error) => error?.code)
+      .filter(Boolean);
     console.info(
       '[ScheduleTool] sprint_enrich',
       `status=${executionStatus}`,
       `ready=${Boolean(enrichMeta.sprintPlanningReady)}`,
       `goalSource=${enrichMeta.goalSource || 'n/a'}`,
       `allocationSource=${enrichMeta.allocationSource || 'n/a'}`,
+      `validation=${enrichMeta.allocationValidation?.status || 'n/a'}`,
+      `issueCodes=${issueCodes.join(',') || 'none'}`,
+      `errors=${errorCodes.join(',') || 'none'}`,
+      `repairs=${enrichMeta.retryBudget?.usedValidationRepairs ?? 'n/a'}/${enrichMeta.retryBudget?.maxValidationRepairs ?? 'n/a'}`,
       `sprints=${next.planning?.schedulePlan?.sprints?.length || 0}`
     );
   } catch (err) {

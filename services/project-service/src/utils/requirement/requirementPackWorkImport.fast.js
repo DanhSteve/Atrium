@@ -668,7 +668,7 @@ async function importBlueprintWorkItemsFast(input) {
           description,
           parentPlanningMeta: planningType === 'feature' ? links.parentPlanningMeta : null,
           sortOrder: row.sortOrder,
-          assigneeId: planningType === 'epic' ? assigneeId : null,
+          assigneeId,
           startDate: row.startDate || null,
           dueDate: row.dueDate || null,
         });
@@ -682,7 +682,7 @@ async function importBlueprintWorkItemsFast(input) {
           featureId: planningType === 'feature' ? created._id : null,
         });
         stats.planningItems += 1;
-        if (planningType === 'epic' && assigneeId) stats.assigned += 1;
+        if (assigneeId) stats.assigned += 1;
         continue;
       }
 

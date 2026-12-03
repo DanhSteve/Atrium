@@ -35,7 +35,13 @@ import {
 } from './projectHubUtils';
 import { visibleCreateMenuTypes, isBoardCreateType, isPlanningCreateType } from './projectWorkTypes';
 import { useProjectWorkTypes } from './useProjectWorkTypes';
-import { buildBacklogTree, flattenBacklogIssues, isBoardSprintReady, typesInBand } from './projectHubHierarchy';
+import {
+  applyContainerRollup,
+  buildBacklogTree,
+  flattenBacklogIssues,
+  isBoardSprintReady,
+  typesInBand,
+} from './projectHubHierarchy';
 
 const PLAN_VIEWS = [
   { id: 'backlog', labelKey: 'workspace.projectHubTabPlanning' },
@@ -269,6 +275,15 @@ export default function ProjectHubPlanningPanel({
     [features, effectiveSprintId]
   );
 
+  const knownSprintIds = useMemo(() => {
+    const ids = new Set();
+    for (const sprint of sortedSprints) {
+      const id = String(sprint?._id || sprint?.id || '');
+      if (id) ids.add(id);
+    }
+    return ids;
+  }, [sortedSprints]);
+
   const productBacklogTree = useMemo(
     () =>
       buildBacklogTree({
@@ -278,8 +293,9 @@ export default function ProjectHubPlanningPanel({
         config: workTypeConfig,
         matchesFilters,
         sprintId: null,
+        knownSprintIds,
       }),
-    [epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters]
+    [epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters, knownSprintIds]
   );
 
   const productBacklogRoots = productBacklogTree.roots || [];
@@ -301,11 +317,12 @@ export default function ProjectHubPlanningPanel({
         config: workTypeConfig,
         matchesFilters,
         sprintId: sid,
+        knownSprintIds,
       });
       map.set(sid, tree.roots || []);
     }
     return map;
-  }, [sortedSprints, epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters]);
+  }, [sortedSprints, epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters, knownSprintIds]);
 
   const issuesBySprint = useMemo(() => {
     const map = new Map();
@@ -939,7 +956,7 @@ export default function ProjectHubPlanningPanel({
       const issueId = String(issue._id || issue.id || '');
       return (
         <Fragment key={issueId || `${containerId}:${depth}`}>
-          {renderIssueRow(issue, containerId, {
+          {renderIssueRow(applyContainerRollup(issue, row), containerId, {
             depth,
             hasChildren: children.length > 0,
           })}

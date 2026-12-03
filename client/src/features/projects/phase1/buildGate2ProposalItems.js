@@ -1072,52 +1072,94 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     ? container.planning.tasks
     : [];
 
-  // Epic/story owners — only from containerOwners (never matching shortlist).
+  // Epic/story cards always appear. Owner comes from containerOwners, never a leaf shortlist.
+  const ownerByWbs = new Map();
   for (const owner of Array.isArray(container?.resource?.containerOwners)
     ? container.resource.containerOwners
     : []) {
     const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
-    const userId = String(owner?.userId || '').trim();
-    if (!wbsId || !userId || userId === 'UNASSIGNED') continue;
-    const task = taskById.get(wbsId);
-    if (!task) continue;
+    if (wbsId && !ownerByWbs.has(wbsId)) ownerByWbs.set(wbsId, owner);
+  }
+  const ownerNodes = [];
+  const seenOwnerIds = new Set();
+  const pushOwnerNode = (task, owner) => {
+    const wbsId = String(task?.id || task?.taskId || owner?.wbsId || owner?.taskId || '').trim();
+    if (!wbsId || seenOwnerIds.has(wbsId)) return;
     const level = String(owner?.level || task?.level || '').toLowerCase();
-    if (level !== 'epic' && level !== 'story' && level !== 'module') continue;
-    // Drop any leaf-shaped row that collided on the same id (should not happen after filter).
+    if (level !== 'epic' && level !== 'story' && level !== 'module') return;
+    seenOwnerIds.add(wbsId);
+    ownerNodes.push({ wbsId, task, owner: owner || null, level });
+  };
+  for (const task of planningTasks) pushOwnerNode(task, ownerByWbs.get(String(task?.id || task?.taskId || '')));
+  for (const owner of ownerByWbs.values()) {
+    const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
+    pushOwnerNode(taskById.get(wbsId), owner);
+  }
+  for (const node of ownerNodes) {
+    const { wbsId, task, owner, level } = node;
+    if (!task) continue;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       const r = rows[i];
       const isOwnerRow =
         String(r?.assignmentKind || '') === 'container_owner' ||
         String(r?.logicalId || '').startsWith('asg-owner:');
-      if (String(r?.id) === wbsId && !isOwnerRow) {
-        rows.splice(i, 1);
-      }
+      if (String(r?.id) === wbsId && !isOwnerRow) rows.splice(i, 1);
     }
-    const effortHours = resolveOwnerEffortHours(owner, task, planningTasks);
-    const displayName = resolveAssigneeLabel(userId, owner, null, nameByUserId);
+    const userId = String(owner?.userId || '').trim();
+    const hasUser = Boolean(userId) && userId !== 'UNASSIGNED';
+    const effortHours = resolveOwnerEffortHours(owner || { level, wbsId }, task, planningTasks);
+    const displayName = hasUser
+      ? resolveAssigneeLabel(userId, owner, null, nameByUserId)
+      : '—';
     const levelLabel =
       level === 'epic' || level === 'module'
         ? tr(t, 'requirements.gate2OwnerEpic', 'Epic owner')
         : tr(t, 'requirements.gate2OwnerStory', 'Story owner');
     const taskTitle = task.name || task.title || wbsId;
+    const overload = Boolean(owner?.overload);
+    const ownerRec = recs.find((row) => String(row?.taskId || '') === wbsId);
+    const ownerShortlist = Array.isArray(ownerRec?.shortlist) && ownerRec.shortlist.length
+      ? ownerRec.shortlist
+      : Array.isArray(ownerRec?.candidates)
+        ? ownerRec.candidates
+        : [];
+    let candidateOptions = candidateOptionsFromShortlist(ownerShortlist, nameByUserId);
+    if (hasUser && !candidateOptions.some((option) => option.userId === userId)) {
+      candidateOptions = [
+        {
+          userId,
+          displayName: displayName === '—' ? '' : displayName,
+          score:
+            owner?.score != null && Number.isFinite(Number(owner.score))
+              ? Number(owner.score)
+              : null,
+          availableHours: null,
+        },
+        ...candidateOptions,
+      ];
+    }
     rows.push(
       makeAssignmentRow({
         logicalId: `asg-owner:${wbsId}`,
         id: wbsId,
         title: `${levelLabel}: ${taskTitle}`,
         assignee: displayName,
-        assigneeUserId: userId,
+        assigneeUserId: hasUser ? userId : '',
         suggestedRoleKey: task?.suggestedRoleKey || '',
+        candidateOptions,
         taskIds: [wbsId],
         effortHours,
         score:
           owner?.score != null && Number.isFinite(Number(owner.score))
             ? Number(owner.score)
             : null,
-        status: 'READY',
-        summary: [levelLabel, displayName, effortHours != null ? `${effortHours}h` : '']
-          .filter(Boolean)
-          .join(' · '),
+        overload,
+        status: overload ? 'OVERLOAD' : hasUser ? 'READY' : 'UNASSIGNED',
+        summary: hasUser
+          ? [levelLabel, displayName, effortHours != null ? `${effortHours}h` : '']
+              .filter(Boolean)
+              .join(' · ')
+          : tr(t, 'requirements.gate2SynthUnassigned', 'unassigned'),
         assignmentKind: 'container_owner',
         wbsLevel: level,
         level,

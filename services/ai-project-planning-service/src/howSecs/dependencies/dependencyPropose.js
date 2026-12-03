@@ -131,6 +131,52 @@ function buildDependencyPrompt({ semantic, facts, languageInstruction = '' }) {
   return { system, user };
 }
 
+function isDependencyEdge(value) {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      (value.predecessorTaskId || value.successorTaskId)
+  );
+}
+
+/**
+ * qwen-flash-character often returns a bare edge array, or one edge object,
+ * instead of `{ edges, openQuestions }`.
+ */
+function readDependencyLlmPayload(data) {
+  const empty = { edges: [], openQuestions: [] };
+  if (!data || typeof data !== 'object') return empty;
+
+  const questionsOf = (row) => {
+    const list = Array.isArray(row.openQuestions)
+      ? row.openQuestions
+      : Array.isArray(row.questions)
+        ? row.questions
+        : [];
+    return list.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+  };
+
+  if (Array.isArray(data)) {
+    return { edges: data.filter(isDependencyEdge), openQuestions: [] };
+  }
+
+  const edgeList = Array.isArray(data.edges)
+    ? data.edges
+    : Array.isArray(data.dependencies)
+      ? data.dependencies
+      : Array.isArray(data.dependencyEdges)
+        ? data.dependencyEdges
+        : isDependencyEdge(data)
+          ? [data]
+          : [];
+
+  return {
+    edges: edgeList.filter(isDependencyEdge),
+    openQuestions: questionsOf(data),
+  };
+}
+
 async function invokeOneDependencyPrompt({
   system,
   user,
@@ -156,13 +202,7 @@ async function invokeOneDependencyPrompt({
       },
     };
   }
-  const data =
-    llm.data && typeof llm.data === 'object'
-      ? {
-          edges: Array.isArray(llm.data.edges) ? llm.data.edges : [],
-          openQuestions: Array.isArray(llm.data.openQuestions) ? llm.data.openQuestions : [],
-        }
-      : { edges: [], openQuestions: [] };
+  const data = readDependencyLlmPayload(llm.data);
   return {
     ok: true,
     data,
@@ -355,6 +395,7 @@ module.exports = {
   proposeDependencyWithLlm,
   proposeDependencyDeterministic,
   buildDependencyPrompt,
+  readDependencyLlmPayload,
   LLM_SHAPE,
   factsPromptSlice,
 };

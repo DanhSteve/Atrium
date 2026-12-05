@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640">
+  <defs>
+    <style type="text/css"><![CDATA[
+      .t{font-family:"Segoe UI",Inter,Arial,sans-serif}
+      .h1{font-size:22px;font-weight:700;fill:#0f172a}
+      .lbl{font-size:13px;font-weight:600;fill:#0f172a}
+      .sm{font-size:12px;fill:#334155}
+      .xs{font-size:11px;fill:#64748b}
+    ]]></style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" fill="#f8fafc"/>
+  <text class="t h1" x="40" y="40">03 — Services &amp; Hybrid HITL</text>
+  <text class="t xs" x="40" y="60">Ba SoT: in-run checkpointer · Gate Pack · Artifact Pack</text>
+
+  <rect x="40" y="100" width="200" height="120" rx="10" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t lbl" x="140" y="140" text-anchor="middle">Browser FE</text>
+  <text class="t xs" x="140" y="165" text-anchor="middle">JWT · /api only</text>
+  <text class="t xs" x="140" y="185" text-anchor="middle">không gọi AI trực tiếp</text>
+
+  <path d="M240 160 H290" stroke="#475569" marker-end="url(#a)"/>
+
+  <rect x="290" y="100" width="200" height="120" rx="10" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t lbl" x="390" y="140" text-anchor="middle">api-gateway</text>
+  <text class="t xs" x="390" y="165" text-anchor="middle">JWT + RBAC</text>
+  <text class="t xs" x="390" y="185" text-anchor="middle">internal token forward</text>
+
+  <path d="M490 160 H540" stroke="#475569" marker-end="url(#a)"/>
+
+  <rect x="540" y="90" width="280" height="140" rx="10" fill="#fee2e2" stroke="#ef4444"/>
+  <text class="t lbl" x="680" y="125" text-anchor="middle">project-service</text>
+  <text class="t sm" x="680" y="150" text-anchor="middle">Pack · Gate 1/2 HTTP</text>
+  <text class="t sm" x="680" y="170" text-anchor="middle">Materialize · start-run 202</text>
+  <text class="t xs" x="680" y="195" text-anchor="middle">SoT Gate = Mongo stamp</text>
+
+  <path d="M820 160 H870" stroke="#475569" marker-end="url(#a)"/>
+
+  <rect x="870" y="90" width="290" height="140" rx="10" fill="#ccfbf1" stroke="#0d9488"/>
+  <text class="t lbl" x="1015" y="125" text-anchor="middle">ai-project-planning</text>
+  <text class="t sm" x="1015" y="150" text-anchor="middle">LangGraph · LLM · RAG</text>
+  <text class="t sm" x="1015" y="170" text-anchor="middle">tools / subgraphs</text>
+  <text class="t xs" x="1015" y="195" text-anchor="middle">S2S internal token only</text>
+
+  <rect x="40" y="280" width="1120" height="320" rx="12" fill="#fff" stroke="#cbd5e1"/>
+  <text class="t lbl" x="60" y="315">Ba lớp SoT Hybrid HITL</text>
+
+  <rect x="60" y="340" width="340" height="220" rx="10" fill="#ecfdf5" stroke="#0d9488"/>
+  <text class="t lbl" x="80" y="370">1. In-run agent</text>
+  <text class="t sm" x="80" y="400">clarify / edit_draft / wbs_confirm</text>
+  <text class="t sm" x="80" y="425">LangGraph interrupt()</text>
+  <text class="t sm" x="80" y="450">Checkpointer: Redis + RedisJSON</text>
+  <text class="t xs" x="80" y="485">Không tạo baseline pháp lý</text>
+  <text class="t xs" x="80" y="510">Flag: AGENT_CORE_HITL_INTERRUPT</text>
+
+  <rect x="420" y="340" width="340" height="220" rx="10" fill="#fee2e2" stroke="#ef4444"/>
+  <text class="t lbl" x="440" y="370">2. Governance Gate</text>
+  <text class="t sm" x="440" y="400">Gate 1 BA→PO · Gate 2 PM→PO</text>
+  <text class="t sm" x="440" y="425">HTTP project-service</text>
+  <text class="t sm" x="440" y="450">Mongo Pack stamp + SoD</text>
+  <text class="t xs" x="440" y="485">Quyết định pháp lý duy nhất</text>
+  <text class="t xs" x="440" y="510">HOW chỉ sau Pack approved</text>
+
+  <rect x="780" y="340" width="340" height="220" rx="10" fill="#fef9c3" stroke="#ca8a04"/>
+  <text class="t lbl" x="800" y="370">3. Artifact</text>
+  <text class="t sm" x="800" y="400">SRS · WBS · tool results</text>
+  <text class="t sm" x="800" y="425">Lưu Mongo Pack</text>
+  <text class="t sm" x="800" y="450">Graph state: packId, runId,</text>
+  <text class="t sm" x="800" y="470">revisionId, summary — không blob</text>
+  <text class="t xs" x="800" y="510">Một phase = một graph thread</text>
+</svg>

@@ -1,0 +1,20 @@
+sequenceDiagram
+    actor Admin as AdminUser
+    participant Client as Client
+    participant Gateway as ApiGateway
+    participant Domain as OrgAuthRbacProject
+
+    Admin->>Client: Mo /app/admin
+    Client->>Client: AdminHub + loc grant sidebar
+    Admin->>Client: Chon domain
+    alt Co implementation
+        Client->>Gateway: API domain
+        Gateway->>Domain: JWT + grant
+        alt Du quyen
+            Domain-->>Client: 200
+        else Thieu grant
+            Domain-->>Client: 403
+        end
+    else Khong implementation
+        Client-->>Admin: Placeholder
+    end

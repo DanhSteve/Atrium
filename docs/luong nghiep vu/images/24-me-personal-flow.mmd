@@ -1,0 +1,25 @@
+sequenceDiagram
+    actor User as User
+    participant Client as Client
+    participant Gateway as ApiGateway
+    participant BFF as GatewayBFF
+    participant UserSvc as UserService
+
+    User->>Client: Mo /app/me/dashboard
+    Client->>Gateway: GET /api/bootstrap?suite=me
+    Gateway->>BFF: Aggregate
+    BFF-->>Client: user badges company
+    Client->>Gateway: GET /api/users/me
+    Gateway->>UserSvc: Profile
+    UserSvc-->>Client: Ho so
+
+    User->>Client: /app/me/calendar
+    Note over Client: Compose nhu 17 task + meeting + local
+
+    User->>Client: /app/me/settings
+    Client->>Gateway: PATCH /api/users/me
+    alt Self
+        UserSvc-->>Client: 200
+    else Khac userId
+        UserSvc-->>Client: 403
+    end

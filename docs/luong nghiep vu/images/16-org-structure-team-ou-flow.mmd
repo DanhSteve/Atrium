@@ -1,0 +1,27 @@
+sequenceDiagram
+    actor Admin as OrgAdmin
+    participant Client as Client
+    participant Gateway as ApiGateway
+    participant OrgSvc as OrganizationService
+    participant Mongo as OrgMongo
+
+    Admin->>Client: Mo /app/admin/org-structure
+    Client->>Gateway: GET /api/organizations/:orgId/structure/units
+    Gateway->>OrgSvc: protect + organization.structure.view
+    OrgSvc->>Mongo: List OrganizationalUnit
+    OrgSvc-->>Client: Cay OU
+
+    alt Tao Team qua hierarchy legacy
+        Client->>Gateway: POST departments/:deptId/teams
+        OrgSvc->>OrgSvc: authorizeOrGrant organization.team.create
+        OrgSvc->>Mongo: Insert Team
+        OrgSvc-->>Client: 201
+    else Tao unit OU
+        Client->>Gateway: POST structure/units
+        OrgSvc->>Mongo: Insert OrganizationalUnit
+        OrgSvc-->>Client: 201
+    end
+
+    alt Thieu grant
+        OrgSvc-->>Client: 403
+    end

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useAppStrings } from '../../locales/appStrings';
 import toast from 'react-hot-toast';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfirmDialog, Modal } from '../../components/Shared';
+import { AdminLoadErrorState } from '../../components/adminUsers/adminPanelStates';
 import OrganizationMemberSidebar from '../../components/Organization/OrganizationMemberSidebar';
 import OrganizationVoiceChannelSidebar from '../../components/Organization/OrganizationVoiceChannelSidebar';
 import OrganizationMainPanel from '../../components/Organization/OrganizationMainPanel';
@@ -10,24 +13,64 @@ import OrganizationChannelRoleSettingsModal from '../../components/Organization/
 import OrganizationScopeRoleSettingsModal from '../../components/Organization/OrganizationScopeRoleSettingsModal';
 import ForwardChannelModal from '../../components/Organization/ForwardChannelModal';
 import ThreeFrameLayout from '../../components/Layout/ThreeFrameLayout';
+import { PageSearchBar } from '../../features/search';
+import {
+  applyProfileToBusinessCard,
+  looksLikeEmail,
+  normalizeBusinessCardFields,
+} from '../../features/search/businessCardDisplay';
+import { enrichMembershipsWithProfiles } from '../../features/search/enrichOrgMembers';
 import { useAuth } from '../../context/AuthContext';
+import { useSpace } from '../../context/SpaceContext';
+import { getResolvedBearerToken } from '../../utils/tokenStorage';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useSocket } from '../../context/SocketContext';
 import api from '../../services/api';
 import { uploadChatFileAndCreateMessage } from '../../services/chatFileUpload';
-import friendService from '../../services/friendService';
+import dmMessageService from '../../services/dmMessageService';
 import userService from '../../services/userService';
+import { taskAPI, unwrapTaskApiPayload } from '../../services/api/taskAPI';
+import { projectAPI } from '../../services/api/projectAPI';
 import { organizationAPI } from '../../services/api/organizationAPI';
-import { taskAPI } from '../../services/api/taskAPI';
-import { useLandingSafeNavigate } from '../../hooks/useLandingSafeNavigate';
+import { useOrgMyProfile } from '../../hooks/queries/useOrgMyProfile';
+import { useOrgStructure } from '../../hooks/queries/useOrgStructure';
+import { useOrgAccessibleChannels } from '../../hooks/queries/useOrgAccessibleChannels';
+import useTaskWorkspaceScope from '../../hooks/useTaskWorkspaceScope';
+import { useNotificationBadge } from '../../hooks/queries';
+import { navNodesToBranches, toShellCompat } from '../../utils/orgShellCompat';
+import useCompanyAdminAccess from '../../hooks/useCompanyAdminAccess';
+import { useEffectiveMasterGrants } from '../../hooks/useEffectiveMasterGrants';
+import { RBAC_GRANT, canActWithGrant } from '../../config/rbacUiGrantMap';
+import { isOrgMemberAccessIncomplete } from '../../utils/orgMemberAccessGate';
+import { resolveCompanyMembersDepartmentId } from '../../utils/spaceContextUtils';
+import {
+  isWideContentTab,
+  loadOrgWorkspaceLayoutPrefs,
+  saveOrgWorkspaceLayoutPrefs,
+} from '../../utils/orgWorkspaceLayoutPrefs';
+import {
+  buildOrgFilesFromOverview,
+  fetchOrganizationDocumentsOverview,
+} from '../../hooks/queries/useOrganizationDocumentsOverview';
+import { useOrgChannelMessages } from '../../hooks/queries/useOrgChannelMessages';
+import useOrgRoomMessageRealtime from '../../hooks/useOrgRoomMessageRealtime';
+import { mergePollRealtimeMessage } from '../../components/Chat/PollCard';
+import { useOrganizationsMy } from '../../hooks/queries/useOrganizationsMy';
+import { useFriendsList } from '../../hooks/queries/useFriendsList';
+import { fetchFriendsList } from '../../hooks/queries/fetchers';
+import { queryKeys } from '../../lib/queryKeys';
+import { STALE_TIME_FRIENDS_MS } from '../../lib/queryClient';
 import { appShellBg } from '../../theme/shellTheme';
-import { displayDepartmentName, channelNameToDisplaySlug } from '../../utils/orgEntityDisplay';
+import { displayDepartmentName } from '../../utils/orgEntityDisplay';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
 
 import {
   divisionChannelsFromStructure,
   mergeChannelsById,
   filterWorkspaceStructureByScope,
+  isProtectedDefaultChannel,
+  channelsForDepartment,
 } from '../../utils/orgChannelScope';
 import { isOrgMembershipStructureAdmin } from '../../components/Organization/roleRbacUtils';
 import {
@@ -35,60 +78,280 @@ import {
   normalizeOrgChatMessages,
 } from '../../utils/normalizeOrgChatMessage';
 import { enrichOrgChatMessagesWithProfiles } from '../../utils/enrichOrgChatMessages';
+import {
+  findOrgBySlug,
+  mergeOrganizationsList,
+  orgRecordId,
+  organizationsListSame,
+  workspacePayloadFromOrg,
+} from '../../utils/orgListUtils';
+import { buildCompanyModulePath } from '../../utils/companyModuleNav';
+import {
+  buildCommunicateChannelsPath,
+  isCompanyChatModulePath,
+  orgQueryFromSearch,
+  departmentQueryFromSearch,
+  teamQueryFromSearch,
+  boardQueryFromSearch,
+  channelQueryFromSearch,
+  workspaceTabQueryFromSearch,
+} from '../../utils/suitePathUtils';
+import {
+  preferDefaultTextChannelId as preferDeptTextChannelId,
+  resolveDeptChatChannelId,
+  resolveDeptVoiceChannelId,
+  resolveDeptAnnouncementChannelId,
+  findDeptChannelByType,
+} from '../../utils/departmentChannelUtils';
+import { DEPT_WORKSPACE_TAB_VALUES, normalizeWorkspaceTab } from '../../utils/workspaceTabUtils';
+import OrgPickerView from '../../components/Organization/OrgPickerView';
+import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
+import OrganizationTeamGrid from '../../components/Organization/OrganizationTeamGrid';
+import OrganizationDepartmentGrid from '../../components/Organization/OrganizationDepartmentGrid';
+import OrganizationHubShell from '../../components/Organization/OrganizationHubShell';
+import {
+  adminDangerBtnClass,
+  adminInputClass,
+  adminLabelClass,
+  adminPrimaryBtnClass,
+  adminSecondaryBtnClass,
+} from '../../components/adminUsers/adminUserPanelUi';
+import { AdminBusySpinner } from '../../components/adminUsers/adminPanelStates';
 const unwrapData = (payload) => payload?.data ?? payload;
 
-/** Khi đổi phòng ban: không tự nhảy vào kênh voice — ưu tiên kênh chat hoặc để trống. */
-function preferDefaultTextChannelId(channelList, preferredTeamId = '', permissionMatrix = null) {
-  const list = Array.isArray(channelList) ? channelList : [];
-  const matrix =
-    permissionMatrix && typeof permissionMatrix === 'object' ? permissionMatrix : null;
-  const matrixReady = matrix && Object.keys(matrix).length > 0;
-  const isReadable = (ch) => {
-    if (!matrixReady) return true;
-    const row = matrix[String(ch._id)] || {};
-    return Boolean(row.canSee ?? row.canRead);
-  };
-  const readable = list.filter(isReadable);
-  const pool = matrixReady ? readable : list;
-  if (preferredTeamId) {
-    const teamScoped = pool.filter((ch) => String(ch.team || '') === String(preferredTeamId));
-    const teamText = teamScoped.find((ch) => String(ch.type || 'text').toLowerCase() !== 'voice');
-    if (teamText?._id) return String(teamText._id);
-  }
-  const deptScoped = pool.filter((ch) => !String(ch.team || ''));
-  const deptText = deptScoped.find((ch) => String(ch.type || 'text').toLowerCase() !== 'voice');
-  if (deptText?._id) return String(deptText._id);
-  const anyText = pool.find((ch) => String(ch.type || 'text').toLowerCase() !== 'voice');
-  return anyText?._id ? String(anyText._id) : '';
+const INVITE_LINK_COPIED_MS = 2000;
+const ORG_NAME_MAX = 120;
+
+function StructureSelectField({ id, label, value, onChange, options, disabled = false }) {
+  return (
+    <div>
+      <label htmlFor={id} className={adminLabelClass()}>
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+        required
+        className={adminInputClass()}
+      >
+        {options.map((option) => (
+          <option key={option._id} value={option._id}>
+            {option.name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
-const parseNotificationData = (item) => {
-  if (!item || typeof item !== 'object') return { data: {} };
-  if (item.data && typeof item.data === 'object') return item;
-  if (typeof item.data !== 'string') return { ...item, data: {} };
-  try {
-    return { ...item, data: JSON.parse(item.data) };
-  } catch {
-    return { ...item, data: {} };
-  }
-};
+function StructureNameField({ id, label, value, onChange, placeholder, errorText = '', disabled = false }) {
+  const errorId = `${id}-error`;
+  return (
+    <div>
+      <label htmlFor={id} className={adminLabelClass()}>
+        {label}
+      </label>
+      <input
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        required
+        maxLength={ORG_NAME_MAX}
+        autoFocus
+        disabled={disabled}
+        aria-invalid={Boolean(errorText)}
+        aria-describedby={errorText ? errorId : undefined}
+        className={adminInputClass(errorText ? 'border-destructive' : '')}
+      />
+      {errorText ? (
+        <p id={errorId} role="alert" className="mt-1.5 text-xs font-medium text-destructive motion-safe:animate-fade-in-fast">
+          {errorText}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
-function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = {}) {
+function StructureModalActions({ cancelLabel, submitLabel, busy, onCancel }) {
+  return (
+    <div className="flex justify-end gap-2 border-t border-border pt-3">
+      <button type="button" onClick={onCancel} disabled={busy} className={adminSecondaryBtnClass('px-3 py-2')}>
+        {cancelLabel}
+      </button>
+      <button type="submit" disabled={busy} aria-busy={busy} className={adminPrimaryBtnClass('px-3 py-2')}>
+        <AdminBusySpinner busy={busy} />
+        {submitLabel}
+      </button>
+    </div>
+  );
+}
+
+/** Khi đổi phòng ban: không tự nhảy vào kênh voice — ưu tiên kênh chat hoặc để trống. */
+
+function preferDefaultTextChannelId(
+  channelList,
+  preferredTeamId = '',
+  permissionMatrix = null,
+  preferredDepartmentId = '',
+  deptOnly = false
+) {
+  return preferDeptTextChannelId(channelList, {
+    preferredTeamId,
+    preferredDepartmentId,
+    permissionMatrix,
+    deptOnly,
+  });
+}
+
+function orgPickerMemberIsOnline(member = {}) {
+  if (member.online === true || member.isOnline === true) return true;
+  const status = String(
+    member.status ||
+      member.presence ||
+      member.onlineStatus ||
+      member.user?.status ||
+      member.user?.presence ||
+      ''
+  ).toLowerCase();
+  return ['online', 'active', 'available'].includes(status);
+}
+
+function collectOrgPickerStructureMetrics(branches = [], members = [], locale = 'vi') {
+  const departments = [];
+  const teams = [];
+  const channels = [];
+  (Array.isArray(branches) ? branches : []).forEach((branch) => {
+    (branch?.divisions || []).forEach((division) => {
+      (division?.channels || []).forEach((channel) => channels.push(channel));
+      (division?.departments || []).forEach((department) => {
+        departments.push(department);
+        (department?.channels || []).forEach((channel) => channels.push(channel));
+        (department?.teams || []).forEach((team) => {
+          teams.push(team);
+          (team?.channels || []).forEach((channel) => channels.push(channel));
+        });
+      });
+    });
+  });
+
+  const chipSource = teams.length ? teams : departments;
+  const colorPalette = ['#2563EB', '#8B5CF6', '#10B981', '#F59E0B'];
+  const safeMembers = Array.isArray(members) ? members : [];
+  return {
+    membersCount: safeMembers.length,
+    totalMembers: safeMembers.length,
+    onlineNow: safeMembers.filter(orgPickerMemberIsOnline).length,
+    teamCount: teams.length,
+    teamsCount: teams.length,
+    totalTeams: teams.length,
+    channelCount: channels.length,
+    teams: chipSource.slice(0, 4).map((item, index) => ({
+      name: displayDepartmentName(item?.name || `Team ${index + 1}`, locale),
+      color: colorPalette[index % colorPalette.length],
+    })),
+  };
+}
+
+function OrganizationsPage({
+  suiteMode = null,
+  workspaceTab: workspaceTabProp = null,
+  suiteLayout = false,
+} = {}) {
   const { t, locale } = useAppStrings();
-  const { user } = useAuth();
-  const { setActiveWorkspace, lastWorkspaceSlug, setLastWorkspaceSlug } = useWorkspace();
+  const { user, loading: authLoading, isAuthenticated, accessToken } = useAuth();
+  const { setActiveWorkspace, lastWorkspaceSlug, setLastWorkspaceSlug, lastOrganizationId, singleOrgMode } =
+    useWorkspace();
+  const space = useSpace();
   const { isDarkMode } = useTheme();
   const { on, off, onlineUsers, connected: socketConnected, joinRoom, leaveRoom } = useSocket();
-  const navigate = useLandingSafeNavigate(landingDemo);
+  const navigate = useNavigate();
   const location = useLocation();
-  const [organizations, setOrganizations] = useState([]);
+  const queryClient = useQueryClient();
+  const [isLgViewport, setIsLgViewport] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e) => setIsLgViewport(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const layoutPrefsInitRef = useRef(null);
+  if (layoutPrefsInitRef.current === null) {
+    layoutPrefsInitRef.current = loadOrgWorkspaceLayoutPrefs();
+  }
+  const [leftRailOpen, setLeftRailOpen] = useState(() => layoutPrefsInitRef.current.leftOpen);
+  const [rightPanelOpen, setRightPanelOpen] = useState(() => layoutPrefsInitRef.current.rightOpen);
+  const [leftRailWidth, setLeftRailWidth] = useState(() => layoutPrefsInitRef.current.leftWidth);
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => layoutPrefsInitRef.current.rightWidth);
+  const workspaceTabForLayoutRef = useRef(null);
+
+  const handleLeftRailOpenChange = useCallback((open) => {
+    const next = Boolean(open);
+    setLeftRailOpen(next);
+    saveOrgWorkspaceLayoutPrefs({ leftOpen: next });
+  }, []);
+  const handleRightPanelOpenChange = useCallback((open) => {
+    const next = Boolean(open);
+    setRightPanelOpen(next);
+    saveOrgWorkspaceLayoutPrefs({ rightOpen: next });
+  }, []);
+  const handleLeftRailWidthChange = useCallback((w) => {
+    setLeftRailWidth(w);
+    saveOrgWorkspaceLayoutPrefs({ leftWidth: w });
+  }, []);
+  const handleRightWidthChange = useCallback((w) => {
+    setRightPanelWidth(w);
+    saveOrgWorkspaceLayoutPrefs({ rightWidth: w });
+  }, []);
+
+  useEffect(() => {
+    if (!suiteLayout) return;
+    if (!isLgViewport) {
+      setRightPanelOpen(false);
+      setLeftRailOpen(false);
+      return;
+    }
+    const prefs = loadOrgWorkspaceLayoutPrefs();
+    setRightPanelOpen(prefs.rightOpen);
+    setLeftRailOpen(prefs.leftOpen);
+  }, [isLgViewport, suiteLayout]);
+
+  const orgsQuery = useOrganizationsMy({ enabled: true });
+  const friendsQuery = useFriendsList({ enabled: true });
+  /** Org từ by-slug chưa có trong GET /organizations/my — giữ tạm tối đa 1 bản ghi. */
+  const [slugPendingOrg, setSlugPendingOrg] = useState(null);
+  const organizationsStableRef = useRef([]);
+  const organizations = useMemo(() => {
+    const fromQuery = Array.isArray(orgsQuery.data) ? orgsQuery.data : [];
+    const merged = mergeOrganizationsList(fromQuery, slugPendingOrg ? [slugPendingOrg] : []);
+    if (organizationsListSame(organizationsStableRef.current, merged)) {
+      return organizationsStableRef.current;
+    }
+    organizationsStableRef.current = merged;
+    return merged;
+  }, [orgsQuery.data, slugPendingOrg]);
+  const organizationIdsKey = useMemo(
+    () => organizations.map((o) => orgRecordId(o)).filter(Boolean).sort().join(','),
+    [organizations]
+  );
+  const organizationsLoaded =
+    orgsQuery.isFetched || orgsQuery.isSuccess || orgsQuery.isError;
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
+  const { isFullAccess } = useCompanyAdminAccess();
+  const { hasGrant, loading: grantsLoading } = useEffectiveMasterGrants(selectedOrganizationId);
   const [workspaceSearchOpen, setWorkspaceSearchOpen] = useState(false);
   const [departments, setDepartments] = useState([]);
   const [teams, setTeams] = useState([]);
   const [selectedDepartmentId, setSelectedDepartmentId] = useState('');
+  const [departmentWorkspaceActive, setDepartmentWorkspaceActive] = useState(false);
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [channels, setChannels] = useState([]);
+  const [projectChannels, setProjectChannels] = useState([]);
   const [selectedChannelId, setSelectedChannelId] = useState('');
   const [workspaceStructure, setWorkspaceStructure] = useState([]);
   const [channelPermissionMatrix, setChannelPermissionMatrix] = useState({});
@@ -103,10 +366,36 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     departmentId: null,
     teamId: null,
     canSeeAllStructure: false,
+    structureMode: 'none',
     scopedDivisionIds: [],
     scopedDepartmentIds: [],
     scopedTeamIds: [],
   });
+  /** Company SpaceProvider dept, else communicate / empty space → membership or selected dept. */
+  const membersDepartmentId = useMemo(
+    () =>
+      resolveCompanyMembersDepartmentId(space) ||
+      String(membershipScope?.departmentId || '').trim() ||
+      String(selectedDepartmentId || '').trim(),
+    [space?.kind, space?.departmentId, membershipScope?.departmentId, selectedDepartmentId]
+  );
+  /** Scope cho documents/tasks overview — ưu tiên SpaceProvider, fallback selection. */
+  const companyWorkspaceScope = useMemo(
+    () => ({
+      departmentId:
+        String(space?.departmentId || '').trim() ||
+        String(selectedDepartmentId || '').trim() ||
+        String(membersDepartmentId || '').trim(),
+      teamId: String(space?.teamId || '').trim() || String(selectedTeamId || '').trim(),
+    }),
+    [
+      space?.departmentId,
+      space?.teamId,
+      selectedDepartmentId,
+      selectedTeamId,
+      membersDepartmentId,
+    ]
+  );
   const [taskWorkspaceScope, setTaskWorkspaceScope] = useState(null);
   const [selectedBranchId, setSelectedBranchId] = useState('');
   const [selectedDivisionId, setSelectedDivisionId] = useState('');
@@ -116,11 +405,8 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const [voiceMessageInput, setVoiceMessageInput] = useState('');
   const [voiceChatDismissed, setVoiceChatDismissed] = useState(false);
   const senderProfileCacheRef = useRef(new Map());
-  /** Đã hoàn tất ít nhất một lần gọi API danh sách tổ chức (sidebar: chỉ hiện “chưa tham gia” sau khi biết kết quả). */
-  const [organizationsLoaded, setOrganizationsLoaded] = useState(false);
   const [loadingDepartments, setLoadingDepartments] = useState(false);
   const [loadingChannels, setLoadingChannels] = useState(false);
-  const [loadingMessages, setLoadingMessages] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
   /** Tiến trình upload file/ảnh lên kênh (0–100), null khi không upload */
   const [channelUploadProgress, setChannelUploadProgress] = useState(null);
@@ -132,6 +418,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const [invitingIds, setInvitingIds] = useState([]);
   const [quickInviteInput, setQuickInviteInput] = useState('');
   const [joiningQuickInvite, setJoiningQuickInvite] = useState(false);
+  const [orgPickerEnrichmentById, setOrgPickerEnrichmentById] = useState({});
   const [generatedInviteLink, setGeneratedInviteLink] = useState('');
   const [generatingInviteLink, setGeneratingInviteLink] = useState(false);
   const [inviteBranchId, setInviteBranchId] = useState('');
@@ -139,95 +426,19 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const [inviteStructureBranches, setInviteStructureBranches] = useState([]);
   const [inviteContextLabel, setInviteContextLabel] = useState('');
   const [pendingInvitations, setPendingInvitations] = useState([]);
-  /** Đơn gia nhập đang chờ duyệt (hiển thị bubble sidebar). */
-  const [pendingJoinApplications, setPendingJoinApplications] = useState([]);
-  /** Đơn cần duyệt (owner/admin) — Trang chủ tổ chức. */
-  const [joinApplicationsToReview, setJoinApplicationsToReview] = useState([]);
-  const [loadingJoinApplicationsToReview, setLoadingJoinApplicationsToReview] = useState(false);
-  const [respondingJoinReviewKeys, setRespondingJoinReviewKeys] = useState([]);
   const [loadingInvitations, setLoadingInvitations] = useState(false);
   const [respondingInvitationIds, setRespondingInvitationIds] = useState([]);
   const [chatContacts, setChatContacts] = useState([]);
   const [loadingChatContacts, setLoadingChatContacts] = useState(false);
-  const [createOrgModalOpen, setCreateOrgModalOpen] = useState(false);
-  const [createWorkspaceStep, setCreateWorkspaceStep] = useState(1);
-  const [createOrgName, setCreateOrgName] = useState('');
-  const [createWorkspaceSlug, setCreateWorkspaceSlug] = useState('');
-  const [createWorkspaceType, setCreateWorkspaceType] = useState('company');
-  const [createWorkspaceTeamSize, setCreateWorkspaceTeamSize] = useState('1-10');
-  const [createWorkspaceIndustry, setCreateWorkspaceIndustry] = useState('');
-  const [createBranchCount, setCreateBranchCount] = useState(1);
-  const [createDivisionPerBranch, setCreateDivisionPerBranch] = useState(1);
-  const [createDepartmentPerDivision, setCreateDepartmentPerDivision] = useState(2);
-  const [createTeamPerDepartment, setCreateTeamPerDepartment] = useState(2);
-  const [createBranchCountInput, setCreateBranchCountInput] = useState('1');
-  const [createDivisionPerBranchInput, setCreateDivisionPerBranchInput] = useState('1');
-  const [createDepartmentPerDivisionInput, setCreateDepartmentPerDivisionInput] = useState('2');
-  const [createTeamPerDepartmentInput, setCreateTeamPerDepartmentInput] = useState('2');
-  const [createBranchNames, setCreateBranchNames] = useState(['']);
-  const [createDivisionNames, setCreateDivisionNames] = useState([['']]);
-  const [createDepartmentNames, setCreateDepartmentNames] = useState([[['']]]); // [b][d][dept]
-  const [createTeamNames, setCreateTeamNames] = useState([[[['']]]]); // [b][d][dept][team]
-
-  useEffect(() => {
-    const branchCount = Math.max(1, Number(createBranchCount) || 1);
-    const divisionsPerBranch = Math.max(1, Number(createDivisionPerBranch) || 1);
-    const departmentsPerDivision = Math.max(1, Number(createDepartmentPerDivision) || 1);
-    const teamsPerDepartment = Math.max(1, Number(createTeamPerDepartment) || 1);
-
-    setCreateBranchNames((prev) =>
-      Array.from({ length: branchCount }, (_, bIdx) => {
-        const val = prev?.[bIdx];
-        const fallback = bIdx === 0 ? 'Trụ sở chính' : `Chi nhánh ${bIdx + 1}`;
-        return val != null && String(val).trim() ? String(val) : fallback;
-      })
-    );
-
-    setCreateDivisionNames((prev) =>
-      Array.from({ length: branchCount }, (_, bIdx) =>
-        Array.from({ length: divisionsPerBranch }, (_, dIdx) => {
-          const val = prev?.[bIdx]?.[dIdx];
-          const fallback = dIdx === 0 ? 'Khối Công nghệ' : `Khối ${dIdx + 1}`;
-          return val != null && String(val).trim() ? String(val) : fallback;
-        })
-      )
-    );
-
-    setCreateDepartmentNames((prev) =>
-      Array.from({ length: branchCount }, (_, bIdx) =>
-        Array.from({ length: divisionsPerBranch }, (_, dIdx) =>
-          Array.from({ length: departmentsPerDivision }, (_, depIdx) => {
-            const val = prev?.[bIdx]?.[dIdx]?.[depIdx];
-            const fallback = `Phòng ${depIdx + 1}`;
-            return val != null && String(val).trim() ? String(val) : fallback;
-          })
-        )
-      )
-    );
-
-    setCreateTeamNames((prev) =>
-      Array.from({ length: branchCount }, (_, bIdx) =>
-        Array.from({ length: divisionsPerBranch }, (_, dIdx) =>
-          Array.from({ length: departmentsPerDivision }, (_, depIdx) =>
-            Array.from({ length: teamsPerDepartment }, (_, tIdx) => {
-              const val = prev?.[bIdx]?.[dIdx]?.[depIdx]?.[tIdx];
-              const fallback = `Team ${depIdx + 1}.${tIdx + 1}`;
-              return val != null && String(val).trim() ? String(val) : fallback;
-            })
-          )
-        )
-      )
-    );
-  }, [createBranchCount, createDivisionPerBranch, createDepartmentPerDivision, createTeamPerDepartment]);
   const [createDeptModalOpen, setCreateDeptModalOpen] = useState(false);
   const [createDeptName, setCreateDeptName] = useState('');
   const [createDeptDivisionId, setCreateDeptDivisionId] = useState('');
-  const [createDivisionModalOpen, setCreateDivisionModalOpen] = useState(false);
-  const [createDivisionName, setCreateDivisionName] = useState('');
-  const [createDivisionBranchId, setCreateDivisionBranchId] = useState('');
   const [createTeamModalOpen, setCreateTeamModalOpen] = useState(false);
   const [createTeamName, setCreateTeamName] = useState('');
   const [createTeamDepartmentId, setCreateTeamDepartmentId] = useState('');
+  const [createDivisionModalOpen, setCreateDivisionModalOpen] = useState(false);
+  const [createDivisionName, setCreateDivisionName] = useState('');
+  const [createDivisionBranchId, setCreateDivisionBranchId] = useState('');
   const [createChannelModalOpen, setCreateChannelModalOpen] = useState(false);
   const [createChannelType, setCreateChannelType] = useState('chat');
   const [createChannelName, setCreateChannelName] = useState('');
@@ -235,10 +446,17 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const [createChannelDivisionId, setCreateChannelDivisionId] = useState('');
   const [createChannelDepartmentId, setCreateChannelDepartmentId] = useState('');
   const [createChannelTeamId, setCreateChannelTeamId] = useState('');
+  const [createChannelLevel, setCreateChannelLevel] = useState('team');
   const [renameModalOpen, setRenameModalOpen] = useState(false);
   const [renameTargetType, setRenameTargetType] = useState('');
   const [renameTargetId, setRenameTargetId] = useState('');
   const [renameTargetName, setRenameTargetName] = useState('');
+  const [inviteLinkCopied, setInviteLinkCopied] = useState(false);
+  /** Modal tạo/đổi tên đang gửi: 'division' | 'department' | 'team' | 'channel' | 'rename' | ''. */
+  const [structureModalBusy, setStructureModalBusy] = useState('');
+  /** Lỗi inline cho ô tên đang mở (key i18n). */
+  const [structureNameError, setStructureNameError] = useState('');
+  const modalFieldId = useId();
   const [deleteChannelMsgConfirmId, setDeleteChannelMsgConfirmId] = useState(null);
   const [leaveOrgModalOpen, setLeaveOrgModalOpen] = useState(false);
   const [leaveOrgPendingId, setLeaveOrgPendingId] = useState(null);
@@ -252,32 +470,120 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const [memberListRefreshKey, setMemberListRefreshKey] = useState(0);
   const [workspaceTasks, setWorkspaceTasks] = useState([]);
   const [loadingWorkspaceTasks, setLoadingWorkspaceTasks] = useState(false);
-  const [workspaceTabView, setWorkspaceTabView] = useState('chat');
-  const [workspaceNotificationsOpen, setWorkspaceNotificationsOpen] = useState(false);
-  const [workspaceNotifications, setWorkspaceNotifications] = useState([]);
-  const [loadingWorkspaceNotifications, setLoadingWorkspaceNotifications] = useState(false);
+  const [workspaceDocFiles, setWorkspaceDocFiles] = useState([]);
+  const [loadingWorkspaceDocuments, setLoadingWorkspaceDocuments] = useState(false);
+  const [workspaceDocumentsError, setWorkspaceDocumentsError] = useState('');
+  const [orgMembers, setOrgMembers] = useState([]);
+  const initialTab = useMemo(() => {
+    if (suiteMode === 'communicate') return 'chat';
+    if (workspaceTabProp) return workspaceTabProp;
+    return 'chat';
+  }, [suiteMode, workspaceTabProp]);
+  const [workspaceTabView, setWorkspaceTabView] = useState(initialTab);
+  const rightOpenBeforeWideRef = useRef(true);
+  const rightPanelOpenRef = useRef(rightPanelOpen);
+  rightPanelOpenRef.current = rightPanelOpen;
+  useEffect(() => {
+    if (!suiteLayout) return;
+    const prev = workspaceTabForLayoutRef.current;
+    workspaceTabForLayoutRef.current = workspaceTabView;
+    if (prev == null) return;
+    if (isWideContentTab(workspaceTabView) && !isWideContentTab(prev)) {
+      rightOpenBeforeWideRef.current = rightPanelOpenRef.current;
+      setRightPanelOpen(false);
+      return;
+    }
+    // Quay lại chat/announce/members: khôi phục panel phải (không đụng localStorage).
+    if (
+      isWideContentTab(prev) &&
+      !isWideContentTab(workspaceTabView) &&
+      workspaceTabView !== 'tasks'
+    ) {
+      setRightPanelOpen(Boolean(rightOpenBeforeWideRef.current));
+    }
+  }, [suiteLayout, workspaceTabView]);
   const previousVoiceChannelIdRef = useRef('');
+  const workspaceDeepLinkRef = useRef('');
   const hasInviteQuery = useMemo(() => {
     const params = new URLSearchParams(location.search);
     return Boolean(params.get('orgId') || params.get('inviteOrgId') || params.get('inviteToken'));
   }, [location.search]);
   const shouldRedirectEmptyOrganizations =
-    !landingDemo &&
     organizationsLoaded &&
     organizations.length === 0 &&
-    !initialWorkspaceSlug &&
-    !createOrgModalOpen &&
-    !location.state?.openCreateWorkspace &&
     !hasInviteQuery;
-  const workspaceTabFromUrl = useMemo(() => {
-    const params = new URLSearchParams(location.search);
-    const raw = String(params.get('tab') || '').trim().toLowerCase();
-    return raw === 'tasks' ? 'tasks' : 'chat';
-  }, [location.search]);
+  useEffect(() => {
+    if (suiteMode === 'communicate') {
+      setWorkspaceTabView('chat');
+      return;
+    }
+    if (workspaceTabProp) setWorkspaceTabView(workspaceTabProp);
+  }, [suiteMode, workspaceTabProp]);
+
+  const orgIdFromQuery = useMemo(
+    () => orgQueryFromSearch(location.search),
+    [location.search]
+  );
+  const departmentIdFromQuery = useMemo(
+    () => departmentQueryFromSearch(location.search),
+    [location.search]
+  );
+  const teamIdFromQuery = useMemo(
+    () => teamQueryFromSearch(location.search),
+    [location.search]
+  );
+  const boardIdFromQuery = useMemo(
+    () => boardQueryFromSearch(location.search),
+    [location.search]
+  );
+  const channelIdFromQuery = useMemo(
+    () => channelQueryFromSearch(location.search),
+    [location.search]
+  );
+  const tabFromQuery = useMemo(
+    () => workspaceTabQueryFromSearch(location.search),
+    [location.search]
+  );
+
+  const orgPickerRouteActive = useMemo(
+    () =>
+      suiteLayout &&
+      !workspaceTabProp &&
+      !orgIdFromQuery &&
+      ((suiteMode === 'collaborate' && location.pathname === '/company/workspaces') ||
+        (suiteMode === 'communicate' && location.pathname === '/communicate/channels')),
+    [suiteLayout, workspaceTabProp, orgIdFromQuery, suiteMode, location.pathname]
+  );
+
+  const showOrgPicker = orgPickerRouteActive && !singleOrgMode && !readSingleOrgModeFlag();
+
+  const showTeamHub = useMemo(
+    () =>
+      suiteLayout &&
+      (suiteMode === 'collaborate' || suiteMode === 'communicate') &&
+      selectedOrganizationId &&
+      !selectedTeamId &&
+      !departmentWorkspaceActive &&
+      ![
+      suiteLayout,
+      suiteMode,
+      selectedOrganizationId,
+      selectedTeamId,
+      departmentWorkspaceActive,
+    ]
+  );
 
   useEffect(() => {
-    setWorkspaceTabView(workspaceTabFromUrl);
-  }, [workspaceTabFromUrl]);
+    if (!orgPickerRouteActive) return;
+    setSelectedOrganizationId((prev) => (prev === '' ? prev : ''));
+    setSelectedTeamId((prev) => (prev === '' ? prev : ''));
+    setSelectedDepartmentId((prev) => (prev === '' ? prev : ''));
+    setDepartmentWorkspaceActive(false);
+    setSelectedDivisionId((prev) => (prev === '' ? prev : ''));
+    setSelectedBranchId((prev) => (prev === '' ? prev : ''));
+    setSelectedChannelId((prev) => (prev === '' ? prev : ''));
+    setWorkspaceSearchOpen(false);
+  }, [orgPickerRouteActive]);
 
   const notify = (message, type = 'success') => {
     if (type === 'fail') toast.error(message);
@@ -299,8 +605,127 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   );
 
   useEffect(() => {
+    if (!suiteLayout || !showOrgPicker || !organizations.length) {
+      setOrgPickerEnrichmentById((prev) => (Object.keys(prev).length ? {} : prev));
+      return undefined;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const entries = await Promise.all(
+        organizations.map(async (org) => {
+          const orgId = orgRecordId(org);
+          if (!orgId) return null;
+          try {
+            // Chỉ structure — không GET /members cả org (scope / N+1 tránh trên picker).
+            const structurePayload = await organizationAPI
+              .getStructure(orgId, { view: 'nav' })
+              .catch(() => null);
+            const navNodes = unwrapData(structurePayload);
+            const branches = Array.isArray(navNodes)
+              ? navNodesToBranches(navNodes)
+              : navNodes?.branches || [];
+            return [
+              orgId,
+              collectOrgPickerStructureMetrics(branches, [], locale),
+            ];
+          } catch {
+            return [orgId, {}];
+          }
+        })
+      );
+      if (cancelled) return;
+      setOrgPickerEnrichmentById(
+        Object.fromEntries(entries.filter(Boolean))
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [suiteLayout, showOrgPicker, organizationIdsKey, organizations, locale]);
+
+  const enrichedOrganizationsForPicker = useMemo(
+    () =>
+      organizations.map((org) => {
+        const orgId = orgRecordId(org);
+        const enrichment = orgPickerEnrichmentById[orgId] || {};
+        return {
+          ...org,
+          ...enrichment,
+          teams: enrichment.teams || org.teams,
+        };
+      }),
+    [organizations, orgPickerEnrichmentById]
+  );
+
+  const handleWorkspaceTabChange = useCallback(
+    (tab) => {
+      const next = String(tab || 'chat').trim().toLowerCase();
+      if (!selectedOrganizationId) return;
+      const orgId = String(selectedOrganizationId);
+      const deptId =
+        selectedDepartmentId && !selectedTeamId ? String(selectedDepartmentId) : '';
+      const teamId = selectedTeamId ? String(selectedTeamId) : '';
+      if (suiteMode === 'communicate' && next === 'chat') {
+        navigate(buildCommunicateChannelsPath());
+        return;
+      }
+      navigate(
+        buildCompanyModulePath({
+          orgId,
+          departmentId: deptId || selectedDepartmentId || '',
+          teamId,
+          module: next === 'notifications' ? 'notifications' : next,
+          pathname: location.pathname,
+        })
+      );
+    },
+    [
+      selectedOrganizationId,
+      navigate,
+      selectedDepartmentId,
+      selectedTeamId,
+      suiteMode,
+      location.pathname,
+    ]
+  );
+
+  const openWorkspaceNotifications = useCallback(() => {
+    if (!selectedOrganizationId) return;
+    handleWorkspaceTabChange('notifications');
+  }, [selectedOrganizationId, handleWorkspaceTabChange]);
+
+  const handleOpenDocumentInWorkspace = useCallback(
+    (file) => {
+      if (file?.roomId) {
+        setSelectedChannelId(String(file.roomId));
+      }
+      if (!selectedOrganizationId) return;
+      const orgId = String(selectedOrganizationId);
+      const deptId = String(selectedDepartmentId || '').trim();
+      const teamId = String(selectedTeamId || '').trim();
+      navigate(
+        buildCompanyModulePath({
+          orgId,
+          departmentId: deptId,
+          teamId,
+          module: 'documents',
+          channelId: file?.roomId ? String(file.roomId) : '',
+          messageId: file?.source === 'message' && file?.id ? String(file.id) : '',
+        })
+      );
+    },
+    [selectedOrganizationId, selectedDepartmentId, selectedTeamId, navigate]
+  );
+
+  useEffect(() => {
     setWorkspaceSearchOpen(false);
   }, [selectedOrganizationId]);
+
+  useEffect(() => {
+    setWorkspaceSearchOpen(false);
+  }, [location.pathname]);
   const selectedDepartment = useMemo(
     () => departments.find((department) => department._id === selectedDepartmentId) || null,
     [departments, selectedDepartmentId]
@@ -309,11 +734,68 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     () => teams.find((team) => String(team._id) === String(selectedTeamId)) || null,
     [teams, selectedTeamId]
   );
+
   const selectedChannel = useMemo(
-    () => channels.find((ch) => String(ch._id) === String(selectedChannelId)) || null,
-    [channels, selectedChannelId]
+    () =>
+      [...channels, ...projectChannels].find((ch) => String(ch._id) === String(selectedChannelId)) ||
+      null,
+    [channels, projectChannels, selectedChannelId]
   );
   const selectedChannelType = String(selectedChannel?.type || '').toLowerCase();
+
+  const shellActiveTab = useMemo(() => {
+    const deptMode = Boolean(departmentWorkspaceActive && selectedDepartmentId && !selectedTeamId);
+    if (deptMode) {
+      const tab = String(workspaceTabView || 'announcement').toLowerCase();
+      if (['announcement', 'tasks', 'members', 'documents', 'calendar', 'meetings'].includes(tab)) {
+        return tab;
+      }
+      if (tab === 'chat' || tab === 'voice') return 'announcement';
+      return 'announcement';
+    }
+    if (suiteMode === 'communicate') {
+      return selectedChannelType === 'voice' ? 'voice' : 'chat';
+    }
+    if (workspaceTabView === 'documents') return 'documents';
+    if (workspaceTabView === 'tasks') return 'tasks';
+    return 'chat';
+  }, [
+    suiteMode,
+    selectedChannelType,
+    workspaceTabView,
+    departmentWorkspaceActive,
+    selectedDepartmentId,
+    selectedTeamId,
+  ]);
+
+  const shellSelectedTeam = useMemo(() => {
+    if (!selectedTeam) return null;
+    const name = displayDepartmentName(selectedTeam.name || '', locale) || selectedTeam.name || '';
+    const initial = String(name).trim().charAt(0).toUpperCase() || 'T';
+    return {
+      id: selectedTeam._id || selectedTeam.id,
+      name,
+      initial,
+      color: '#2563EB',
+    };
+  }, [selectedTeam, locale]);
+
+  const shellSelectedDepartment = useMemo(() => {
+    if (!departmentWorkspaceActive || !selectedDepartment) return null;
+    const name =
+      displayDepartmentName(selectedDepartment.name || '', locale) ||
+      selectedDepartment.name ||
+      '';
+    const id = String(selectedDepartment._id || selectedDepartment.id || '');
+    const colorSeed = id.split('').reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    const palette = ['#475569', '#1D4ED8', '#7C3AED', '#059669', '#D97706'];
+    return {
+      id,
+      name,
+      color: palette[colorSeed % palette.length],
+    };
+  }, [departmentWorkspaceActive, selectedDepartment, locale]);
+
   const voiceFileInputRef = useRef(null);
   const voiceImageInputRef = useRef(null);
   const voiceComposerHelpersRef = useRef({});
@@ -348,27 +830,26 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     });
   }, [inviteFriends, inviteSearch]);
 
-  useEffect(() => {
-    if (!selectedOrganizationId) return;
-    const current = organizations.find((item) => String(item._id) === String(selectedOrganizationId));
-    if (!current) return;
-    setActiveWorkspace({
-      _id: current._id,
-      slug: current.slug,
-      name: current.name,
-      myRole: current.myRole,
-    });
-  }, [organizations, selectedOrganizationId, setActiveWorkspace]);
+  const activeWorkspaceSyncKey = useMemo(
+    () => `${selectedOrganizationId}|${organizationIdsKey}`,
+    [selectedOrganizationId, organizationIdsKey]
+  );
+  const lastWorkspacePushRef = useRef('');
 
-  /** Số đơn gia nhập chờ duyệt theo từng tổ chức (badge trên avatar). */
-  const joinReviewCountByOrgId = useMemo(() => {
-    const m = {};
-    for (const app of joinApplicationsToReview) {
-      const id = String(app.organizationId);
-      m[id] = (m[id] || 0) + 1;
+  useEffect(() => {
+    if (!selectedOrganizationId) {
+      lastWorkspacePushRef.current = '';
+      return;
     }
-    return m;
-  }, [joinApplicationsToReview]);
+    const current = organizations.find(
+      (item) => orgRecordId(item) === String(selectedOrganizationId)
+    );
+    if (!current) return;
+    const pushKey = orgRecordId(current);
+    if (lastWorkspacePushRef.current === pushKey) return;
+    lastWorkspacePushRef.current = pushKey;
+    setActiveWorkspace(workspacePayloadFromOrg(current));
+  }, [activeWorkspaceSyncKey, setActiveWorkspace]);
 
   const forwardPreviewText = useMemo(() => {
     if (!forwardSourceMessage) return '';
@@ -397,32 +878,12 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     }
   };
 
-  const toWorkspaceSlug = (value) =>
-    String(value || '')
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80);
-
   const loadOrganizations = async () => {
     try {
-      const payload = await organizationAPI.getOrganizations();
-      const list = unwrapData(payload);
-      const normalized = Array.isArray(list) ? list : [];
-      setOrganizations(normalized);
-      if (normalized.length > 0) {
-        const matchedBySlug = normalized.find(
-          (item) => String(item.slug || '').trim() === String(lastWorkspaceSlug || '').trim()
-        );
-        setSelectedOrganizationId((prev) => prev || matchedBySlug?._id || normalized[0]._id);
-      } else {
-        setSelectedOrganizationId('');
-      }
+      await queryClient.invalidateQueries({ queryKey: queryKeys.organizations.my() });
+      await queryClient.refetchQueries({ queryKey: queryKeys.organizations.my() });
     } catch (error) {
-      notifyError(t('organizations.loadOrgsFail'));
-    } finally {
-      setOrganizationsLoaded(true);
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.loadOrgsFail') }));
     }
   };
 
@@ -437,316 +898,6 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       notifyError(t('organizations.loadInvitesFail'));
     } finally {
       setLoadingInvitations(false);
-    }
-  };
-
-  const loadPendingJoinApplications = async () => {
-    try {
-      const payload = await organizationAPI.getMyPendingJoinApplications();
-      const list = unwrapData(payload);
-      setPendingJoinApplications(Array.isArray(list) ? list : []);
-    } catch (error) {
-      setPendingJoinApplications([]);
-    }
-  };
-
-  const loadJoinApplicationsToReview = async () => {
-    setLoadingJoinApplicationsToReview(true);
-    try {
-      const payload = await organizationAPI.getJoinApplicationsToReview();
-      const list = unwrapData(payload);
-      setJoinApplicationsToReview(Array.isArray(list) ? list : []);
-    } catch (error) {
-      setJoinApplicationsToReview([]);
-    } finally {
-      setLoadingJoinApplicationsToReview(false);
-    }
-  };
-
-  const joinReviewKey = (orgId, applicationId) => `${orgId}:${applicationId}`;
-
-  const handleApproveJoinApplication = async (orgId, applicationId) => {
-    if (!orgId || !applicationId) return;
-    const key = joinReviewKey(orgId, applicationId);
-    setRespondingJoinReviewKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
-    try {
-      await organizationAPI.reviewJoinApplication(orgId, applicationId, { action: 'approve' });
-      notifySuccess(t('organizations.approveOk'));
-      await Promise.all([loadJoinApplicationsToReview(), loadOrganizations()]);
-    } catch (error) {
-      const msg =
-        error?.response?.data?.message ||
-        error?.response?.data?.error ||
-        error?.message ||
-        t('organizations.approveFail');
-      notifyError(typeof msg === 'string' ? msg : t('organizations.approveFail'));
-    } finally {
-      setRespondingJoinReviewKeys((prev) => prev.filter((k) => k !== key));
-    }
-  };
-
-  const handleRejectJoinApplication = async (orgId, applicationId, rejectionReason) => {
-    if (!orgId || !applicationId) return;
-    const key = joinReviewKey(orgId, applicationId);
-    setRespondingJoinReviewKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
-    try {
-      await organizationAPI.reviewJoinApplication(orgId, applicationId, {
-        action: 'reject',
-        rejectionReason: String(rejectionReason || '').trim(),
-      });
-      notifySuccess(t('organizations.rejectOk'));
-      await loadJoinApplicationsToReview();
-    } catch (error) {
-      const msg =
-        error?.response?.data?.message ||
-        error?.response?.data?.error ||
-        error?.message ||
-        t('organizations.rejectFail');
-      notifyError(typeof msg === 'string' ? msg : t('organizations.rejectFail'));
-    } finally {
-      setRespondingJoinReviewKeys((prev) => prev.filter((k) => k !== key));
-    }
-  };
-
-  const loadChatContacts = async (organizationIdArg = selectedOrganizationId) => {
-    setLoadingChatContacts(true);
-    try {
-      const [friendPayload, memberPayload] = await Promise.all([
-        friendService.getFriends(),
-        organizationIdArg ? organizationAPI.getMembers(organizationIdArg) : Promise.resolve(null),
-      ]);
-      const friendData = unwrapData(friendPayload);
-      const rawFriendList = Array.isArray(friendData?.friends)
-        ? friendData.friends
-        : Array.isArray(friendData)
-          ? friendData
-          : [];
-      const friendContacts = rawFriendList
-        .map((item) => item.friendId || item)
-        .filter(Boolean)
-        .map((item) => ({
-          id: item._id || item.id,
-          name: item.displayName || item.name || item.username || t('organizations.userFallback'),
-          username: item.username || '',
-          role: item.role || '',
-          phone: item.phone || item.phoneNumber || item.mobile || '',
-          email: item.email || '',
-          avatar: item.avatar || null,
-          category: 'friend',
-        }))
-        .filter((item) => !!item.id);
-      const memberData = unwrapData(memberPayload);
-      const rawMemberList = Array.isArray(memberData?.data)
-        ? memberData.data
-        : Array.isArray(memberData)
-          ? memberData
-          : [];
-      const memberContacts = rawMemberList
-        .map((item) => item?.user || item)
-        .filter(Boolean)
-        .map((item) => ({
-          id: item._id || item.id || item.userId,
-          name:
-            item.displayName ||
-            item.fullName ||
-            item.username ||
-            item.email ||
-            t('organizations.userFallback'),
-          username: item.username || '',
-          role: item.role || item.memberRole || '',
-          phone: item.phone || item.phoneNumber || item.mobile || '',
-          email: item.email || '',
-          avatar: item.avatar || null,
-          category: 'work',
-        }))
-        .filter((item) => !!item.id);
-      const merged = new Map();
-      [...memberContacts, ...friendContacts].forEach((item) => {
-        const key = String(item.id);
-        if (!merged.has(key)) merged.set(key, item);
-      });
-      setChatContacts(Array.from(merged.values()));
-    } catch (error) {
-      setChatContacts([]);
-    } finally {
-      setLoadingChatContacts(false);
-    }
-  };
-
-  const buildStructureBlueprint = () => {
-    const branchCount = Math.max(1, Number(createBranchCount) || 1);
-    const divisionsPerBranch = Math.max(1, Number(createDivisionPerBranch) || 1);
-    const departmentsPerDivision = Math.max(1, Number(createDepartmentPerDivision) || 1);
-    const teamsPerDepartment = Math.max(1, Number(createTeamPerDepartment) || 1);
-    const safeBranchNames = Array.isArray(createBranchNames) ? createBranchNames : [];
-    const safeDivisionNames = Array.isArray(createDivisionNames) ? createDivisionNames : [];
-    const safeDepartmentNames = Array.isArray(createDepartmentNames) ? createDepartmentNames : [];
-    const safeTeamNames = Array.isArray(createTeamNames) ? createTeamNames : [];
-    return {
-      branches: Array.from({ length: branchCount }, (_, bIdx) => ({
-        name:
-          safeBranchNames[bIdx] != null && String(safeBranchNames[bIdx]).trim()
-            ? String(safeBranchNames[bIdx]).trim()
-            : bIdx === 0
-              ? 'Trụ sở chính'
-              : `Chi nhánh ${bIdx + 1}`,
-        location: '',
-        divisions: Array.from({ length: divisionsPerBranch }, (_, dIdx) => ({
-          name:
-            safeDivisionNames[bIdx]?.[dIdx] != null && String(safeDivisionNames[bIdx]?.[dIdx]).trim()
-              ? String(safeDivisionNames[bIdx]?.[dIdx]).trim()
-              : dIdx === 0
-                ? 'Khối Công nghệ'
-                : `Khối ${dIdx + 1}`,
-          departments: Array.from({ length: departmentsPerDivision }, (_, depIdx) => ({
-            name:
-              safeDepartmentNames[bIdx]?.[dIdx]?.[depIdx] != null &&
-              String(safeDepartmentNames[bIdx]?.[dIdx]?.[depIdx]).trim()
-                ? String(safeDepartmentNames[bIdx]?.[dIdx]?.[depIdx]).trim()
-                : `Phòng ${depIdx + 1}`,
-            teams: Array.from({ length: teamsPerDepartment }, (_, tIdx) => ({
-              name:
-                safeTeamNames[bIdx]?.[dIdx]?.[depIdx]?.[tIdx] != null &&
-                String(safeTeamNames[bIdx]?.[dIdx]?.[depIdx]?.[tIdx]).trim()
-                  ? String(safeTeamNames[bIdx]?.[dIdx]?.[depIdx]?.[tIdx]).trim()
-                  : `Team ${depIdx + 1}.${tIdx + 1}`,
-            })),
-          })),
-        })),
-      })),
-    };
-  };
-
-  const loadStructure = async (orgId) => {
-    if (!orgId) return;
-    try {
-      const payload = await organizationAPI.getStructure(orgId);
-      const body = unwrapData(payload);
-      const branches = Array.isArray(body?.branches) ? body.branches : Array.isArray(body) ? body : [];
-      setWorkspaceStructure(branches);
-
-      const depList = [];
-      const teamList = [];
-      for (const branch of branches) {
-        for (const division of branch?.divisions || []) {
-          for (const department of division?.departments || []) {
-            depList.push(department);
-            for (const team of department?.teams || []) {
-              teamList.push(team);
-            }
-          }
-        }
-      }
-      setDepartments(depList);
-      setTeams(teamList);
-      const defaultBranchId = branches?.[0]?._id ? String(branches[0]._id) : '';
-      const defaultDivisionId = branches?.[0]?.divisions?.[0]?._id
-        ? String(branches[0].divisions[0]._id)
-        : '';
-      setSelectedBranchId((prev) => (prev ? prev : defaultBranchId));
-      setSelectedDivisionId((prev) => (prev ? prev : defaultDivisionId));
-
-      const visibleDepts = defaultDivisionId
-        ? depList.filter((d) => String(d.division || '') === defaultDivisionId)
-        : depList;
-      const defaultDeptId = visibleDepts?.[0]?._id ? String(visibleDepts[0]._id) : '';
-      setSelectedDepartmentId((prev) => {
-        if (prev && depList.some((d) => String(d._id) === String(prev))) return prev;
-        return defaultDeptId || '';
-      });
-
-      const visibleTeams = defaultDeptId
-        ? teamList.filter((t) => String(t.department || '') === defaultDeptId)
-        : teamList;
-      const defaultTeamId = visibleTeams?.[0]?._id ? String(visibleTeams[0]._id) : '';
-      setSelectedTeamId((prev) => {
-        if (prev && teamList.some((t) => String(t._id) === String(prev))) return prev;
-        return defaultTeamId || '';
-      });
-    } catch {
-      setWorkspaceStructure([]);
-      setSelectedBranchId('');
-      setSelectedDivisionId('');
-      await loadDepartments(orgId);
-    }
-  };
-
-  const loadTaskWorkspaceScope = async (orgId) => {
-    if (!orgId) {
-      setTaskWorkspaceScope(null);
-      return;
-    }
-    try {
-      const payload = await organizationAPI.getTaskWorkspaceScope(orgId);
-      const body = unwrapData(payload);
-      const data = body?.data ?? body;
-      setTaskWorkspaceScope(data && typeof data === 'object' ? data : null);
-    } catch {
-      setTaskWorkspaceScope({
-        visibility: 'self',
-        canCreateTask: false,
-        canUseAiTask: false,
-        assignableUserIds: [],
-      });
-    }
-  };
-
-  const loadChannelPermissions = async (orgId) => {
-    if (!orgId) return;
-    try {
-      const payload = await organizationAPI.getAccessibleChannelIds(orgId);
-      const body = unwrapData(payload);
-      const data = body?.data ?? body;
-      setChannelPermissionMatrix(data?.permissionsByChannelId || {});
-      const scopedDivs = Array.isArray(data?.scope?.scopedDivisionIds)
-        ? data.scope.scopedDivisionIds.map(String)
-        : [];
-      const scopedDepts = Array.isArray(data?.scope?.scopedDepartmentIds)
-        ? data.scope.scopedDepartmentIds.map(String)
-        : [];
-      const scopedTeams = Array.isArray(data?.scope?.scopedTeamIds)
-        ? data.scope.scopedTeamIds.map(String)
-        : [];
-      setMembershipScope({
-        branchId: data?.scope?.branchId || null,
-        divisionId: data?.scope?.divisionId || null,
-        departmentId: data?.scope?.departmentId || null,
-        teamId: data?.scope?.teamId || null,
-        canSeeAllStructure: Boolean(data?.scope?.canSeeAllStructure),
-        scopedDivisionIds: scopedDivs,
-        scopedDepartmentIds: scopedDepts,
-        scopedTeamIds: scopedTeams,
-      });
-      if (data?.scope?.branchId) setSelectedBranchId(String(data.scope.branchId));
-      const pickDivisionId =
-        data?.scope?.divisionId ||
-        (scopedDivs.length === 1 ? scopedDivs[0] : '') ||
-        '';
-      const pickDepartmentId =
-        data?.scope?.departmentId ||
-        (scopedDepts.length === 1 ? scopedDepts[0] : '') ||
-        '';
-      if (pickDepartmentId && !pickDivisionId && findBranchAndDivisionForDepartment?.get) {
-        const loc = findBranchAndDivisionForDepartment.get(String(pickDepartmentId));
-        if (loc?.branchId) setSelectedBranchId(String(loc.branchId));
-        if (loc?.divisionId) setSelectedDivisionId(String(loc.divisionId));
-      }
-      if (pickDivisionId) setSelectedDivisionId(String(pickDivisionId));
-      if (pickDepartmentId) setSelectedDepartmentId(String(pickDepartmentId));
-      if (data?.scope?.teamId) setSelectedTeamId(String(data.scope.teamId));
-      else if (scopedTeams.length === 1) setSelectedTeamId(String(scopedTeams[0]));
-    } catch {
-      setChannelPermissionMatrix({});
-      setMembershipScope({
-        branchId: null,
-        divisionId: null,
-        departmentId: null,
-        teamId: null,
-        canSeeAllStructure: false,
-        scopedDivisionIds: [],
-        scopedDepartmentIds: [],
-        scopedTeamIds: [],
-      });
     }
   };
 
@@ -768,6 +919,355 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
 
     return departmentIdToBranchAndDivision;
   }, [workspaceStructure]);
+
+  const reloadOrgShell = useCallback(
+    (orgId) => {
+      const id = orgId != null && orgId !== '' ? String(orgId) : '';
+      if (!id) return Promise.resolve();
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.org.myProfileAll(id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.org.structureAll(id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.org.accessibleChannels(id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.org.taskWorkspaceScope(id) }),
+      ]);
+    },
+    [queryClient]
+  );
+
+  const lastShellAppliedRef = useRef('');
+
+  const applyOrgShell = useCallback((shell) => {
+    if (!shell || typeof shell !== 'object') return;
+
+    const struct = shell.structureSummary || {};
+    const branches = Array.isArray(struct?.branches) ? struct.branches : [];
+    setWorkspaceStructure(branches);
+
+    const depList = [];
+    const teamList = [];
+    const seenDeptIds = new Set();
+    const seenTeamIds = new Set();
+    const departmentIdToBranchAndDivision = new Map();
+    for (const branch of branches) {
+      const branchId = branch?._id ? String(branch._id) : '';
+      for (const division of branch?.divisions || []) {
+        const divisionId = division?._id ? String(division._id) : '';
+        for (const department of division?.departments || []) {
+          if (department?.isSynthetic) continue;
+          const deptId = department?._id ? String(department._id) : '';
+          if (!deptId || seenDeptIds.has(deptId)) continue;
+          seenDeptIds.add(deptId);
+          depList.push(department);
+          departmentIdToBranchAndDivision.set(deptId, { branchId, divisionId });
+          for (const team of department?.teams || []) {
+            if (team?.isSynthetic) continue;
+            const teamId = team?._id ? String(team._id) : '';
+            if (!teamId || seenTeamIds.has(teamId)) continue;
+            seenTeamIds.add(teamId);
+            teamList.push(team);
+          }
+        }
+      }
+    }
+    setDepartments(depList);
+    setTeams(teamList);
+    setSelectedBranchId((prev) => (prev ? prev : branches?.[0]?._id ? String(branches[0]._id) : ''));
+
+    const access = shell.access || {};
+    const scope = access.scope || {};
+    setChannelPermissionMatrix(access.permissionsByChannelId || {});
+    setProjectChannels(Array.isArray(access.projectChannels) ? access.projectChannels : []);
+    const scopedDivs = Array.isArray(scope.scopedDivisionIds)
+      ? scope.scopedDivisionIds.map(String)
+      : [];
+    const scopedDepts = Array.isArray(scope.scopedDepartmentIds)
+      ? scope.scopedDepartmentIds.map(String)
+      : [];
+    const scopedTeams = Array.isArray(scope.scopedTeamIds)
+      ? scope.scopedTeamIds.map(String)
+      : [];
+    setMembershipScope({
+      branchId: scope.branchId || null,
+      divisionId: scope.divisionId || null,
+      departmentId: scope.departmentId || null,
+      teamId: scope.teamId || null,
+      canSeeAllStructure: Boolean(scope.canSeeAllStructure),
+      structureMode: String(scope.structureMode || 'none'),
+      scopedDivisionIds: scopedDivs,
+      scopedDepartmentIds: scopedDepts,
+      scopedTeamIds: scopedTeams,
+    });
+    if (scope.branchId) setSelectedBranchId(String(scope.branchId));
+    const pickDivisionId =
+      scope.divisionId || (scopedDivs.length === 1 ? scopedDivs[0] : '') || '';
+    const pickDepartmentId =
+      scope.departmentId || (scopedDepts.length === 1 ? scopedDepts[0] : '') || '';
+    if (pickDepartmentId && !pickDivisionId) {
+      const loc = departmentIdToBranchAndDivision.get(String(pickDepartmentId));
+      if (loc?.branchId) setSelectedBranchId(String(loc.branchId));
+      if (loc?.divisionId) setSelectedDivisionId(String(loc.divisionId));
+    }
+    if (pickDivisionId) setSelectedDivisionId(String(pickDivisionId));
+    const shouldHoldForTeamHub =
+      suiteLayout &&
+      (suiteMode === 'communicate' || suiteMode === 'collaborate') &&
+      !workspaceTabProp;
+    // F5 / deep-link: URL có departmentId mà không có teamId → giữ workspace phòng, không auto nhảy team.
+    const preferDepartmentWorkspace =
+      suiteLayout && Boolean(departmentIdFromQuery) && !teamIdFromQuery;
+    const preferTeamFromQuery =
+      suiteLayout && Boolean(teamIdFromQuery);
+    setSelectedDepartmentId((prev) => {
+      if (preferDepartmentWorkspace || preferTeamFromQuery) {
+        const fromQuery = departmentIdFromQuery
+          ? String(departmentIdFromQuery)
+          : '';
+        if (fromQuery && depList.some((d) => String(d._id) === fromQuery)) return fromQuery;
+      }
+      if (shouldHoldForTeamHub) {
+        if (prev && depList.some((d) => String(d._id) === String(prev))) return prev;
+        return '';
+      }
+      if (pickDepartmentId) return String(pickDepartmentId);
+      return prev;
+    });
+    if (preferDepartmentWorkspace) {
+      setDepartmentWorkspaceActive(true);
+    } else if (preferTeamFromQuery) {
+      setDepartmentWorkspaceActive(false);
+    }
+    const scopedTeamId = scope.teamId
+      ? String(scope.teamId)
+      : scopedTeams.length === 1
+        ? String(scopedTeams[0])
+        : '';
+    setSelectedTeamId((prev) => {
+      if (preferDepartmentWorkspace) return '';
+      if (preferTeamFromQuery) {
+        const qTeam = String(teamIdFromQuery);
+        if (teamList.some((team) => String(team?._id || team?.id || '') === qTeam)) return qTeam;
+      }
+      const prevStillVisible =
+        prev && teamList.some((team) => String(team?._id || team?.id || '') === String(prev));
+      if (prevStillVisible) return prev;
+      if (shouldHoldForTeamHub) return '';
+      return scopedTeamId;
+    });
+
+    const taskScope = shell.taskWorkspaceScope;
+    const shellMyRole = String(shell?.organization?.myRole || '').trim();
+    if (taskScope && typeof taskScope === 'object') {
+      const enriched =
+        taskScope.membershipRole || !shellMyRole
+          ? taskScope
+          : { ...taskScope, membershipRole: shellMyRole };
+      setTaskWorkspaceScope(enriched);
+    } else {
+      setTaskWorkspaceScope(null);
+    }
+
+    if (shellMyRole && shell?.organization?.id) {
+      const oid = String(shell.organization.id);
+      queryClient.setQueryData(queryKeys.organizations.my(), (prev) => {
+        if (!Array.isArray(prev)) return prev;
+        let changed = false;
+        const next = prev.map((org) => {
+          const id = String(org?._id || org?.id || '');
+          if (id !== oid) return org;
+          if (String(org?.myRole || org?.role || '') === shellMyRole) return org;
+          changed = true;
+          return { ...org, myRole: shellMyRole, role: org?.role || shellMyRole };
+        });
+        return changed ? next : prev;
+      });
+    }
+
+    const orgUnread = Number(shell?.badges?.notificationsUnreadOrg);
+    if (Number.isFinite(orgUnread) && shell?.organization?.id) {
+      const oid = String(shell.organization.id);
+      queryClient.setQueryData(
+        queryKeys.notifications.badge('organization', oid),
+        { unreadCount: Math.max(0, orgUnread) },
+        { updatedAt: Date.now() }
+      );
+    }
+  }, [
+    queryClient,
+    suiteLayout,
+    suiteMode,
+    workspaceTabProp,
+    departmentIdFromQuery,
+    teamIdFromQuery,
+  ]);
+
+  const orgResourcesEnabled = !authLoading && Boolean(selectedOrganizationId);
+  const profileQuery = useOrgMyProfile(selectedOrganizationId, {
+    enabled: orgResourcesEnabled,
+    include: 'organization',
+  });
+  const structureQuery = useOrgStructure(selectedOrganizationId, {
+    enabled: orgResourcesEnabled,
+    view: 'full',
+  });
+  const accessQuery = useOrgAccessibleChannels(selectedOrganizationId, {
+    enabled: orgResourcesEnabled,
+  });
+  const {
+    scope: taskScopeFromHook,
+    loading: taskScopeLoading,
+    isError: taskScopeIsError,
+    error: taskScopeError,
+  } = useTaskWorkspaceScope(selectedOrganizationId, {
+    enabled: orgResourcesEnabled,
+  });
+  const { unreadCount: orgBadgeUnread } = useNotificationBadge({
+    scope: 'organization',
+    organizationId: selectedOrganizationId,
+    enabled: orgResourcesEnabled,
+  });
+
+  const orgShellData = useMemo(() => {
+    if (!orgResourcesEnabled) return null;
+    if (!profileQuery.data && !structureQuery.data && !accessQuery.data) return null;
+    return toShellCompat({
+      profile: profileQuery.data || null,
+      structureFull: structureQuery.data || null,
+      access: accessQuery.data || null,
+      taskWorkspaceScope: taskScopeFromHook || null,
+      badges: { notificationsUnreadOrg: orgBadgeUnread },
+    });
+  }, [
+    orgResourcesEnabled,
+    profileQuery.data,
+    structureQuery.data,
+    accessQuery.data,
+    taskScopeFromHook,
+    orgBadgeUnread,
+  ]);
+
+  const orgShellError =
+    profileQuery.isError || structureQuery.isError || accessQuery.isError || taskScopeIsError;
+  const orgShellQueryError =
+    profileQuery.error || structureQuery.error || accessQuery.error || taskScopeError;
+  const orgShellFetching =
+    profileQuery.isFetching ||
+    structureQuery.isFetching ||
+    accessQuery.isFetching ||
+    taskScopeLoading;
+  const refetchOrgShell = useCallback(
+    () => reloadOrgShell(selectedOrganizationId),
+    [reloadOrgShell, selectedOrganizationId]
+  );
+
+  const memberAccessIncomplete = useMemo(() => {
+    if (!selectedOrganizationId || !orgShellData || orgShellError) return false;
+    if (orgShellData?.access?.memberReady === false) return true;
+    if (orgShellData?.access?.memberReady === true) return false;
+    return isOrgMemberAccessIncomplete(
+      orgShellData?.organization?.myRole,
+      orgShellData?.access?.scope
+    );
+  }, [selectedOrganizationId, orgShellData, orgShellError]);
+
+  const hasAuthToken = Boolean(getResolvedBearerToken());
+
+  const notificationsFetchEnabled =
+    !authLoading &&
+    isAuthenticated &&
+    hasAuthToken &&
+    Boolean(selectedOrganizationId) &&
+    workspaceTabView === 'notifications' &&
+    Boolean(orgShellData) &&
+    !orgShellError;
+
+  const orgChannelMessagesQuery = useOrgChannelMessages(
+    selectedChannelId,
+    selectedOrganizationId,
+    {
+      enabled: true &&
+        Boolean(selectedChannelId) &&
+        selectedChannel?.type !== 'voice',
+    }
+  );
+
+  const orgChannelMessagesErrorNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    if (!orgChannelMessagesQuery.isError) {
+      orgChannelMessagesErrorNotifiedRef.current = false;
+      return;
+    }
+    if (orgChannelMessagesErrorNotifiedRef.current) return;
+    orgChannelMessagesErrorNotifiedRef.current = true;
+    notifyError(
+      resolveApiErrorMessage(orgChannelMessagesQuery.error, {
+        t,
+        fallback: t('organizations.loadMessagesFail'),
+      })
+    );
+  }, [orgChannelMessagesQuery.isError, orgChannelMessagesQuery.error, t]);
+
+  const orgShellErrorNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    if (!orgShellError) {
+      orgShellErrorNotifiedRef.current = false;
+      return;
+    }
+    if (orgShellErrorNotifiedRef.current) return;
+    orgShellErrorNotifiedRef.current = true;
+    notifyError(
+      resolveApiErrorMessage(orgShellQueryError, {
+        t,
+        fallback: t('organizations.loadChannelsFail'),
+      })
+    );
+  }, [orgShellError, orgShellQueryError, t]);
+
+  useEffect(() => {
+    if (!selectedOrganizationId) {
+      lastShellAppliedRef.current = '';
+      setTaskWorkspaceScope(null);
+      return;
+    }
+    if (orgShellError) {
+      lastShellAppliedRef.current = '';
+      setWorkspaceStructure([]);
+      setSelectedBranchId('');
+      setSelectedDivisionId('');
+      setTaskWorkspaceScope({
+        visibility: 'self',
+        canCreateTask: false,
+        canUseAiTask: false,
+        assignableUserIds: [],
+      });
+      return;
+    }
+    if (!orgShellData) return;
+    const fingerprint = [
+      selectedOrganizationId,
+      orgShellData?.organization?.id,
+      orgShellData?.version,
+      orgShellData?.structureSummary?.branches?.length,
+      Object.keys(orgShellData?.access?.permissionsByChannelId || {}).length,
+    ].join(':');
+    if (lastShellAppliedRef.current === fingerprint) return;
+    lastShellAppliedRef.current = fingerprint;
+    applyOrgShell(orgShellData);
+  }, [
+    selectedOrganizationId,
+    orgShellData,
+    orgShellError,
+    applyOrgShell,
+  ]);
+
+  useEffect(() => {
+    if (!showTeamHub) return;
+    setSelectedChannelId('');
+    setWorkspaceSearchOpen(false);
+  }, [
+    showTeamHub,
+  ]);
 
   const handleSelectBranch = (branchId) => {
     setSelectedBranchId(branchId);
@@ -791,9 +1291,36 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     setSelectedDivisionId(divisionId);
 
     const division = hitBranch?.divisions?.find((d) => String(d._id) === String(divisionId));
-    const firstDept = division?.departments?.[0];
-    const deptId = firstDept?._id ? String(firstDept._id) : '';
+    const scopedInDivision = (membershipScope?.scopedDepartmentIds || [])
+      .map(String)
+      .filter((deptId) => {
+        const dept = departments.find((d) => String(d._id) === deptId);
+        return dept && String(dept.division || '') === String(divisionId);
+      });
+    const preferredDeptId =
+      membershipScope?.departmentId &&
+      scopedInDivision.includes(String(membershipScope.departmentId))
+        ? String(membershipScope.departmentId)
+        : scopedInDivision.length === 1
+          ? scopedInDivision[0]
+          : membershipScope?.departmentId &&
+              departments.some(
+                (d) =>
+                  String(d._id) === String(membershipScope.departmentId) &&
+                  String(d.division || '') === String(divisionId)
+              )
+            ? String(membershipScope.departmentId)
+            : '';
+    const deptId =
+      preferredDeptId ||
+      (division?.departments?.[0]?._id ? String(division.departments[0]._id) : '');
     setSelectedDepartmentId(deptId);
+    if (membershipScope?.teamId) {
+      const team = teams.find((t) => String(t._id) === String(membershipScope.teamId));
+      if (team && String(team.department || '') === deptId) {
+        setSelectedTeamId(String(membershipScope.teamId));
+      }
+    }
   };
 
   const isOrgStructureAdmin =
@@ -804,10 +1331,19 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const canManageChannelRoleAccess = ['owner', 'admin'].includes(
     String(selectedOrganization?.myRole || '').toLowerCase()
   );
+  const canManageWorkspaceStructure =
+    isOrgMembershipStructureAdmin(selectedOrganization?.myRole) ||
+    Boolean(membershipScope?.canSeeAllStructure);
+
+  const canCreateTeam = canActWithGrant(isFullAccess, hasGrant, RBAC_GRANT.TEAM_CREATE);
+  const canCreateDepartment = canActWithGrant(isFullAccess, hasGrant, RBAC_GRANT.DEPT_CREATE);
+  const canCreateDivision = canActWithGrant(isFullAccess, hasGrant, RBAC_GRANT.DIVISION_CREATE);
+  const canCreateChannel = canActWithGrant(isFullAccess, hasGrant, RBAC_GRANT.CHANNEL_CREATE);
+  const canUpdateTeam = !grantsLoading && canActWithGrant(false, hasGrant, RBAC_GRANT.TEAM_UPDATE);
 
   const canSelectTeam = useCallback(
     (teamId) => {
-      if (isOrgStructureAdmin) return true;
+      if (hasGrant('organization.structure.view') || hasGrant('organization.team.view')) return true;
       const id = String(teamId);
       if (membershipScope?.scopedTeamIds?.includes(id)) return true;
       return Object.entries(channelPermissionMatrix || {}).some(([channelId, perm]) => {
@@ -816,7 +1352,54 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         return Boolean(perm?.canSee || perm?.canRead);
       });
     },
-    [isOrgStructureAdmin, membershipScope?.scopedTeamIds, channels, channelPermissionMatrix]
+    [hasGrant, membershipScope?.scopedTeamIds, channels, channelPermissionMatrix]
+  );
+
+  const resolveTeamContext = useCallback(
+    (teamId, rawTeam = {}) => {
+      const id = String(teamId || rawTeam?._id || rawTeam?.id || '');
+      const context = {
+        branchId: rawTeam?.branchId ? String(rawTeam.branchId) : '',
+        divisionId: rawTeam?.divisionId ? String(rawTeam.divisionId) : '',
+        departmentId: rawTeam?.departmentId || rawTeam?.department
+          ? String(rawTeam.departmentId || rawTeam.department)
+          : '',
+      };
+
+      if (!id && context.departmentId) return context;
+      if (context.branchId && context.divisionId && context.departmentId) return context;
+
+      for (const branch of workspaceStructure || []) {
+        const branchId = String(branch?._id || branch?.id || '');
+        for (const division of branch?.divisions || []) {
+          const divisionId = String(division?._id || division?.id || '');
+          for (const department of division?.departments || []) {
+            const departmentId = String(department?._id || department?.id || '');
+            if (id && departmentId === id) {
+              return { branchId, divisionId, departmentId };
+            }
+            for (const team of department?.teams || []) {
+              const nestedTeamId = String(team?._id || team?.id || '');
+              if (id && nestedTeamId === id) {
+                return {
+                  branchId,
+                  divisionId,
+                  departmentId: String(team?.department || departmentId),
+                };
+              }
+            }
+          }
+        }
+      }
+
+      if (!context.departmentId) {
+        const flatTeam = teams.find((team) => String(team?._id || team?.id || '') === id);
+        if (flatTeam?.department) context.departmentId = String(flatTeam.department);
+      }
+
+      return context;
+    },
+    [teams, workspaceStructure]
   );
 
   const canSelectDepartment = useCallback(
@@ -847,13 +1430,159 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     ]
   );
 
+  const hubDepartments = useMemo(
+    () => departments.filter((department) => canSelectDepartment(department._id || department.id)),
+    [departments, canSelectDepartment]
+  );
+
+  const memberDepartmentIds = useMemo(() => {
+    const fromScope = Array.isArray(membershipScope?.scopedDepartmentIds)
+      ? membershipScope.scopedDepartmentIds.map(String).filter(Boolean)
+      : [];
+    if (fromScope.length) return fromScope;
+    return hubDepartments.map((d) => String(d._id || d.id || '')).filter(Boolean);
+  }, [membershipScope?.scopedDepartmentIds, hubDepartments]);
+
+  const memberDepartmentChannelIds = useMemo(() => {
+    const ids = new Set();
+    for (const deptId of memberDepartmentIds) {
+      for (const ch of channelsForDepartment(channels, deptId)) {
+        const id = String(ch._id || ch.id || '').trim();
+        if (id) ids.add(id);
+      }
+      // Kênh announcement/chat trong phòng (kể cả khi type khác) — theo department field
+      for (const ch of channels || []) {
+        if (String(ch.department || '') !== String(deptId)) continue;
+        if (String(ch.team || '')) continue;
+        const id = String(ch._id || ch.id || '').trim();
+        if (id) ids.add(id);
+      }
+    }
+    return Array.from(ids);
+  }, [memberDepartmentIds, channels]);
+
+  const orgHubNeedsDepartmentStep = hubDepartments.length > 0;
+  /** Chỉ «Không gian công ty» — phòng ban; không gộp dự án. */
+  const showDepartmentHub = Boolean(
+    showTeamHub && !selectedDepartmentId && orgHubNeedsDepartmentStep
+  );
+
   const handleSelectTeam = (teamId) => {
     if (!canSelectTeam(teamId)) return;
+    const context = resolveTeamContext(teamId);
+    if (context.branchId) setSelectedBranchId(context.branchId);
+    if (context.divisionId) setSelectedDivisionId(context.divisionId);
+    if (context.departmentId) setSelectedDepartmentId(context.departmentId);
     setSelectedTeamId(String(teamId));
   };
 
-  const handleSelectDepartment = (deptId) => {
+  const handleTeamModuleClick = useCallback(
+    (teamId, module, rawTeam = {}) => {
+      if (!teamId || !canSelectTeam(teamId)) return;
+      const teamIdString = String(teamId);
+      const context = resolveTeamContext(teamIdString, rawTeam);
+      if (context.branchId) setSelectedBranchId(context.branchId);
+      if (context.divisionId) setSelectedDivisionId(context.divisionId);
+      if (context.departmentId) setSelectedDepartmentId(context.departmentId);
+      setSelectedTeamId(teamIdString);
+      setDepartmentWorkspaceActive(false);
+
+      const mod = String(module || 'chat').toLowerCase();
+      const orgId = selectedOrganizationId ? String(selectedOrganizationId) : '';
+      const deptId = context.departmentId ? String(context.departmentId) : '';
+
+      if (mod === 'tasks') {
+        setWorkspaceTabView('tasks');
+        setSelectedChannelId('');
+        if (orgId) {
+          navigate(
+            buildCompanyModulePath({
+              orgId,
+              departmentId: deptId,
+              teamId: teamIdString,
+              module: 'tasks',
+              pathname: location.pathname,
+            })
+          );
+        }
+        return;
+      }
+      if (mod === 'documents') {
+        setWorkspaceTabView('documents');
+        setSelectedChannelId('');
+        if (orgId) {
+          navigate(
+            buildCompanyModulePath({
+              orgId,
+              departmentId: deptId,
+              teamId: teamIdString,
+              module: 'documents',
+              pathname: location.pathname,
+            })
+          );
+        }
+        return;
+      }
+      if (mod === 'voice') {
+        const voiceCh = (Array.isArray(channels) ? channels : []).find(
+          (ch) =>
+            String(ch.type || '').toLowerCase() === 'voice' &&
+            String(ch.team || '') === teamIdString
+        );
+        const voiceId = voiceCh?._id ? String(voiceCh._id) : '';
+        if (voiceId) setSelectedChannelId(voiceId);
+        setWorkspaceTabView('chat');
+        if (orgId) {
+          navigate(
+            buildCompanyModulePath({
+              orgId,
+              departmentId: deptId,
+              teamId: teamIdString,
+              module: 'voice',
+              channelId: voiceId,
+              pathname: location.pathname,
+            })
+          );
+        }
+        return;
+      }
+      const textCh = preferDefaultTextChannelId(
+        channels,
+        teamIdString,
+        channelPermissionMatrix,
+        context.departmentId
+      );
+      const chatChannelId = textCh ? String(textCh) : '';
+      if (chatChannelId) setSelectedChannelId(chatChannelId);
+      setWorkspaceTabView('chat');
+      if (orgId) {
+        navigate(
+          buildCompanyModulePath({
+            orgId,
+            departmentId: deptId,
+            teamId: teamIdString,
+            module: 'chat',
+            channelId: chatChannelId,
+            pathname: location.pathname,
+          })
+        );
+      }
+    },
+    [
+      selectedOrganizationId,
+      navigate,
+      canSelectTeam,
+      resolveTeamContext,
+      channels,
+      channelPermissionMatrix,
+      location.pathname,
+    ]
+  );
+
+  const handleSelectDepartment = (deptId, options = {}) => {
+    const { workspace = false } = options;
     if (!canSelectDepartment(deptId)) return;
+    setDepartmentWorkspaceActive(Boolean(workspace));
     setSelectedDepartmentId(deptId);
     if (!findBranchAndDivisionForDepartment) return;
     const hit = findBranchAndDivisionForDepartment.get(String(deptId));
@@ -862,16 +1591,230 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     setSelectedDivisionId(hit.divisionId);
   };
 
+  const handleBackFromDepartmentHub = useCallback(() => {
+    setSelectedDepartmentId('');
+    setDepartmentWorkspaceActive(false);
+  }, []);
+
+  const handleBackFromDepartmentWorkspace = useCallback(() => {
+    setDepartmentWorkspaceActive(false);
+    setSelectedChannelId('');
+    setSelectedDepartmentId('');
+    setWorkspaceTabView('announcement');
+  }, []);
+
+  const handleBackFromSubView = useCallback(() => {
+    if (departmentWorkspaceActive) {
+      handleBackFromDepartmentWorkspace();
+      return;
+    }
+    setSelectedTeamId('');
+  }, [departmentWorkspaceActive, handleBackFromDepartmentWorkspace]);
+
+  const handleDepartmentModuleClick = useCallback(
+    async (departmentId, module) => {
+      if (!canSelectDepartment(departmentId)) return;
+      const deptId = String(departmentId);
+      setSelectedTeamId('');
+      handleSelectDepartment(deptId, { workspace: true });
+
+      const mod = String(module || 'announcement').toLowerCase();
+      const orgId = selectedOrganizationId ? String(selectedOrganizationId) : '';
+
+      const syncWorkspaceUrl = (tab, channelId = '') => {
+        if (!orgId || suiteMode !== 'collaborate') return;
+        navigate(
+          buildCompanyModulePath({
+            orgId,
+            departmentId: deptId,
+            module: tab,
+            tab,
+            channelId,
+            pathname: location.pathname,
+            documentsInWorkspace: tab === 'documents',
+          }),
+          { replace: true }
+        );
+      };
+
+      if (mod === 'tasks') {
+        setWorkspaceTabView('tasks');
+        setSelectedChannelId('');
+        if (orgId) {
+          navigate(
+            buildCompanyModulePath({
+              orgId,
+              departmentId: deptId,
+              module: 'tasks',
+              pathname: location.pathname,
+            })
+          );
+        }
+        return;
+      }
+
+      if (mod === 'members' || mod === 'calendar' || mod === 'meetings') {
+        setWorkspaceTabView(mod);
+        setSelectedChannelId('');
+        syncWorkspaceUrl(mod);
+        return;
+      }
+      if (mod === 'documents') {
+        setWorkspaceTabView('documents');
+        setSelectedChannelId('');
+        // Giữ context phòng trong workspaces (không nhảy /documents cấp org)
+        syncWorkspaceUrl('documents');
+        return;
+      }
+
+      if (mod === 'voice') {
+        setWorkspaceTabView('announcement');
+        let voiceId = resolveDeptVoiceChannelId(channels, deptId, channelPermissionMatrix);
+        if (!voiceId) {
+          const existing = findDeptChannelByType(channels, deptId, 'voice');
+          voiceId = existing?._id ? String(existing._id) : '';
+        }
+        if (voiceId) setSelectedChannelId(voiceId);
+        syncWorkspaceUrl('announcement', voiceId || '');
+        return;
+      }
+
+      // announcement / chat — ở lại Collaborate workspaces
+      setWorkspaceTabView('announcement');
+      let channelId = '';
+
+      const ensureDeptAnnouncement = async () => {
+        if (!orgId) return '';
+        const existing = findDeptChannelByType(channels, deptId, 'announcement');
+        if (existing?._id) return String(existing._id);
+        let id = resolveDeptAnnouncementChannelId(channels, deptId, channelPermissionMatrix);
+        if (id) return id;
+        try {
+          await organizationAPI.createChannelByScope(orgId, {
+            level: 'department',
+            departmentId: deptId,
+            type: 'announcement',
+            name: 'announcements',
+          });
+          await reloadOrgShell(orgId);
+          const payload = await organizationAPI.getChannels(orgId, deptId);
+          const list = unwrapData(payload);
+          const merged = mergeChannelsById(
+            Array.isArray(list) ? list : [],
+            channels
+          );
+          setChannels(merged);
+          const after = findDeptChannelByType(merged, deptId, 'announcement');
+          if (after?._id) return String(after._id);
+          id = resolveDeptAnnouncementChannelId(merged, deptId, channelPermissionMatrix);
+        } catch (error) {
+          notifyError(
+            resolveApiErrorMessage(error, {
+              t,
+              fallback: t('organizations.loadChannelsFail'),
+            })
+          );
+        }
+        return id;
+      };
+
+      channelId = await ensureDeptAnnouncement();
+      if (channelId) setSelectedChannelId(channelId);
+      syncWorkspaceUrl('announcement', channelId || '');
+    },
+    [
+      canSelectDepartment,
+      handleSelectDepartment,
+      selectedOrganizationId,
+      channels,
+      channelPermissionMatrix,
+      navigate,
+      reloadOrgShell,
+      suiteMode,
+      t,
+      location.pathname,
+    ]
+  );
+
+  const handleHubCardModuleClick = useCallback(
+    (id, module, raw = {}) => {
+      handleTeamModuleClick(id, module, raw);
+    },
+    [handleTeamModuleClick]
+  );
+
   const handleSelectChannel = (channelId) => {
-    const perm = channelPermissionMatrix?.[String(channelId)] || {};
-    if (!(perm?.canSee || perm?.canRead)) return;
-    setSelectedChannelId(channelId);
+    const id = String(channelId || '').trim();
+    if (!id) return;
+    const matrix = channelPermissionMatrix || {};
+    const matrixReady = Object.keys(matrix).length > 0;
+    const perm = matrix[id];
+    // Chỉ chặn khi matrix đã có entry và explicit deny — tránh click «chết» khi matrix trống/thiếu key.
+    if (matrixReady && perm && !(perm.canSee || perm.canRead)) {
+      return;
+    }
+    setSelectedChannelId(id);
+    // Collaborate dept workspace: kênh phòng = announcement; team/communicate = chat.
+    const nextTab =
+      suiteMode === 'collaborate' && departmentWorkspaceActive && !selectedTeamId
+        ? 'announcement'
+        : 'chat';
+    setWorkspaceTabView(nextTab);
+    if (!selectedOrganizationId) return;
+    if (suiteMode === 'collaborate') {
+      const orgId = String(selectedOrganizationId);
+      const deptId =
+        selectedDepartmentId && !selectedTeamId ? String(selectedDepartmentId) : '';
+      navigate(
+        buildCompanyModulePath({
+          orgId,
+          departmentId: deptId || selectedDepartmentId || '',
+          teamId: selectedTeamId ? String(selectedTeamId) : '',
+          module: nextTab,
+          tab: nextTab,
+          channelId: id,
+          pathname: location.pathname,
+        }),
+        { replace: true }
+      );
+      return;
+    }
+    navigate(
+      buildCommunicateChannelsPath(String(selectedOrganizationId), {
+        departmentId: selectedDepartmentId && !selectedTeamId ? selectedDepartmentId : '',
+        channelId: id,
+      })
+    );
   };
 
   const handleOpenChannelSettings = (channel) => {
     if (!channel?._id) return;
     setChannelSettingsChannel(channel);
     setChannelSettingsOpen(true);
+  };
+
+  const handleDeleteWorkspaceChannel = async (channel) => {
+    if (!channel?._id || !selectedOrganizationId) return;
+    if (isProtectedDefaultChannel(channel)) {
+      notifyError(t('organizations.deleteChannelProtected'));
+      throw new Error('protected');
+    }
+    await organizationAPI.deleteChannelByScope(selectedOrganizationId, String(channel._id));
+    notifySuccess(t('organizations.deleteChannelOk'));
+    const deletedId = String(channel._id);
+    if (String(selectedChannelId) === deletedId) {
+      setSelectedChannelId('');
+    }
+    setChannelSettingsOpen(false);
+    setChannelSettingsChannel(null);
+    await reloadOrgShell(selectedOrganizationId);
+    if (selectedDepartmentId) {
+      await loadChannels(
+        selectedOrganizationId,
+        selectedDepartmentId,
+        departmentWorkspaceActive ? '' : selectedTeamId
+      );
+    }
   };
 
   const handleOpenDivisionSettings = (division) => {
@@ -901,7 +1844,15 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     try {
       const payload = await organizationAPI.getDepartments(orgId);
       const list = unwrapData(payload);
-      const normalized = Array.isArray(list) ? list : [];
+      const raw = Array.isArray(list) ? list : [];
+      const seen = new Set();
+      const normalized = raw.filter((department) => {
+        if (department?.isSynthetic) return false;
+        const id = String(department?._id || department?.id || '').trim();
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
       setDepartments(normalized);
       setTeams([]);
       setSelectedTeamId('');
@@ -935,14 +1886,27 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       const divisionId = divisionIdHint || selectedDivisionId || '';
       const divisionExtras = divisionChannelsFromStructure(workspaceStructure, divisionId);
       const merged = mergeChannelsById(normalized, divisionExtras);
+      const deptOnlyPick = Boolean(departmentWorkspaceActive && deptId && !teamIdHint);
       setChannels(merged);
       setSelectedChannelId((prev) => {
-        if (prev && merged.some((item) => String(item._id) === String(prev))) {
+        const prevChannel = merged.find((item) => String(item._id) === String(prev));
+        if (prevChannel) {
+          const isDeptOnly =
+            !String(prevChannel.team || '') &&
+            String(prevChannel.department || '') === String(deptId);
+          const teamOk = teamIdHint && String(prevChannel.team || '') === String(teamIdHint);
+          const scopeOk = deptOnlyPick ? isDeptOnly : teamIdHint ? teamOk || isDeptOnly : true;
           const readable = Boolean(channelPermissionMatrix?.[String(prev)]?.canRead);
           const matrixReady = Object.keys(channelPermissionMatrix || {}).length > 0;
-          if (!matrixReady || readable) return prev;
+          if (scopeOk && (!matrixReady || readable)) return prev;
         }
-        return preferDefaultTextChannelId(merged, teamIdHint, channelPermissionMatrix);
+        return preferDefaultTextChannelId(
+          merged,
+          teamIdHint,
+          channelPermissionMatrix,
+          deptId,
+          deptOnlyPick
+        );
       });
     } catch (error) {
       setChannels([]);
@@ -953,7 +1917,8 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     }
   };
 
-  const loadTeams = async (orgId, deptId) => {
+  const loadTeams = async (orgId, deptId, options = {}) => {
+    const { autoSelect = true } = options;
     if (!orgId || !deptId) {
       setTeams([]);
       setSelectedTeamId('');
@@ -964,6 +1929,12 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       const list = unwrapData(payload);
       const normalized = Array.isArray(list) ? list : [];
       setTeams(normalized);
+      if (!autoSelect) {
+        setSelectedTeamId((prev) =>
+          prev && normalized.some((item) => String(item._id) === String(prev)) ? prev : ''
+        );
+        return '';
+      }
       let nextTeamId = '';
       setSelectedTeamId((prev) => {
         if (prev && normalized.some((item) => String(item._id) === String(prev))) {
@@ -982,6 +1953,20 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   };
 
   const currentUserId = user?.userId || user?._id || user?.id;
+
+  const assignedTasksCount = useMemo(() => {
+    const uid = String(currentUserId || '').trim();
+    if (!uid) return 0;
+    const done = new Set(['done', 'completed', 'cancelled', 'canceled', 'closed']);
+    return (workspaceTasks || []).filter((task) => {
+      const assignee = String(
+        task?.assigneeId || task?.assignee?._id || task?.assignee || ''
+      ).trim();
+      if (assignee !== uid) return false;
+      const st = String(task?.status || '').toLowerCase();
+      return !done.has(st);
+    }).length;
+  }, [workspaceTasks, currentUserId]);
 
   const fetchSenderProfile = useCallback(async (uid) => {
     const res = await userService.getProfile(uid);
@@ -1016,36 +2001,6 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     [chatContacts, user, currentUserId, fetchSenderProfile]
   );
 
-  const loadMessages = async (channelId) => {
-    if (!channelId) {
-      setMessages([]);
-      return;
-    }
-    setLoadingMessages(true);
-    try {
-      const payload = await api.get('/messages', {
-        params: {
-          roomId: channelId,
-          limit: 100,
-          ...(selectedOrganizationId ? { organizationId: selectedOrganizationId } : {}),
-        },
-        skipPermissionDeniedToast: true,
-      });
-      const data = unwrapData(payload);
-      const list = Array.isArray(data?.messages) ? data.messages : Array.isArray(data) ? data : [];
-      // Sắp xếp cũ -> mới để hiển thị tự nhiên trong màn chat
-      list.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
-      setMessages(await enrichChannelMessages(list));
-    } catch (error) {
-      setMessages([]);
-      if (error?.status !== 403) {
-        notifyError(t('organizations.loadMessagesFail'));
-      }
-    } finally {
-      setLoadingMessages(false);
-    }
-  };
-
   const loadVoiceRoomMessages = async (channelId) => {
     if (!channelId) {
       setVoiceRoomMessages([]);
@@ -1055,7 +2010,8 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       const payload = await api.get('/messages', {
         params: {
           roomId: channelId,
-          limit: 100,
+          limit: 50,
+          fields: 'summary',
           ...(selectedOrganizationId ? { organizationId: selectedOrganizationId } : {}),
         },
         skipPermissionDeniedToast: true,
@@ -1069,14 +2025,18 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     }
   };
 
-  const loadWorkspaceTasks = async (organizationId) => {
+  const loadWorkspaceTasks = useCallback(async (organizationId, departmentId = '') => {
     if (!organizationId) {
       setWorkspaceTasks([]);
       return;
     }
+    const deptId = String(departmentId || '').trim();
     setLoadingWorkspaceTasks(true);
     try {
-      const payload = await taskAPI.getTasks({ organizationId });
+      const payload = await taskAPI.getTasks({
+        organizationId,
+        ...(deptId ? { departmentId: deptId } : {}),
+      });
       const body = payload?.data ?? payload;
       const inner = body?.data ?? body;
       const list = Array.isArray(inner?.tasks) ? inner.tasks : Array.isArray(inner) ? inner : [];
@@ -1086,31 +2046,98 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     } finally {
       setLoadingWorkspaceTasks(false);
     }
-  };
+  }, []);
 
-  const openWorkspaceNotifications = async () => {
-    if (!selectedOrganizationId) return;
-    setWorkspaceNotificationsOpen(true);
-    setLoadingWorkspaceNotifications(true);
-    try {
-      const response = await api.get('/notifications', {
-        params: {
-          scope: 'organization',
-          organizationId: selectedOrganizationId,
-          limit: 50,
-        },
-      });
-      const body = response?.data ?? response;
-      const inner = body?.data ?? body;
-      const list = Array.isArray(inner?.notifications) ? inner.notifications : [];
-      setWorkspaceNotifications(list.map(parseNotificationData));
-    } catch (error) {
-      setWorkspaceNotifications([]);
-      notifyError(error?.response?.data?.message || t('notifications.loadFail'));
-    } finally {
-      setLoadingWorkspaceNotifications(false);
-    }
-  };
+  /** Cùng pattern taskAPI.getTasks — gọi trực tiếp khi có orgId + JWT (không React Query enabled). */
+  const loadWorkspaceDocuments = useCallback(
+    async (organizationId, scope = {}) => {
+      const orgId = String(organizationId || '').trim();
+      const deptId = String(scope.departmentId || '').trim();
+      const tid = String(scope.teamId || '').trim();
+      if (!orgId) {
+        setWorkspaceDocFiles([]);
+        setWorkspaceDocumentsError('');
+        return;
+      }
+      if (!getResolvedBearerToken()) {
+        setWorkspaceDocFiles([]);
+        setWorkspaceDocumentsError(t('documents.orgLoadError'));
+        setLoadingWorkspaceDocuments(false);
+        return;
+      }
+      setLoadingWorkspaceDocuments(true);
+      setWorkspaceDocumentsError('');
+      try {
+        const overview = await fetchOrganizationDocumentsOverview(orgId, {
+          departmentId: deptId,
+          teamId: tid,
+        });
+        const channelFiles = buildOrgFilesFromOverview(overview, t, locale);
+
+        // Fan-out project files chỉ khi org-wide; trong dept/team scope bỏ qua (file project không gắn dept).
+        let projectFiles = [];
+        if (!deptId) {
+          try {
+            const listRes = await projectAPI.list({ organizationId: orgId });
+            const projects =
+              listRes?.data?.projects ?? listRes?.projects ?? listRes?.data ?? listRes ?? [];
+            const active = (Array.isArray(projects) ? projects : [])
+              .filter((p) => {
+                const st = String(p?.status || '').toLowerCase();
+                return p?.isActive !== false && st !== 'closed' && st !== 'archived';
+              })
+              .slice(0, 12);
+            const fileBatches = await Promise.all(
+              active.map(async (p) => {
+                const projectId = String(p?.projectId || p?._id || '').trim();
+                if (!projectId) return [];
+                try {
+                  const res = await projectAPI.getFiles(projectId);
+                  const rows = res?.data?.data ?? res?.data ?? res ?? [];
+                  return (Array.isArray(rows) ? rows : []).map((f, idx) => ({
+                    id: `proj-${projectId}-${f.documentId || f.url || idx}`,
+                    source: 'project',
+                    name: String(f.name || t('documents.orgUntitledFile')),
+                    size: '-',
+                    sizeBytes: 0,
+                    typeLabel: '📄',
+                    category: 'library',
+                    categoryLabel: '',
+                    channelName: String(p.title || p.name || t('workspace.activeProjects')),
+                    departmentId: '',
+                    projectId,
+                    roomId: '',
+                    url: String(f.url || '').trim(),
+                    messageType: 'file',
+                    modified: '',
+                    owner: t('documents.orgMemberFallback'),
+                    raw: f,
+                  }));
+                } catch {
+                  return [];
+                }
+              })
+            );
+            projectFiles = fileBatches.flat();
+          } catch {
+            projectFiles = [];
+          }
+        }
+
+        const byId = new Map();
+        for (const f of [...channelFiles, ...projectFiles]) {
+          if (f?.id && !byId.has(f.id)) byId.set(f.id, f);
+        }
+        setWorkspaceDocFiles(Array.from(byId.values()));
+      } catch (err) {
+        setWorkspaceDocFiles([]);
+        setWorkspaceDocumentsError(resolveApiErrorMessage(err, t('documents.orgLoadError')));
+      } finally {
+        setLoadingWorkspaceDocuments(false);
+      }
+    },
+    [t, locale]
+  );
 
   const handleMoveWorkspaceTask = async (task, nextStatus) => {
     if (!task?._id || !selectedOrganizationId) return;
@@ -1166,106 +2193,15 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         );
       }
       // Luôn sync lại từ server để đảm bảo board dùng dữ liệu thật (owner/assignee/status chuẩn).
-      await loadWorkspaceTasks(selectedOrganizationId);
-      notifySuccess(t('tasks.toastCreated') || 'Task created');
+      await loadWorkspaceTasks(selectedOrganizationId, companyWorkspaceScope.departmentId);
+      notifySuccess(t('tasks.toastCreated'));
     } catch (error) {
       setWorkspaceTasks((prev) =>
         prev.filter((item) => String(item._id || item.id) !== optimisticId)
       );
-      notifyError(error?.response?.data?.message || error?.message || t('tasks.toastCreateFail'));
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('tasks.toastCreateFail') }));
       throw error;
     }
-  };
-
-  const handleCreateOrganization = async () => {
-    setCreateOrgName('');
-    setCreateWorkspaceSlug('');
-    setCreateWorkspaceType('company');
-    setCreateWorkspaceTeamSize('1-10');
-    setCreateWorkspaceIndustry('');
-    setCreateBranchCount(1);
-    setCreateDivisionPerBranch(1);
-    setCreateDepartmentPerDivision(2);
-    setCreateTeamPerDepartment(2);
-    setCreateBranchCountInput('1');
-    setCreateDivisionPerBranchInput('1');
-    setCreateDepartmentPerDivisionInput('2');
-    setCreateTeamPerDepartmentInput('2');
-    setCreateBranchNames(['']);
-    setCreateDivisionNames([['']]);
-    setCreateDepartmentNames([[['']]]);
-    setCreateTeamNames([[[['']]]]);
-    setCreateWorkspaceStep(1);
-    setCreateOrgModalOpen(true);
-  };
-
-  const handleSubmitCreateOrganization = async () => {
-    const normalizedName = String(createOrgName || '').trim();
-    const normalizedSlug = toWorkspaceSlug(createWorkspaceSlug || createOrgName);
-    if (!normalizedName) {
-      notifyError(t('organizations.orgNameRequired'));
-      return;
-    }
-    if (!normalizedSlug || normalizedSlug.length < 3) {
-      notifyError('Workspace slug phải có ít nhất 3 ký tự hợp lệ.');
-      return;
-    }
-
-    try {
-      const response = await organizationAPI.createWorkspace({
-        name: normalizedName,
-        slug: normalizedSlug,
-        type: createWorkspaceType,
-        teamSize: createWorkspaceTeamSize,
-        industry: String(createWorkspaceIndustry || '').trim(),
-        structureBlueprint: buildStructureBlueprint(),
-      });
-      const payload = unwrapData(response);
-      const created = payload?.data ?? payload;
-      notifySuccess(t('organizations.orgCreated'));
-      if (String(created?.provisioning?.structure?.status || '').toLowerCase() !== 'ready') {
-        notifySuccess('Workspace đang được khởi tạo cấu trúc nền. Bạn có thể sử dụng ngay trong lúc hệ thống hoàn tất.');
-      }
-      setCreateOrgModalOpen(false);
-      setCreateWorkspaceStep(1);
-      await loadOrganizations();
-      const createdSlug = String(created?.slug || normalizedSlug || '').trim();
-      if (createdSlug) {
-        navigate(`/w/${encodeURIComponent(createdSlug)}`);
-      }
-    } catch (error) {
-      const msg =
-        error?.response?.data?.message ||
-        error?.response?.data?.error ||
-        error?.message ||
-        t('organizations.orgCreateFail');
-      notifyError(typeof msg === 'string' ? msg : t('organizations.orgCreateFail'));
-    }
-  };
-
-  const updateStructureCountDraft = (rawValue, min, max, setInput, setValue) => {
-    if (rawValue === '') {
-      setInput('');
-      return;
-    }
-    if (!/^\d+$/.test(rawValue)) return;
-    const parsed = Number(rawValue);
-    const clamped = Math.min(max, Math.max(min, parsed));
-    setInput(String(clamped));
-    setValue(clamped);
-  };
-
-  const commitStructureCountDraft = (inputValue, fallbackValue, min, max, setInput, setValue) => {
-    const parsed = Number(inputValue);
-    const next = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallbackValue;
-    setInput(String(next));
-    setValue(next);
-  };
-
-  const adjustStructureCount = (currentValue, delta, min, max, setInput, setValue) => {
-    const next = Math.min(max, Math.max(min, Number(currentValue || min) + delta));
-    setInput(String(next));
-    setValue(next);
   };
 
   const handleJoinQuickInvite = async () => {
@@ -1285,9 +2221,9 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
           const qs = new URLSearchParams();
           if (data.organizationName) qs.set('name', data.organizationName);
           const q = qs.toString();
-          navigate(`/workspaces/join/${encodeURIComponent(orgId)}${q ? `?${q}` : ''}`);
+          navigate(`/collaborate/join/${encodeURIComponent(orgId)}${q ? `?${q}` : ''}`);
         } else {
-          notifySuccess(body?.message || 'Đã gửi đơn, vui lòng chờ quản trị viên xét duyệt');
+          notifySuccess(body?.message || t('organizations.applicationPending'));
         }
         setQuickInviteInput('');
         return;
@@ -1297,8 +2233,6 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       await Promise.all([
         loadOrganizations(),
         loadPendingInvitations(),
-        loadPendingJoinApplications(),
-        loadJoinApplicationsToReview(),
       ]);
     } catch (error) {
       notifyError(t('organizations.joinInviteFail'));
@@ -1308,126 +2242,188 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   };
 
   const handleCreateDepartment = async () => {
+    if (!canCreateDepartment) {
+      notifyError(t('adminOrg.grantDenied'));
+      return;
+    }
     if (!selectedOrganizationId) {
       notifyError(t('organizations.selectOrgFirst'));
       return;
     }
     if (!selectedDivisionId) {
-      notifyError('Vui lòng chọn khối trước khi tạo phòng ban');
+      notifyError(t('organizations.selectDivisionBeforeDept'));
       return;
     }
     setCreateDeptName('');
+    setStructureNameError('');
     setCreateDeptDivisionId(String(selectedDivisionId));
     setCreateDeptModalOpen(true);
   };
 
   const handleCreateDivision = async () => {
+    if (!canManageWorkspaceStructure) {
+      notifyError(t('taskBoard.createBoardDenied'));
+      return;
+    }
     if (!selectedOrganizationId) {
       notifyError(t('organizations.selectOrgFirst'));
       return;
     }
     if (!selectedBranchId) {
-      notifyError('Vui lòng chọn chi nhánh trước khi tạo khối');
+      notifyError(t('organizations.selectBranchBeforeDivision'));
       return;
     }
     setCreateDivisionName('');
+    setStructureNameError('');
     setCreateDivisionBranchId(String(selectedBranchId));
     setCreateDivisionModalOpen(true);
   };
 
-  const handleSubmitCreateDivision = async () => {
-    if (!createDivisionName?.trim()) {
-      notifyError('Tên khối là bắt buộc');
-      return;
-    }
-    if (!createDivisionBranchId) {
-      notifyError('Vui lòng chọn chi nhánh');
-      return;
-    }
+  const runStructureModalSubmit = async (kind, submit) => {
+    if (structureModalBusy) return;
+    setStructureModalBusy(kind);
     try {
-      await organizationAPI.createDivision(selectedOrganizationId, createDivisionBranchId, {
-        name: createDivisionName.trim(),
-      });
-      notifySuccess('Đã tạo khối');
-      setCreateDivisionModalOpen(false);
-      await loadStructure(selectedOrganizationId);
-    } catch {
-      notifyError('Không thể tạo khối');
+      await submit();
+    } finally {
+      setStructureModalBusy('');
     }
   };
 
-  const handleSubmitCreateDepartment = async () => {
-    if (!createDeptName?.trim()) {
-      notifyError(t('organizations.deptNameRequired'));
-      return;
-    }
-    if (!createDeptDivisionId) {
-      notifyError('Vui lòng chọn khối');
-      return;
-    }
+  const handleSubmitCreateDivision = () =>
+    runStructureModalSubmit('division', async () => {
+      if (!createDivisionName?.trim()) {
+        setStructureNameError('organizations.divisionNameRequired');
+        return;
+      }
+      if (!createDivisionBranchId) {
+        notifyError(t('organizations.selectBranchRequired'));
+        return;
+      }
+      try {
+        await organizationAPI.createDivision(selectedOrganizationId, createDivisionBranchId, {
+          name: createDivisionName.trim(),
+        });
+        notifySuccess(t('organizationSettings.divisionCreated'));
+        setCreateDivisionModalOpen(false);
+        await reloadOrgShell(selectedOrganizationId);
+      } catch (error) {
+        notifyError(
+          resolveApiErrorMessage(error, { t, fallback: t('organizationSettings.divisionCreateFail') })
+        );
+      }
+    });
 
-    try {
-      await organizationAPI.createDepartmentByDivision(selectedOrganizationId, createDeptDivisionId, {
-        name: createDeptName.trim(),
-      });
-      notifySuccess(t('organizations.deptCreated'));
-      setCreateDeptModalOpen(false);
-      await loadStructure(selectedOrganizationId);
-    } catch (error) {
-      notifyError(t('organizations.deptCreateFail'));
-    }
-  };
+  const handleSubmitCreateDepartment = () =>
+    runStructureModalSubmit('department', async () => {
+      if (!createDeptName?.trim()) {
+        setStructureNameError('organizations.deptNameRequired');
+        return;
+      }
+      if (!createDeptDivisionId) {
+        notifyError(t('organizations.selectDivisionRequired'));
+        return;
+      }
+
+      try {
+        await organizationAPI.createDepartmentByDivision(selectedOrganizationId, createDeptDivisionId, {
+          name: createDeptName.trim(),
+        });
+        notifySuccess(t('organizations.deptCreated'));
+        setCreateDeptModalOpen(false);
+        await reloadOrgShell(selectedOrganizationId);
+      } catch (error) {
+        notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.deptCreateFail') }));
+      }
+    });
 
   const handleCreateTeam = async () => {
+    if (!canCreateTeam) {
+      notifyError(t('adminOrg.grantDenied'));
+      return;
+    }
     if (!selectedOrganizationId) {
       notifyError(t('organizations.selectOrgFirst'));
       return;
     }
-    if (!selectedDepartmentId) {
-      notifyError('Vui lòng chọn phòng ban trước khi tạo team');
+    const deptId = String(selectedDepartmentId || '').trim();
+    if (!deptId) {
+      notifyError(t('organizationSettings.needFullStructureForTeam'));
       return;
     }
     setCreateTeamName('');
-    setCreateTeamDepartmentId(String(selectedDepartmentId));
+    setStructureNameError('');
+    setCreateTeamDepartmentId(deptId);
     setCreateTeamModalOpen(true);
   };
 
-  const handleSubmitCreateTeam = async () => {
-    if (!createTeamName?.trim()) {
-      notifyError('Tên team là bắt buộc');
-      return;
-    }
-    if (!createTeamDepartmentId) {
-      notifyError('Vui lòng chọn phòng ban');
-      return;
-    }
-    try {
-      await organizationAPI.createTeamByDepartment(selectedOrganizationId, createTeamDepartmentId, {
-        name: createTeamName.trim(),
-      });
-      notifySuccess('Đã tạo team');
-      setCreateTeamModalOpen(false);
-      await loadStructure(selectedOrganizationId);
-      setSelectedDepartmentId(createTeamDepartmentId);
-      await loadTeams(selectedOrganizationId, createTeamDepartmentId);
-    } catch {
-      notifyError('Không thể tạo team');
-    }
-  };
+  const handleSubmitCreateTeam = () =>
+    runStructureModalSubmit('team', async () => {
+      if (!createTeamName.trim()) {
+        setStructureNameError('organizations.teamNameRequired');
+        return;
+      }
+      if (!createTeamDepartmentId) {
+        notifyError(t('organizationSettings.selectDepartment'));
+        return;
+      }
+      try {
+        await organizationAPI.createTeamByDepartment(selectedOrganizationId, createTeamDepartmentId, {
+          name: createTeamName.trim(),
+        });
+        notifySuccess(t('organizationSettings.teamCreated'));
+        setCreateTeamModalOpen(false);
+        await reloadOrgShell(selectedOrganizationId);
+      } catch (error) {
+        notifyError(
+          resolveApiErrorMessage(error, { t, fallback: t('organizationSettings.teamCreateFail') })
+        );
+      }
+    });
 
   const handleOpenWorkspace = (orgId) => {
     if (!orgId) return;
     const selected = organizations.find((item) => String(item._id) === String(orgId));
     setSelectedOrganizationId(orgId);
-    if (selected?.slug) {
-      setLastWorkspaceSlug(selected.slug);
-      navigate(`/w/${encodeURIComponent(selected.slug)}`);
+    setSelectedTeamId('');
+    setSelectedDepartmentId('');
+    setSelectedDivisionId('');
+    setSelectedBranchId('');
+    setSelectedChannelId('');
+    if (selected) {
+      setActiveWorkspace(workspacePayloadFromOrg(selected));
+      if (selected.slug) setLastWorkspaceSlug(selected.slug);
+      const target =
+        suiteMode === 'communicate'
+          ? buildCommunicateChannelsPath()
+          : '/company/workspaces';
+      navigate(target);
     }
   };
 
+  const handleEnterOrgFromPicker = useCallback(
+    (org) => {
+      const id = orgRecordId(org);
+      if (!id) return;
+      setSelectedOrganizationId(id);
+      setSelectedTeamId('');
+      setSelectedDepartmentId('');
+      setSelectedDivisionId('');
+      setSelectedBranchId('');
+      setSelectedChannelId('');
+      setActiveWorkspace(workspacePayloadFromOrg(org));
+      if (org.slug) setLastWorkspaceSlug(org.slug);
+      const target =
+        suiteMode === 'communicate'
+          ? buildCommunicateChannelsPath()
+          : '/company/workspaces';
+      navigate(target);
+    },
+    [navigate, setActiveWorkspace, setLastWorkspaceSlug, suiteMode]
+  );
+
   const handleEditOrganization = (orgId) => {
     if (!orgId) return;
-    navigate(`/workspaces/${encodeURIComponent(orgId)}/settings`);
+    navigate(`/collaborate/organizations/${encodeURIComponent(orgId)}/settings`);
   };
 
   const handleOpenOrganizationSettingsModal = (orgCandidate = null) => {
@@ -1438,7 +2434,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     if (!target) return;
     const orgId = target?._id || target?.id;
     if (!orgId) return;
-    navigate(`/workspaces/${encodeURIComponent(orgId)}/settings`);
+    navigate(`/collaborate/organizations/${encodeURIComponent(orgId)}/settings`);
   };
 
   const handleLeaveOrganization = (orgId) => {
@@ -1472,6 +2468,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         setSelectedDepartmentId('');
         setSelectedChannelId('');
         setChannels([]);
+        setProjectChannels([]);
         setDepartments([]);
         setMessages([]);
         setLastWorkspaceSlug('');
@@ -1479,16 +2476,9 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       await Promise.all([
         loadOrganizations(),
         loadPendingInvitations(),
-        loadPendingJoinApplications(),
-        loadJoinApplicationsToReview(),
       ]);
     } catch (error) {
-      const msg =
-        error?.response?.data?.message ||
-        error?.response?.data?.error ||
-        error?.message ||
-        t('organizations.leaveFail');
-      notifyError(typeof msg === 'string' ? msg : t('organizations.leaveFail'));
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.leaveFail') }));
     } finally {
       setLeavingOrg(false);
     }
@@ -1497,7 +2487,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   const handleInviteOrganization = async (orgId) => {
     const normalizedMyRole = String(selectedOrganization?.myRole || '').toLowerCase();
     if (!['owner', 'admin', 'hr'].includes(normalizedMyRole)) {
-      notifyError('Bạn không có quyền mời thành viên');
+      notifyError(t('organizations.noInvitePermission'));
       return;
     }
     setInviteOrgId(orgId);
@@ -1511,13 +2501,16 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     setLoadingInviteFriends(true);
     setGeneratingInviteLink(true);
     try {
-      const [friendsPayload, structurePayload] = await Promise.all([
-        friendService.getFriends(),
+      const [friendsList, structurePayload] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: queryKeys.friends.list('accepted'),
+          queryFn: () => fetchFriendsList('accepted'),
+          staleTime: STALE_TIME_FRIENDS_MS,
+        }),
         organizationAPI.getStructure(orgId),
       ]);
 
-      const data = unwrapData(friendsPayload);
-      const rawList = Array.isArray(data?.friends) ? data.friends : Array.isArray(data) ? data : [];
+      const rawList = Array.isArray(friendsList) ? friendsList : [];
       const normalized = rawList.map((item) => {
         const raw = item.friendId || item;
         const id = raw?._id || raw?.id;
@@ -1579,7 +2572,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       setInviteContextLabel([branchName, divisionName].filter(Boolean).join(' / '));
     } catch (error) {
       setGeneratedInviteLink('');
-      notifyError('Không thể tạo link mời theo chi nhánh/khối đã chọn');
+      notifyError(t('organizations.inviteLinkScopeFail'));
     } finally {
       setGeneratingInviteLink(false);
     }
@@ -1602,6 +2595,8 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     if (!generatedInviteLink) return;
     try {
       await navigator.clipboard.writeText(generatedInviteLink);
+      setInviteLinkCopied(true);
+      window.setTimeout(() => setInviteLinkCopied(false), INVITE_LINK_COPIED_MS);
       notifySuccess(t('organizations.linkCopied'));
     } catch (error) {
       notifyError(t('organizations.linkCopyFail'));
@@ -1623,10 +2618,10 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
           const qs = new URLSearchParams();
           if (data.organizationName) qs.set('name', data.organizationName);
           const q = qs.toString();
-          navigate(`/workspaces/join/${encodeURIComponent(orgId)}${q ? `?${q}` : ''}`);
-          notifySuccess(body?.message || 'Vui lòng điền form gia nhập để gửi xét duyệt');
+          navigate(`/collaborate/join/${encodeURIComponent(orgId)}${q ? `?${q}` : ''}`);
+          notifySuccess(body?.message || t('organizations.fillJoinFormPrompt'));
         } else if (data?.requiresJoinApplication) {
-          notifySuccess(body?.message || 'Đã gửi đơn, vui lòng chờ quản trị viên xét duyệt');
+          notifySuccess(body?.message || t('organizations.applicationPending'));
         } else {
           notifySuccess(t('organizations.inviteAccepted'));
         }
@@ -1636,8 +2631,6 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       await Promise.all([
         loadOrganizations(),
         loadPendingInvitations(),
-        loadPendingJoinApplications(),
-        loadJoinApplicationsToReview(),
       ]);
     } catch (error) {
       notifyError(t('organizations.inviteHandleFail'));
@@ -1647,59 +2640,106 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   };
 
   const handleCreateChannel = async (channelType = 'chat') => {
-    if (!selectedOrganizationId || !selectedDepartmentId || !selectedTeamId) {
-      notifyError('Vui lòng chọn phòng ban và team trước khi tạo kênh');
+    if (!canCreateChannel) {
+      notifyError(t('adminOrg.grantDenied'));
+      return;
+    }
+    const deptWorkspace =
+      departmentWorkspaceActive && selectedDepartmentId && !selectedTeamId;
+    if (!selectedOrganizationId || !selectedDepartmentId) {
+      notifyError(t('organizations.selectDeptTeamForChannel'));
+      return;
+    }
+    if (!deptWorkspace && !selectedTeamId) {
+      notifyError(t('organizations.selectDeptTeamForChannel'));
       return;
     }
 
     setCreateChannelType(channelType);
     setCreateChannelName('');
+    setStructureNameError('');
+    setCreateChannelLevel(deptWorkspace ? 'department' : 'team');
     setCreateChannelBranchId(String(selectedBranchId || ''));
     setCreateChannelDivisionId(String(selectedDivisionId || ''));
     setCreateChannelDepartmentId(String(selectedDepartmentId || ''));
-    setCreateChannelTeamId(String(selectedTeamId));
+    setCreateChannelTeamId(deptWorkspace ? '' : String(selectedTeamId));
     setCreateChannelModalOpen(true);
   };
 
-  const handleSubmitCreateChannel = async () => {
-    if (!createChannelName.trim()) {
-      notifyError(t('organizations.channelNameRequired'));
-      return;
-    }
-    if (!createChannelTeamId) {
-      notifyError('Vui lòng chọn team');
-      return;
-    }
+  const handleSubmitCreateChannel = () =>
+    runStructureModalSubmit('channel', async () => {
+      if (!createChannelName.trim()) {
+        setStructureNameError('organizations.channelNameRequired');
+        return;
+      }
+      if (createChannelLevel === 'department') {
+        if (!createChannelDepartmentId) {
+          notifyError(t('organizations.selectDepartmentRequired'));
+          return;
+        }
+        try {
+          await organizationAPI.createChannelByScope(selectedOrganizationId, {
+            level: 'department',
+            departmentId: createChannelDepartmentId,
+            name: createChannelName.trim(),
+            type: createChannelType,
+          });
+          notifySuccess(t('organizations.channelCreated'));
+          setCreateChannelModalOpen(false);
+          setSelectedBranchId(createChannelBranchId);
+          setSelectedDivisionId(createChannelDivisionId);
+          setSelectedDepartmentId(createChannelDepartmentId);
+          await reloadOrgShell(selectedOrganizationId);
+          await loadChannels(
+            selectedOrganizationId,
+            createChannelDepartmentId,
+            departmentWorkspaceActive ? '' : selectedTeamId
+          );
+        } catch (error) {
+          notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.channelCreateFail') }));
+        }
+        return;
+      }
 
-    try {
-      await organizationAPI.createChannelByTeam(selectedOrganizationId, createChannelTeamId, {
-        name: createChannelName.trim(),
-        type: createChannelType,
-      });
-      notifySuccess(t('organizations.channelCreated'));
-      setSelectedBranchId(createChannelBranchId);
-      setSelectedDivisionId(createChannelDivisionId);
-      setSelectedDepartmentId(createChannelDepartmentId);
-      setSelectedTeamId(createChannelTeamId);
-      setCreateChannelModalOpen(false);
-      await loadChannels(selectedOrganizationId, createChannelDepartmentId, createChannelTeamId);
-    } catch (error) {
-      notifyError(t('organizations.channelCreateFail'));
-    }
-  };
+      if (!createChannelTeamId) {
+        notifyError(t('organizations.selectTeamRequired'));
+        return;
+      }
+
+      try {
+        await organizationAPI.createChannelByTeam(selectedOrganizationId, createChannelTeamId, {
+          name: createChannelName.trim(),
+          type: createChannelType,
+        });
+        notifySuccess(t('organizations.channelCreated'));
+        setSelectedBranchId(createChannelBranchId);
+        setSelectedDivisionId(createChannelDivisionId);
+        setSelectedDepartmentId(createChannelDepartmentId);
+        setSelectedTeamId(createChannelTeamId);
+        setCreateChannelModalOpen(false);
+        await reloadOrgShell(selectedOrganizationId);
+        await loadChannels(selectedOrganizationId, createChannelDepartmentId, createChannelTeamId);
+      } catch (error) {
+        notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.channelCreateFail') }));
+      }
+    });
 
   const openRenameModal = (type, entity) => {
     if (!entity?._id) return;
     setRenameTargetType(type);
     setRenameTargetId(String(entity._id));
     setRenameTargetName(String(entity?.name || ''));
+    setStructureNameError('');
     setRenameModalOpen(true);
   };
 
-  const handleSubmitRenameEntity = async () => {
+  const handleSubmitRenameEntity = () =>
+    runStructureModalSubmit('rename', () => submitRenameEntity());
+
+  const submitRenameEntity = async () => {
     const nextName = String(renameTargetName || '').trim();
     if (!nextName) {
-      notifyError('Tên mới không được để trống');
+      setStructureNameError('organizations.renameEmpty');
       return;
     }
     try {
@@ -1710,28 +2750,48 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       } else if (renameTargetType === 'team') {
         await organizationAPI.updateTeamByHierarchy(selectedOrganizationId, renameTargetId, { name: nextName });
       } else if (renameTargetType === 'channel') {
-        if (!selectedTeamId) {
-          notifyError('Vui lòng chọn team chứa kênh');
-          return;
+        const targetChannel = channels.find((ch) => String(ch._id) === String(renameTargetId));
+        if (targetChannel && String(targetChannel.team || '')) {
+          if (!selectedTeamId) {
+            notifyError(t('organizations.selectTeamForChannel'));
+            return;
+          }
+          await organizationAPI.updateChannelByTeam(
+            selectedOrganizationId,
+            selectedTeamId,
+            renameTargetId,
+            { name: nextName }
+          );
+        } else {
+          await organizationAPI.updateChannelByScope(selectedOrganizationId, renameTargetId, {
+            name: nextName,
+          });
         }
-        await organizationAPI.updateChannelByTeam(selectedOrganizationId, selectedTeamId, renameTargetId, {
-          name: nextName,
-        });
       }
-      notifySuccess('Đã cập nhật tên');
+      notifySuccess(t('organizations.renamedOk'));
       setRenameModalOpen(false);
-      await loadStructure(selectedOrganizationId);
+      await reloadOrgShell(selectedOrganizationId);
       if (selectedDepartmentId) await loadTeams(selectedOrganizationId, selectedDepartmentId);
       if (selectedDepartmentId) {
-        await loadChannels(selectedOrganizationId, selectedDepartmentId, selectedTeamId);
+        await loadChannels(
+          selectedOrganizationId,
+          selectedDepartmentId,
+          departmentWorkspaceActive ? '' : selectedTeamId
+        );
       }
-    } catch {
-      notifyError('Không thể đổi tên, vui lòng thử lại');
+    } catch (error) {
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.renameFailRetry') }));
     }
   };
 
-  const handleSendMessage = async () => {
-    const content = messageInput.trim();
+  const handleSendMessage = async (opts = {}) => {
+    const contextProjectId = String(opts.contextProjectId || '').trim();
+    const contextProjectName = String(opts.contextProjectName || '').trim();
+    const contextRefLabel = String(opts.contextRefs?.[0]?.label || '').trim();
+    const content =
+      messageInput.trim() ||
+      contextRefLabel ||
+      (contextProjectId ? contextProjectName || t('orgPanel.contextCallFallback') : '');
     if (!content || !selectedChannelId || sendingMessage) return;
     const perm = channelPermissionMatrix?.[String(selectedChannelId)] || {};
     if (!perm.canWrite) {
@@ -1749,13 +2809,34 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         organizationId: selectedOrganizationId || undefined,
       };
       if (replyId) body.replyToMessageId = replyId;
+      if (contextProjectId) {
+        body.visibility = {
+          mode: 'project_intersection',
+          projectId: contextProjectId,
+          ...(contextProjectName ? { projectName: contextProjectName } : {}),
+        };
+      }
+      const contextRefs = Array.isArray(opts.contextRefs) ? opts.contextRefs : [];
+      if (contextRefs.length) {
+        body.refs = contextRefs
+          .map((row) => ({
+            kind: row.kind,
+            id: row.id,
+            projectId: row.projectId,
+            ...(row.label ? { label: String(row.label).slice(0, 120) } : {}),
+          }))
+          .filter((row) => row.kind && row.id && row.projectId);
+      }
       const payload = await api.post('/messages', body);
       const created = unwrapData(payload);
       await appendChannelMessage(created);
       setMessageInput('');
       setReplyingToMessage(null);
+      opts.onSent?.();
     } catch (error) {
-      notifyError(t('organizations.sendMessageFail'));
+      notifyError(
+        resolveApiErrorMessage(error, { t, fallback: t('organizations.sendMessageFail') })
+      );
     } finally {
       setSendingMessage(false);
     }
@@ -1777,8 +2858,10 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       const created = unwrapData(payload);
       appendChannelMessage(created);
       setVoiceMessageInput('');
-    } catch {
-      notifyError(t('organizations.sendMessageFail'));
+    } catch (error) {
+      notifyError(
+        resolveApiErrorMessage(error, { t, fallback: t('organizations.sendMessageFail') })
+      );
     } finally {
       setSendingMessage(false);
     }
@@ -1813,7 +2896,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       );
       notifySuccess(t('organizations.msgUpdated'));
     } catch (error) {
-      notifyError(error?.response?.data?.message || t('organizations.editFail'));
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.editFail') }));
       throw error;
     }
   };
@@ -1830,8 +2913,8 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       await api.delete(`/messages/${messageId}`);
       setMessages((prev) => prev.filter((m) => String(m._id || m.id) !== String(messageId)));
       notifySuccess(t('organizations.msgDeleted'));
-    } catch {
-      notifyError(t('organizations.deleteFail'));
+    } catch (error) {
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.deleteFail') }));
     }
   };
 
@@ -1847,6 +2930,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     const header = t('organizations.forwardHeader', { name: chName });
     const body = [note, header, preview].filter(Boolean).join('\n\n');
     setSendingMessage(true);
+    let sentCount = 0;
     try {
       for (const cid of channelIds) {
         await api.post('/messages', {
@@ -1855,19 +2939,73 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
           messageType: 'text',
           organizationId: selectedOrganizationId || undefined,
         });
+        sentCount += 1;
       }
       notifySuccess(t('organizations.forwardOk'));
       setForwardModalOpen(false);
       setForwardSourceMessage(null);
-    } catch {
-      notifyError(t('organizations.forwardFail'));
+    } catch (error) {
+      const reason = resolveApiErrorMessage(error, { t, fallback: t('organizations.forwardFail') });
+      notifyError(
+        sentCount > 0
+          ? `${t('organizations.forwardPartial', { sent: sentCount, total: channelIds.length })} ${reason}`
+          : reason
+      );
     } finally {
       setSendingMessage(false);
     }
   };
 
-  const handleQuickReactMessage = (_message, _emoji) => {
-    notify(t('organizations.reactionInfo'), 'info');
+  const handleQuickReactMessage = async (message, emoji) => {
+    const messageId = message?._id || message?.id;
+    const em = String(emoji || '').trim();
+    if (!messageId || String(messageId).startsWith('temp-') || !em) return;
+    const me = String(currentUserId || user?.userId || user?.id || user?._id || '').trim();
+    const rows = Array.isArray(message?.reactions) ? message.reactions : [];
+    const remove = rows.some(
+      (r) =>
+        String(r.emoji || '') === em &&
+        String(r.userId?._id || r.userId || '') === me
+    );
+    const optimistic = {
+      ...message,
+      reactions: remove
+        ? rows.filter(
+            (r) =>
+              !(
+                String(r.emoji || '') === em &&
+                String(r.userId?._id || r.userId || '') === me
+              )
+          )
+        : [...rows, { emoji: em, userId: me, createdAt: new Date().toISOString() }],
+    };
+    const patchOptimistic = (prev) =>
+      prev.map((m) =>
+        String(m._id || m.id) === String(messageId) ? { ...m, ...optimistic } : m
+      );
+    setMessages(patchOptimistic);
+    setVoiceRoomMessages(patchOptimistic);
+    try {
+      const resp = remove
+        ? await dmMessageService.removeReaction(messageId, em)
+        : await dmMessageService.addReaction(messageId, em);
+      const updated = dmMessageService.unwrap(resp);
+      const normalized = normalizeOrgChatMessage(updated) || updated;
+      const patch = (prev) =>
+        prev.map((m) =>
+          String(m._id || m.id) === String(messageId) ? { ...m, ...normalized } : m
+        );
+      setMessages(patch);
+      setVoiceRoomMessages(patch);
+    } catch (error) {
+      const rollback = (prev) =>
+        prev.map((m) =>
+          String(m._id || m.id) === String(messageId) ? { ...m, ...message } : m
+        );
+      setMessages(rollback);
+      setVoiceRoomMessages(rollback);
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.reactionFail') }));
+    }
   };
 
   const appendChannelMessage = useCallback(
@@ -1893,6 +3031,49 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       });
     },
     [selectedChannelType, enrichChannelMessages]
+  );
+
+  const handleAnnounceMeetingJoin = useCallback(
+    async ({ title: meetingTitle, joinPath, startAt } = {}) => {
+      const deptId = String(selectedDepartmentId || '').trim();
+      const orgId = String(selectedOrganizationId || '').trim();
+      if (!deptId || !orgId || !joinPath) return;
+      let roomId = resolveDeptAnnouncementChannelId(channels, deptId, channelPermissionMatrix);
+      if (!roomId) {
+        const existing = findDeptChannelByType(channels, deptId, 'announcement');
+        roomId = existing?._id ? String(existing._id) : '';
+      }
+      if (!roomId) return;
+      const perm = channelPermissionMatrix?.[String(roomId)] || {};
+      if (perm.canWrite === false) return;
+      const when = startAt ? new Date(startAt).toLocaleString() : '';
+      const content = [
+        `📅 ${meetingTitle || t('workspace.moduleMeetings')}`,
+        when ? when : null,
+        `${t('workspace.deptMeetingJoin')}: ${joinPath}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const payload = await api.post('/messages', {
+        roomId,
+        content,
+        messageType: 'text',
+        organizationId: orgId,
+      });
+      const created = unwrapData(payload);
+      if (String(selectedChannelId) === String(roomId)) {
+        await appendChannelMessage(created);
+      }
+    },
+    [
+      selectedDepartmentId,
+      selectedOrganizationId,
+      channels,
+      channelPermissionMatrix,
+      selectedChannelId,
+      appendChannelMessage,
+      t,
+    ]
   );
 
   const handleSendChatOption = async ({ kind, file, payload }) => {
@@ -1924,7 +3105,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         appendChannelMessage(unwrapped);
         notifySuccess(t('organizations.fileSent'));
       } catch (error) {
-        notifyError(error.response?.data?.message || error.message || t('organizations.fileSendFail'));
+        notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.fileSendFail') }));
       } finally {
         setChannelUploadProgress(null);
         setSendingMessage(false);
@@ -1949,7 +3130,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         appendChannelMessage(unwrapped);
         notifySuccess(t('organizations.imageSent'));
       } catch (error) {
-        notifyError(error.response?.data?.message || error.message || t('organizations.imageSendFail'));
+        notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.imageSendFail') }));
       } finally {
         setChannelUploadProgress(null);
         setSendingMessage(false);
@@ -1985,12 +3166,13 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         role: payload?.role || '',
       });
     } else if (kind === 'poll') {
-      messageType = 'system';
+      messageType = 'poll';
       const options = Array.isArray(payload?.options) ? payload.options : [];
-      content = t('organizations.poll', {
-        q: payload?.question || '',
-        options: options.map((opt, idx) => `${idx + 1}. ${opt}`).join('\n'),
-      });
+      content = String(payload?.question || '').trim();
+      if (!content || options.length < 2) {
+        notifyError(t('organizations.customFail'));
+        return;
+      }
     } else if (kind === 'topic') {
       messageType = 'system';
       const topicText = String(
@@ -2007,12 +3189,21 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
 
     setSendingMessage(true);
     try {
-      const created = await api.post('/messages', {
+      const body = {
         roomId: selectedChannelId,
         content,
         messageType,
         organizationId: selectedOrganizationId || undefined,
-      });
+      };
+      if (kind === 'poll') {
+        body.poll = {
+          question: content,
+          options: Array.isArray(payload?.options) ? payload.options : [],
+          allowMulti: Boolean(payload?.allowMultiAnswer),
+          duration: payload?.duration || '24h',
+        };
+      }
+      const created = await api.post('/messages', body);
       const normalized = unwrapData(created);
       appendChannelMessage(normalized);
       if (kind === 'topic' && selectedChannelType === 'voice') {
@@ -2020,7 +3211,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       }
       notifySuccess(t('organizations.customSent'));
     } catch (error) {
-      notifyError(t('organizations.customFail'));
+      notifyError(resolveApiErrorMessage(error, { t, fallback: t('organizations.customFail') }));
     } finally {
       setSendingMessage(false);
     }
@@ -2089,68 +3280,365 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     []
   );
 
-  useEffect(() => {
-    if (landingDemo) {
-      setOrganizations([
-        {
-          _id: 'demo-org-vh',
-          id: 'demo-org-vh',
-          name: 'VoiceHub Demo',
-          slug: 'voicehub-demo',
-          role: 'admin',
-        },
-      ]);
-      setOrganizationsLoaded(true);
-      setSelectedOrganizationId('demo-org-vh');
-      return;
-    }
-    Promise.all([
-      loadOrganizations(),
-      loadPendingInvitations(),
-      loadPendingJoinApplications(),
-      loadJoinApplicationsToReview(),
-    ]);
-    loadChatContacts();
-  }, [landingDemo]);
+  const orgsErrorNotifiedRef = useRef(false);
 
   useEffect(() => {
-    if (landingDemo) return;
-    loadChatContacts(selectedOrganizationId);
-  }, [selectedOrganizationId, landingDemo]);
 
-  useEffect(() => {
-    if (!initialWorkspaceSlug) return;
-    const wantedSlug = String(initialWorkspaceSlug).trim();
-    if (!wantedSlug) return;
-    const matchedWorkspace = organizations.find((item) => String(item.slug || '') === wantedSlug);
-    if (matchedWorkspace) {
-      setSelectedOrganizationId(String(matchedWorkspace._id));
+    if (!orgsQuery.isError) {
+      orgsErrorNotifiedRef.current = false;
       return;
     }
+    if (orgsErrorNotifiedRef.current) return;
+    orgsErrorNotifiedRef.current = true;
+    notifyError(resolveApiErrorMessage(orgsQuery.error, { t, fallback: t('organizations.loadOrgsFail') }));
+  }, [orgsQuery.isError, orgsQuery.error, t]);
+
+  useEffect(() => {
     if (!organizationsLoaded) return;
+    if (!organizations.length) {
+      setSelectedOrganizationId((prev) => (prev === '' ? prev : ''));
+      return;
+    }
+    if (showOrgPicker && !orgIdFromQuery) {
+      return;
+    }
+    const idHint = String(lastOrganizationId || '').trim();
+    const matchedById = idHint
+      ? organizations.find((o) => orgRecordId(o) === idHint)
+      : null;
+    const slugHint = String(lastWorkspaceSlug || '').trim();
+    const matchedBySlug = !matchedById && slugHint ? findOrgBySlug(organizations, slugHint) : null;
+    setSelectedOrganizationId((prev) => {
+      const preferred =
+        orgRecordId(matchedById) || orgRecordId(matchedBySlug) || orgRecordId(organizations[0]) || '';
+      if (!preferred) return prev === '' ? prev : '';
+      if (prev && organizations.some((o) => orgRecordId(o) === String(prev))) return prev;
+      return preferred;
+    });
+  }, [
+    organizationsLoaded,
+    organizationIdsKey,
+    lastWorkspaceSlug,
+    lastOrganizationId,
+    showOrgPicker,
+    orgIdFromQuery,
+  ]);
+
+  useEffect(() => {
+    if (!slugPendingOrg || !Array.isArray(orgsQuery.data)) return;
+    const pendingId = orgRecordId(slugPendingOrg);
+    if (!pendingId) return;
+    if (orgsQuery.data.some((o) => orgRecordId(o) === pendingId)) {
+      setSlugPendingOrg(null);
+    }
+  }, [orgsQuery.data, slugPendingOrg]);
+
+  useEffect(() => {
+    if (inviteModalOpen) {
+      loadPendingInvitations();
+    }
+  }, [inviteModalOpen]);
+
+  const friendsListKey = useMemo(() => {
+    const friendList = Array.isArray(friendsQuery.data) ? friendsQuery.data : [];
+    return friendList
+      .map((item) => orgRecordId(item?.friendId || item))
+      .filter(Boolean)
+      .sort()
+      .join(',');
+  }, [friendsQuery.data]);
+  const chatContactsFetchRef = useRef('');
+
+  useEffect(() => {
+    const fetchKey = `${selectedOrganizationId}|${friendsListKey}|${membersDepartmentId}`;
+    if (chatContactsFetchRef.current === fetchKey) return;
+    chatContactsFetchRef.current = fetchKey;
+
+    const friendList = Array.isArray(friendsQuery.data) ? friendsQuery.data : [];
+    const mapFriends = friendList
+      .map((item) => item.friendId || item)
+      .filter(Boolean)
+      .map((item) => ({
+        id: item._id || item.id,
+        name: item.displayName || item.name || item.username || t('organizations.userFallback'),
+        username: item.username || '',
+        role: item.role || '',
+        phone: item.phone || item.phoneNumber || item.mobile || '',
+        email: item.email || '',
+        avatar: item.avatar || null,
+        category: 'friend',
+      }))
+      .filter((item) => !!item.id);
+
+    if (!selectedOrganizationId) {
+      setChatContacts(mapFriends);
+      setOrgMembers([]);
+      setLoadingChatContacts(false);
+      return;
+    }
+
     let cancelled = false;
+    setLoadingChatContacts(true);
     (async () => {
       try {
-        const payload = await organizationAPI.getWorkspaceBySlug(wantedSlug);
-        const raw = unwrapData(payload);
-        const org = raw?.data ?? raw;
-        if (!org?._id || cancelled) return;
-        setOrganizations((prev) => {
-          if (prev.some((o) => String(o._id) === String(org._id))) return prev;
-          return [org, ...prev];
+        // Không có department scope → không kéo roster cả org (chỉ friends trên rail).
+        if (!membersDepartmentId) {
+          if (!cancelled) {
+            setOrgMembers([]);
+            setChatContacts(mapFriends);
+          }
+          return;
+        }
+        const memberPayload = await organizationAPI.getMembers(selectedOrganizationId, {
+          departmentId: membersDepartmentId,
         });
-        setSelectedOrganizationId(String(org._id));
-        if (org?.slug) setLastWorkspaceSlug(org.slug);
+        if (cancelled) return;
+        const memberData = unwrapData(memberPayload);
+        const rawMemberList = Array.isArray(memberData?.data)
+          ? memberData.data
+          : Array.isArray(memberData)
+            ? memberData
+            : [];
+        const enriched = await enrichMembershipsWithProfiles(rawMemberList, {
+          fallback: t('organizations.userFallback'),
+          limit: 200,
+        });
+        if (cancelled) return;
+        // Hydrate orgMembers với displayName/email (panel Thành viên phòng dùng list này).
+        setOrgMembers(
+          enriched.map((row) => {
+            const raw = row.raw && typeof row.raw === 'object' ? row.raw : {};
+            const nestedUser =
+              raw.user && typeof raw.user === 'object'
+                ? raw.user
+                : {
+                    _id: row.userId,
+                    id: row.userId,
+                    displayName: row.displayName,
+                    email: row.email,
+                    username: row.username,
+                    avatar: row.avatar,
+                  };
+            return {
+              ...raw,
+              userId: row.userId,
+              displayName: row.displayName,
+              email: row.email,
+              username: row.username,
+              avatar: row.avatar,
+              role: row.role || raw.role || 'member',
+              user: nestedUser,
+            };
+          })
+        );
+        const memberContacts = enriched
+          .map((row) => {
+            const email = row.email || '';
+            const emailLocal = email.includes('@') ? email.split('@')[0] : '';
+            return {
+              id: row.userId,
+              name: row.displayName || row.username || emailLocal || t('organizations.userFallback'),
+              username: row.username || emailLocal || '',
+              role: row.role || '',
+              phone: '',
+              email,
+              avatar: row.avatar || null,
+              category: 'member',
+            };
+          })
+          .filter((item) => !!item.id);
+        setChatContacts([...mapFriends, ...memberContacts]);
       } catch {
         if (!cancelled) {
-          setLastWorkspaceSlug('');
+          setChatContacts(mapFriends);
+          setOrgMembers([]);
         }
+      } finally {
+        if (!cancelled) setLoadingChatContacts(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [initialWorkspaceSlug, organizations, organizationsLoaded, t]);
+  }, [selectedOrganizationId, membersDepartmentId, friendsListKey, t]);
+
+  useEffect(() => {
+    if (!orgIdFromQuery || !organizationsLoaded) return;
+    const exists = organizations.some((o) => orgRecordId(o) === orgIdFromQuery);
+    if (!exists) return;
+    if (String(selectedOrganizationId || '') !== String(orgIdFromQuery)) {
+      setSelectedTeamId('');
+      setSelectedDepartmentId('');
+      setDepartmentWorkspaceActive(false);
+      setSelectedDivisionId('');
+      setSelectedBranchId('');
+      setSelectedChannelId('');
+    }
+    setSelectedOrganizationId((prev) => (prev === orgIdFromQuery ? prev : orgIdFromQuery));
+    const org = organizations.find((o) => orgRecordId(o) === orgIdFromQuery);
+    if (org) setActiveWorkspace(workspacePayloadFromOrg(org));
+  }, [
+    orgIdFromQuery,
+    organizationsLoaded,
+    organizationIdsKey,
+    organizations,
+    selectedOrganizationId,
+    setActiveWorkspace,
+  ]);
+
+  useEffect(() => {
+    workspaceDeepLinkRef.current = '';
+  }, [orgIdFromQuery]);
+
+  useEffect(() => {
+    if (!orgIdFromQuery || !organizationsLoaded) return;
+    if (!departmentIdFromQuery && !teamIdFromQuery && !channelIdFromQuery) return;
+    const key = `${orgIdFromQuery}|${departmentIdFromQuery}|${teamIdFromQuery}|${channelIdFromQuery}|${workspaceTabProp || ''}|${tabFromQuery || ''}|${location.pathname}`;
+    if (workspaceDeepLinkRef.current === key) return;
+
+    // Chờ shell/structure load xong rồi mới restore — tránh F5 bỏ lỡ departmentId.
+    if ((departmentIdFromQuery || teamIdFromQuery) && !findBranchAndDivisionForDepartment) return;
+
+    // /company/calendar: luôn mở lịch phòng ban kể cả khi L2 đang team (giữ teamId trên URL).
+    const forceDepartmentCalendar =
+      suiteLayout &&
+      /\/(?:app\/)?company\/calendar\/?$/.test(String(location.pathname || '')) &&
+      Boolean(departmentIdFromQuery);
+    // /company/documents: luôn tab documents (tránh kẹt announcement khi sync query trễ).
+    const forceDepartmentDocuments =
+      suiteLayout &&
+      /\/(?:app\/)?company\/documents\/?$/.test(String(location.pathname || '')) &&
+      Boolean(departmentIdFromQuery);
+
+    if (
+      (forceDepartmentCalendar || forceDepartmentDocuments) &&
+      canSelectDepartment(departmentIdFromQuery)
+    ) {
+      setSelectedTeamId('');
+      handleSelectDepartment(departmentIdFromQuery, { workspace: true });
+    } else if (teamIdFromQuery && canSelectTeam(teamIdFromQuery)) {
+      const context = resolveTeamContext(teamIdFromQuery);
+      if (context.branchId) setSelectedBranchId(context.branchId);
+      if (context.divisionId) setSelectedDivisionId(context.divisionId);
+      if (context.departmentId) setSelectedDepartmentId(context.departmentId);
+      else if (departmentIdFromQuery && canSelectDepartment(departmentIdFromQuery)) {
+        handleSelectDepartment(departmentIdFromQuery, { workspace: false });
+      }
+      setSelectedTeamId(String(teamIdFromQuery));
+      setDepartmentWorkspaceActive(false);
+    } else if (departmentIdFromQuery && canSelectDepartment(departmentIdFromQuery)) {
+      setSelectedTeamId('');
+      handleSelectDepartment(departmentIdFromQuery, { workspace: true });
+    }
+
+    if (channelIdFromQuery) {
+      const ch = channels.find((c) => String(c._id) === String(channelIdFromQuery));
+      if (ch?.department && !ch?.team) {
+        setSelectedTeamId('');
+        const deptId = String(ch.department);
+        if (canSelectDepartment(deptId)) {
+          handleSelectDepartment(deptId, { workspace: true });
+        }
+      }
+      setSelectedChannelId(channelIdFromQuery);
+    }
+
+    const tabCandidate =
+      workspaceTabProp || tabFromQuery || (forceDepartmentDocuments ? 'documents' : '') || (forceDepartmentCalendar ? 'calendar' : '');
+    if (tabCandidate) {
+      const normalized = normalizeWorkspaceTab(tabCandidate, {
+        departmentMode: Boolean(
+          forceDepartmentCalendar ||
+            forceDepartmentDocuments ||
+            (departmentIdFromQuery && !teamIdFromQuery)
+        ),
+      });
+      if (DEPT_WORKSPACE_TAB_VALUES.includes(normalized) || normalized === 'chat' || normalized === 'voice') {
+        setWorkspaceTabView(normalized);
+      }
+    } else if (workspaceTabProp === 'tasks' || workspaceTabProp === 'documents') {
+      setWorkspaceTabView(workspaceTabProp);
+    }
+
+    workspaceDeepLinkRef.current = key;
+  }, [
+    orgIdFromQuery,
+    organizationsLoaded,
+    departmentIdFromQuery,
+    teamIdFromQuery,
+    channelIdFromQuery,
+    tabFromQuery,
+    workspaceTabProp,
+    channels,
+    canSelectDepartment,
+    canSelectTeam,
+    resolveTeamContext,
+    findBranchAndDivisionForDepartment,
+    suiteLayout,
+    location.pathname,
+  ]);
+
+  // Giữ departmentId/teamId/boardId trên URL tab Task để F5 quay lại đúng chỗ.
+  useEffect(() => {
+    if (!suiteLayout || !selectedOrganizationId) return;
+    if (workspaceTabView !== 'tasks') return;
+    const orgId = String(selectedOrganizationId);
+
+    // Workspace phòng: departmentId (+ boardId) — không ghi teamId lên URL.
+    if (departmentWorkspaceActive && selectedDepartmentId && !selectedTeamId) {
+      if (
+        String(departmentIdFromQuery || '') === String(selectedDepartmentId) &&
+        !teamIdFromQuery
+      ) {
+        return;
+      }
+      navigate(
+        buildCompanyModulePath({
+          orgId,
+          departmentId: selectedDepartmentId,
+          module: 'tasks',
+          boardId: boardIdFromQuery || '',
+          pathname: location.pathname,
+        }),
+        { replace: true }
+      );
+      return;
+    }
+
+    if (selectedTeamId && !departmentWorkspaceActive) {
+      const deptId = selectedDepartmentId || '';
+      if (
+        String(teamIdFromQuery || '') === String(selectedTeamId) &&
+        String(departmentIdFromQuery || '') === String(deptId)
+      ) {
+        return;
+      }
+      navigate(
+        buildCompanyModulePath({
+          orgId,
+          departmentId: deptId,
+          teamId: selectedTeamId,
+          module: 'tasks',
+          boardId: boardIdFromQuery || '',
+          pathname: location.pathname,
+        }),
+        { replace: true }
+      );
+    }
+  }, [
+    suiteLayout,
+    selectedOrganizationId,
+    workspaceTabView,
+    departmentWorkspaceActive,
+    selectedDepartmentId,
+    selectedTeamId,
+    departmentIdFromQuery,
+    teamIdFromQuery,
+    boardIdFromQuery,
+    location.pathname,
+    location.search,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (!forwardModalOpen || !selectedOrganizationId || !departments.length) {
@@ -2187,21 +3675,12 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
 
   /** Mở đúng kênh tổ chức khi điều hướng từ Chat bạn bè (tin chưa đọc). */
   useEffect(() => {
-    if (landingDemo) return;
-    if (!location.state?.openCreateWorkspace) return;
-    handleCreateOrganization();
-    navigate(location.pathname + location.search, {
-      replace: true,
-      state: { ...location.state, openCreateWorkspace: undefined },
-    });
-  }, [landingDemo, location.pathname, location.search, location.state, navigate]);
-
-  useEffect(() => {
-    if (landingDemo) return;
     const target = location.state?.openWorkspace;
     if (!target?.organizationId || !target?.channelId) return;
-    if (!organizations.length) return;
-    const orgExists = organizations.some((o) => String(o._id) === String(target.organizationId));
+    if (!organizationIdsKey) return;
+    const orgExists = organizations.some(
+      (o) => orgRecordId(o) === String(target.organizationId)
+    );
     if (!orgExists) return;
 
     setSelectedOrganizationId(String(target.organizationId));
@@ -2210,27 +3689,25 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     }
     setSelectedChannelId(String(target.channelId));
     navigate(location.pathname + location.search, { replace: true, state: {} });
-  }, [organizations, location.state, navigate, landingDemo]);
+  }, [organizationIdsKey, location.state, navigate, organizations]);
 
   useEffect(() => {
-    if (landingDemo) return;
     const orgId = location.state?.selectOrganizationId;
-    if (!orgId || !organizations.length) return;
-    const exists = organizations.some((o) => String(o._id) === String(orgId));
+    if (!orgId || !organizationIdsKey) return;
+    const exists = organizations.some((o) => orgRecordId(o) === String(orgId));
     if (!exists) return;
     setSelectedOrganizationId(String(orgId));
     const rest = { ...(location.state || {}) };
     delete rest.selectOrganizationId;
     navigate(location.pathname + location.search, { replace: true, state: rest });
-  }, [organizations, location.state, navigate, landingDemo]);
+  }, [organizationIdsKey, location.state, navigate, organizations]);
 
   useEffect(() => {
     if (!shouldRedirectEmptyOrganizations) return;
-    navigate('/dashboard', { replace: true });
+    navigate('/me/dashboard', { replace: true });
   }, [shouldRedirectEmptyOrganizations, navigate]);
 
   useEffect(() => {
-    if (landingDemo) return;
     const params = new URLSearchParams(window.location.search);
     const orgIdFromUrl = params.get('orgId') || params.get('inviteOrgId');
     const tokenFromUrl = params.get('inviteToken');
@@ -2251,16 +3728,14 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
             if (data.organizationName) qs.set('name', data.organizationName);
             const q = qs.toString();
             navigate(
-              `/workspaces/join/${encodeURIComponent(orgIdFromUrl)}${q ? `?${q}` : ''}`,
+              `/collaborate/join/${encodeURIComponent(orgIdFromUrl)}${q ? `?${q}` : ''}`,
               { replace: true }
             );
           } else {
-            notifySuccess(body?.message || 'Đã gửi đơn, vui lòng chờ quản trị viên xét duyệt');
+            notifySuccess(body?.message || t('organizations.applicationPending'));
             await Promise.all([
               loadOrganizations(),
               loadPendingInvitations(),
-              loadPendingJoinApplications(),
-              loadJoinApplicationsToReview(),
             ]);
           }
         } else {
@@ -2268,12 +3743,15 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
           await Promise.all([
             loadOrganizations(),
             loadPendingInvitations(),
-            loadPendingJoinApplications(),
-            loadJoinApplicationsToReview(),
           ]);
         }
       } catch (error) {
-        notifyError(t('organizations.joinInviteFail'));
+        const errorCode = error?.response?.data?.errorCode || error?.errorCode;
+        notifyError(
+          errorCode === 'ORG_INVITE_LINK_REVOKED'
+            ? t('organizations.inviteLinkRevoked')
+            : t('organizations.joinInviteFail')
+        );
       } finally {
         if (!navigatedToJoinForm) {
           params.delete('orgId');
@@ -2287,108 +3765,210 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     };
 
     joinOrganizationByLink();
-  }, [landingDemo]);
+  }, []);
+
+  const workspaceStructureKey = useMemo(
+    () =>
+      workspaceStructure
+        .map((b) => orgRecordId(b))
+        .filter(Boolean)
+        .sort()
+        .join(','),
+    [workspaceStructure]
+  );
+  const structureLoadRef = useRef('');
 
   useEffect(() => {
-    if (landingDemo) return;
-    if (selectedOrganizationId) {
-      loadStructure(selectedOrganizationId);
-      loadChannelPermissions(selectedOrganizationId);
-      loadTaskWorkspaceScope(selectedOrganizationId);
-    }
-  }, [selectedOrganizationId, landingDemo]);
-
-  useEffect(() => {
-    if (landingDemo || !selectedOrganizationId) return;
-    if (!Array.isArray(workspaceStructure) || workspaceStructure.length === 0) return;
-    loadChannelPermissions(selectedOrganizationId, workspaceStructure);
-  }, [workspaceStructure, selectedOrganizationId, landingDemo]);
-
-  useEffect(() => {
-    if (landingDemo) return;
     if (!selectedOrganizationId || !selectedDepartmentId) return;
+    const preferDepartmentOnly =
+      suiteLayout &&
+      (departmentWorkspaceActive || (Boolean(departmentIdFromQuery) && !teamIdFromQuery));
+    const loadKey = `${selectedOrganizationId}|${selectedDepartmentId}|${selectedDivisionId}|${workspaceStructureKey}|deptOnly:${preferDepartmentOnly}|teamQ:${teamIdFromQuery || ''}`;
+    if (structureLoadRef.current === loadKey) return;
+    structureLoadRef.current = loadKey;
+
     let cancelled = false;
     (async () => {
-      const teamId = await loadTeams(selectedOrganizationId, selectedDepartmentId);
+      // Suite: không auto nhảy team khi đang (hoặc sắp) ở workspace phòng.
+      const shouldAutoSelectTeam =
+        !suiteLayout || (!preferDepartmentOnly && Boolean(selectedTeamId || teamIdFromQuery));
+      const teamId = await loadTeams(selectedOrganizationId, selectedDepartmentId, {
+        autoSelect: shouldAutoSelectTeam,
+      });
       if (cancelled) return;
+      if (preferDepartmentOnly) {
+        setSelectedTeamId('');
+      }
       await loadChannels(
         selectedOrganizationId,
         selectedDepartmentId,
-        teamId,
+        preferDepartmentOnly ? '' : shouldAutoSelectTeam ? teamId || selectedTeamId || teamIdFromQuery : '',
         selectedDivisionId
       );
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedOrganizationId, selectedDepartmentId, selectedDivisionId, workspaceStructure, landingDemo]);
+  }, [
+    selectedOrganizationId,
+    selectedDepartmentId,
+    selectedDivisionId,
+    workspaceStructureKey,
+    suiteLayout,
+    selectedTeamId,
+    departmentWorkspaceActive,
+    departmentIdFromQuery,
+    teamIdFromQuery,
+  ]);
 
   useEffect(() => {
-    if (landingDemo) return undefined;
     const onStructureChanged = (event) => {
       if (String(event?.detail?.orgId || '') !== String(selectedOrganizationId || '')) return;
       if (!selectedOrganizationId || !selectedDepartmentId) return;
-      loadStructure(selectedOrganizationId);
+      reloadOrgShell(selectedOrganizationId);
       loadChannels(
         selectedOrganizationId,
         selectedDepartmentId,
-        selectedTeamId,
+        departmentWorkspaceActive ? '' : selectedTeamId,
         selectedDivisionId
       );
     };
     window.addEventListener('vh:org-structure-changed', onStructureChanged);
     return () => window.removeEventListener('vh:org-structure-changed', onStructureChanged);
   }, [
-    landingDemo,
     selectedOrganizationId,
     selectedDepartmentId,
     selectedTeamId,
     selectedDivisionId,
+    departmentWorkspaceActive,
+  ]);
+
+  const channelMatrixKey = useMemo(
+    () => Object.keys(channelPermissionMatrix || {}).sort().join(','),
+    [channelPermissionMatrix]
+  );
+  const channelsKey = useMemo(
+    () => channels.map((ch) => String(ch._id)).sort().join(','),
+    [channels]
+  );
+
+  useEffect(() => {
+    if (!channels.length) return;
+    const deptOnlyPick = Boolean(departmentWorkspaceActive && selectedDepartmentId && !selectedTeamId);
+    setSelectedChannelId((prev) => {
+      const matrixReady = Object.keys(channelPermissionMatrix || {}).length > 0;
+      const current = channels.find((ch) => String(ch._id) === String(prev));
+      if (current) {
+        const isDeptOnly =
+          !String(current.team || '') &&
+          selectedDepartmentId &&
+          String(current.department || '') === String(selectedDepartmentId);
+        const teamOk =
+          selectedTeamId &&
+          String(current.team || '') === String(selectedTeamId);
+        const scopeOk = deptOnlyPick
+          ? isDeptOnly
+          : selectedTeamId
+            ? teamOk || isDeptOnly
+            : selectedDepartmentId
+              ? isDeptOnly
+              : !String(current.team || '') || teamOk;
+        const perm = channelPermissionMatrix?.[String(prev)];
+        const readable = !matrixReady || Boolean(perm?.canSee ?? perm?.canRead);
+        if (scopeOk && readable) return prev;
+      }
+      const next = preferDefaultTextChannelId(
+        channels,
+        selectedTeamId,
+        channelPermissionMatrix,
+        selectedDepartmentId,
+        deptOnlyPick
+      );
+      return String(next || '') === String(prev || '') ? prev : next;
+    });
+  }, [
+    selectedTeamId,
+    selectedDepartmentId,
+    departmentWorkspaceActive,
+    channelMatrixKey,
+    channelsKey,
   ]);
 
   useEffect(() => {
-    if (landingDemo) return;
-    if (!selectedOrganizationId || !selectedDepartmentId || !selectedTeamId) return;
-    if (!channels.length) return;
-    setSelectedChannelId((prev) => {
-      const current = channels.find((ch) => String(ch._id) === String(prev));
-      if (current) {
-        if (!String(current.team || '')) return prev;
-        if (String(current.team || '') === String(selectedTeamId)) return prev;
-      }
-      return preferDefaultTextChannelId(channels, selectedTeamId, channelPermissionMatrix);
-    });
-  }, [selectedTeamId, channelPermissionMatrix, channels, landingDemo]);
-
-  useEffect(() => {
-    if (landingDemo || !channels.length) return;
-    const matrixReady = Object.keys(channelPermissionMatrix || {}).length > 0;
-    if (!matrixReady) return;
-    const currentPerm = channelPermissionMatrix?.[String(selectedChannelId)];
-    if (selectedChannelId && currentPerm?.canRead) return;
-    const next = preferDefaultTextChannelId(channels, selectedTeamId, channelPermissionMatrix);
-    if (String(next || '') !== String(selectedChannelId || '')) {
-      setSelectedChannelId(next);
+    if (!departmentWorkspaceActive || !selectedDepartmentId || selectedTeamId) {
+      return;
     }
-  }, [channelPermissionMatrix, channels, selectedTeamId, selectedChannelId, landingDemo]);
+    const ch = channels.find((c) => String(c._id) === String(selectedChannelId));
+    if (!ch || !String(ch.team || '')) return;
+    const isVoice = String(ch.type || '').toLowerCase() === 'voice';
+    const next = isVoice
+      ? resolveDeptVoiceChannelId(channels, selectedDepartmentId, channelPermissionMatrix)
+      : resolveDeptChatChannelId(channels, selectedDepartmentId, channelPermissionMatrix);
+    if (next && next !== selectedChannelId) setSelectedChannelId(next);
+    else if (!next) setSelectedChannelId('');
+  }, [
+    departmentWorkspaceActive,
+    selectedDepartmentId,
+    selectedTeamId,
+    selectedChannelId,
+    channelsKey,
+    channelPermissionMatrix,
+  ]);
+
+  const lastMessagesEnrichRef = useRef('');
+  const lastMessagesChannelKeyRef = useRef('');
 
   useEffect(() => {
-    if (landingDemo) return;
     if (!selectedOrganizationId) return;
     if (!selectedChannelId) {
       setMessages([]);
+      lastMessagesEnrichRef.current = '';
+      lastMessagesChannelKeyRef.current = '';
       return;
     }
     if (selectedChannel?.type === 'voice') {
-      setLoadingMessages(false);
       setMessages([]);
+      lastMessagesEnrichRef.current = '';
+      lastMessagesChannelKeyRef.current = '';
       return;
     }
-    loadMessages(selectedChannelId);
-  }, [selectedOrganizationId, selectedChannelId, selectedChannel?.type, landingDemo]);
+
+    const channelKey = `${selectedOrganizationId}|${selectedChannelId}`;
+    if (lastMessagesChannelKeyRef.current !== channelKey) {
+      lastMessagesChannelKeyRef.current = channelKey;
+      lastMessagesEnrichRef.current = '';
+      setMessages([]);
+    }
+
+    const fingerprint = orgChannelMessagesQuery.messagesFingerprint ?? '';
+    if (!fingerprint && orgChannelMessagesQuery.isLoading) return;
+
+    const enrichKey = `${channelKey}|${fingerprint}`;
+    if (lastMessagesEnrichRef.current === enrichKey) return;
+    lastMessagesEnrichRef.current = enrichKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = orgChannelMessagesQuery.messages || [];
+        const enriched = await enrichChannelMessages(list);
+        if (!cancelled) setMessages(enriched);
+      } catch {
+        if (!cancelled) setMessages([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedOrganizationId,
+    selectedChannelId,
+    selectedChannel?.type,
+    orgChannelMessagesQuery.messagesFingerprint,
+    orgChannelMessagesQuery.isLoading,
+  ]);
 
   useEffect(() => {
-    if (landingDemo) return;
     if (selectedChannelType !== 'voice') {
       setVoiceChatDismissed(false);
       return;
@@ -2400,14 +3980,14 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     } else {
       setVoiceRoomMessages([]);
     }
-  }, [selectedChannelId, selectedChannelType, landingDemo, selectedOrganizationId]);
+  }, [selectedChannelId, selectedChannelType, selectedOrganizationId]);
 
   useEffect(() => {
-    if (landingDemo || selectedChannelType !== 'voice' || !selectedChannelId) return undefined;
+    if (selectedChannelType !== 'voice' || !selectedChannelId) return undefined;
     if (!joinRoom || !leaveRoom) return undefined;
 
     const roomKey = String(selectedChannelId);
-    joinRoom(roomKey);
+    joinRoom(roomKey, selectedOrganizationId);
 
     const appendVoiceMessage = (msg) => {
       const rid = String(msg?.roomId || msg?.room || '');
@@ -2425,15 +4005,26 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       })();
     };
 
-    on?.('message:received', appendVoiceMessage);
+    on?.('room:new_message', appendVoiceMessage);
+    const applyVoiceReaction = (msg) => {
+      const rid = String(msg?.roomId || msg?.room || '');
+      if (rid !== roomKey) return;
+      const id = String(msg?._id || msg?.id || '');
+      if (!id) return;
+      const normalized = normalizeOrgChatMessage(msg) || msg;
+      setVoiceRoomMessages((prev) =>
+        prev.map((m) => (String(m._id || m.id) === id ? { ...m, ...normalized } : m))
+      );
+    };
+    on?.('room:message_reaction', applyVoiceReaction);
     return () => {
-      off?.('message:received', appendVoiceMessage);
+      off?.('room:new_message', appendVoiceMessage);
+      off?.('room:message_reaction', applyVoiceReaction);
       leaveRoom(roomKey);
     };
   }, [
     selectedChannelId,
     selectedChannelType,
-    landingDemo,
     joinRoom,
     leaveRoom,
     on,
@@ -2442,7 +4033,111 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
   ]);
 
   useEffect(() => {
-    if (landingDemo) return;
+    if (selectedChannelType === 'voice' || !selectedChannelId) return undefined;
+    if (!selectedOrganizationId || !joinRoom || !leaveRoom) return undefined;
+
+    const roomKey = String(selectedChannelId);
+    joinRoom(roomKey, selectedOrganizationId);
+
+    const appendChatMessage = (msg) => {
+      const rid = String(msg?.roomId || msg?.room || '');
+      if (rid !== roomKey) return;
+      void (async () => {
+        const enrichedList = await enrichChannelMessages([msg]);
+        const normalized = enrichedList[0] || normalizeOrgChatMessage(msg);
+        setMessages((prev) => {
+          const id = normalized?._id || normalized?.id;
+          if (id && prev.some((m) => String(m._id || m.id) === String(id))) return prev;
+          return [...prev, normalized].sort(
+            (a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0)
+          );
+        });
+      })();
+    };
+
+    const applyReaction = (msg) => {
+      const rid = String(msg?.roomId || msg?.room || '');
+      if (rid !== roomKey) return;
+      const id = String(msg?._id || msg?.id || '');
+      if (!id) return;
+      const normalized = normalizeOrgChatMessage(msg) || msg;
+      setMessages((prev) =>
+        prev.map((m) => (String(m._id || m.id) === id ? { ...m, ...normalized } : m))
+      );
+    };
+
+    on?.('room:new_message', appendChatMessage);
+    on?.('room:message_reaction', applyReaction);
+    return () => {
+      off?.('room:new_message', appendChatMessage);
+      off?.('room:message_reaction', applyReaction);
+      leaveRoom(roomKey);
+    };
+  }, [
+    selectedChannelId,
+    selectedChannelType,
+    selectedOrganizationId,
+    joinRoom,
+    leaveRoom,
+    on,
+    off,
+    enrichChannelMessages,
+  ]);
+
+  const onOrgRoomMessageEdited = useCallback((msg) => {
+    const id = String(msg?._id || msg?.id || '');
+    if (!id) return;
+    const normalized = normalizeOrgChatMessage(msg) || msg;
+    setMessages((prev) =>
+      prev.map((m) => (String(m._id || m.id) === id ? { ...m, ...normalized } : m))
+    );
+  }, []);
+
+  const onOrgRoomMessageRecalled = useCallback((msg) => {
+    const id = String(msg?._id || msg?.id || '');
+    if (!id) return;
+    const normalized = normalizeOrgChatMessage(msg) || msg;
+    setMessages((prev) =>
+      prev.map((m) => (String(m._id || m.id) === id ? { ...m, ...normalized } : m))
+    );
+  }, []);
+
+  const onOrgRoomMessageDeleted = useCallback((msg) => {
+    const id = String(msg?.messageId || msg?._id || msg?.id || '');
+    if (!id) return;
+    setMessages((prev) => prev.filter((m) => String(m._id || m.id) !== id));
+  }, []);
+
+  const applyOrgPollUpdate = useCallback((msg) => {
+    const raw = msg?.data !== undefined && msg?.poll == null ? unwrapData(msg) : msg;
+    const normalized = normalizeOrgChatMessage(raw) || raw;
+    const id = String(normalized?._id || normalized?.id || '');
+    if (!id) return;
+    const patchList = (prev) =>
+      prev.map((m) =>
+        String(m._id || m.id) === id
+          ? normalizeOrgChatMessage(mergePollRealtimeMessage(m, normalized))
+          : m
+      );
+    setMessages(patchList);
+    setVoiceRoomMessages(patchList);
+  }, []);
+
+  useOrgRoomMessageRealtime({
+    roomId: selectedChannelId,
+    on,
+    off,
+    enabled: true &&
+      selectedChannelType !== 'voice' &&
+      Boolean(selectedChannelId) &&
+      Boolean(selectedOrganizationId),
+    onEdited: onOrgRoomMessageEdited,
+    onRecalled: onOrgRoomMessageRecalled,
+    onDeleted: onOrgRoomMessageDeleted,
+    onPollUpdated: applyOrgPollUpdate,
+  });
+
+  useEffect(() => {
     if (selectedChannelType !== 'voice') {
       previousVoiceChannelIdRef.current = '';
       return;
@@ -2479,24 +4174,41 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       }
     }
     previousVoiceChannelIdRef.current = currentVoiceId;
-  }, [selectedChannelType, selectedChannelId, landingDemo]);
+  }, [selectedChannelType, selectedChannelId]);
 
   useEffect(() => {
-    if (landingDemo) return;
     if (selectedOrganizationId) {
-      loadWorkspaceTasks(selectedOrganizationId);
+      loadWorkspaceTasks(selectedOrganizationId, companyWorkspaceScope.departmentId);
     }
-  }, [selectedOrganizationId, landingDemo]);
+  }, [
+    selectedOrganizationId,
+    companyWorkspaceScope.departmentId,
+    loadWorkspaceTasks,
+  ]);
 
   useEffect(() => {
-    if (landingDemo) return;
+    if (authLoading || !isAuthenticated) return;
+    if (workspaceTabView !== 'documents') return;
+    const orgId = String(selectedOrganizationId || '').trim();
+    if (!orgId) return;
+    if (!getResolvedBearerToken()) return;
+    loadWorkspaceDocuments(orgId, companyWorkspaceScope);
+  }, [
+    selectedOrganizationId,
+    companyWorkspaceScope,
+    workspaceTabView,
+    authLoading,
+    isAuthenticated,
+    accessToken,
+    loadWorkspaceDocuments,
+  ]);
+
+  useEffect(() => {
     if (!on || !off) return;
 
     const refreshOrgData = () => {
-      loadOrganizations();
-      loadPendingInvitations();
-      loadPendingJoinApplications();
-      loadJoinApplicationsToReview();
+      queryClient.invalidateQueries({ queryKey: queryKeys.organizations.my() });
+      if (inviteModalOpen) loadPendingInvitations();
     };
 
     const handleOrgEvent = () => {
@@ -2526,19 +4238,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       off('organization:join_application_approved', handleOrgEvent);
       off('organization:join_application_rejected', handleOrgEvent);
     };
-  }, [on, off, landingDemo]);
-
-  useEffect(() => {
-    if (landingDemo) return;
-    if (!location.state?.refreshPendingJoin) return;
-    void loadPendingJoinApplications();
-    const rest = { ...location.state };
-    delete rest.refreshPendingJoin;
-    navigate(`${location.pathname}${location.search}`, {
-      replace: true,
-      state: Object.keys(rest).length ? rest : undefined,
-    });
-  }, [location.state?.refreshPendingJoin]);
+  }, [on, off]);
 
   useEffect(() => {
     if (!on || !off) return;
@@ -2564,7 +4264,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       if (eventOrgId && String(eventOrgId) !== String(selectedOrganizationId)) return;
       const targetUserId = String(payload?.userId || evt?.userId || '');
       if (!targetUserId || targetUserId === currentUid) {
-        loadChannelPermissions(selectedOrganizationId);
+        reloadOrgShell(selectedOrganizationId);
       }
     };
     on('organization:member_role_updated', refreshIfMatchOrg);
@@ -2577,13 +4277,11 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     };
   }, [on, off, selectedOrganizationId, user?.userId, user?._id, user?.id]);
 
-  const orgCenterShell = isDarkMode
-    ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent text-slate-100'
-    : 'flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent text-slate-900';
-
-  if (shouldRedirectEmptyOrganizations) {
-    return null;
-  }
+  const orgCenterShell = suiteLayout
+    ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background/75 text-foreground backdrop-blur-sm dark:bg-background/65'
+    : isDarkMode
+      ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent text-slate-100'
+      : 'flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent text-slate-900';
 
   const sidebarDepartments = selectedDivisionId
     ? departments.filter((d) => String(d.division || '') === String(selectedDivisionId))
@@ -2592,6 +4290,10 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     () => filterWorkspaceStructureByScope(workspaceStructure, membershipScope),
     [workspaceStructure, membershipScope, isOrgStructureAdmin]
   );
+
+  if (shouldRedirectEmptyOrganizations) {
+    return null;
+  }
   const branchOptions = Array.isArray(workspaceStructure) ? workspaceStructure : [];
   const divisionOptions = (branchId) => {
     const branch = branchOptions.find((b) => String(b._id) === String(branchId));
@@ -2608,113 +4310,275 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
     return Array.isArray(dept?.teams) ? dept.teams : [];
   };
 
+  const orgMainPanel = (
+    <OrganizationMainPanel
+      suiteLayout={suiteLayout}
+      suiteMode={suiteMode}
+      departmentWorkspaceActive={departmentWorkspaceActive}
+      memberDepartmentIds={memberDepartmentIds}
+      memberDepartmentChannelIds={memberDepartmentChannelIds}
+      workspaceTabView={workspaceTabView}
+      workspaceDocFiles={workspaceDocFiles}
+      loadingWorkspaceDocuments={loadingWorkspaceDocuments}
+      workspaceDocumentsError={workspaceDocumentsError}
+      onWorkspaceDocumentsReload={() =>
+        loadWorkspaceDocuments(selectedOrganizationId, companyWorkspaceScope)
+      }
+      notificationsFetchEnabled={notificationsFetchEnabled}
+      orgMembers={orgMembers}
+      onAnnounceMeetingJoin={handleAnnounceMeetingJoin}
+      selectedOrganization={selectedOrganization}
+      departments={sidebarDepartments}
+      selectedDepartment={selectedDepartment}
+      selectedDepartmentId={selectedDepartmentId}
+      branches={visibleBranches}
+      selectedBranchId={selectedBranchId}
+      selectedDivisionId={selectedDivisionId}
+      channelPermissionMatrix={channelPermissionMatrix}
+      membershipScope={membershipScope}
+      onSelectBranch={handleSelectBranch}
+      onSelectDivision={handleSelectDivision}
+      teams={teams}
+      selectedTeamId={selectedTeamId}
+      channels={channels}
+      projectChannels={projectChannels}
+      selectedChannelId={selectedChannelId}
+      messages={messages}
+      messageInput={messageInput}
+      onChangeMessageInput={setMessageInput}
+      onSendMessage={handleSendMessage}
+      loadingMessages={selectedChannel?.type !== 'voice' && orgChannelMessagesQuery.isLoading}
+      messagesLoadError={
+        selectedChannel?.type !== 'voice' && orgChannelMessagesQuery.isError && !messages.length
+      }
+      onRetryMessages={() => orgChannelMessagesQuery.refetch()}
+      hasMoreOlderMessages={orgChannelMessagesQuery.hasMoreOlder}
+      loadingOlderMessages={orgChannelMessagesQuery.loadingOlder}
+      onLoadOlderMessages={() => orgChannelMessagesQuery.loadOlderMessages()}
+      sendingMessage={sendingMessage}
+      currentUserId={user?.userId || user?._id || user?.id}
+      currentUser={user}
+      onSelectChannel={handleSelectChannel}
+      onSelectDepartment={handleSelectDepartment}
+      onSelectTeam={handleSelectTeam}
+      onOpenNotificationsPage={openWorkspaceNotifications}
+      onCreateDivision={
+        canManageWorkspaceStructure && canCreateDivision ? handleCreateDivision : undefined
+      }
+      onCreateDepartment={
+        canManageWorkspaceStructure && canCreateDepartment ? handleCreateDepartment : undefined
+      }
+      onCreateChannel={canCreateChannel ? handleCreateChannel : undefined}
+      onOpenChannelSettings={handleOpenChannelSettings}
+      onOpenDivisionSettings={handleOpenDivisionSettings}
+      onOpenDepartmentSettings={handleOpenDepartmentSettings}
+      onOpenTeamSettings={handleOpenTeamSettings}
+      onRenameDivision={(division) => openRenameModal('division', division)}
+      onRenameDepartment={(department) => openRenameModal('department', department)}
+      onRenameTeam={(team) => openRenameModal('team', team)}
+      onRenameChannel={(channel) => openRenameModal('channel', channel)}
+      onSendChatOption={handleSendChatOption}
+      onPollUpdated={applyOrgPollUpdate}
+      chatContacts={chatContacts}
+      loadingChatContacts={loadingChatContacts}
+      loadingChannels={loadingChannels}
+      loadingDepartments={loadingDepartments}
+      channelUploadProgress={channelUploadProgress}
+      replyingToMessage={replyingToMessage}
+      onClearReply={() => setReplyingToMessage(null)}
+      onReplyToMessage={(m) => setReplyingToMessage(m)}
+      onSaveMessageEdit={handleSaveMessageEdit}
+      onDeleteMessage={requestDeleteChannelMessage}
+      onForwardMessage={handleForwardRequest}
+      onQuickReactMessage={handleQuickReactMessage}
+      workspaceOnlineUserIds={onlineUsers}
+      workspaceSearchOpen={workspaceSearchOpen}
+      onWorkspaceSearchOpenChange={setWorkspaceSearchOpen}
+      onWorkspaceSearchJump={({ roomId, organizationId }) => {
+        if (organizationId) setSelectedOrganizationId(String(organizationId));
+        if (roomId) setSelectedChannelId(String(roomId));
+        setWorkspaceSearchOpen(false);
+      }}
+      workspaceTasks={workspaceTasks}
+      loadingWorkspaceTasks={loadingWorkspaceTasks}
+      taskWorkspaceScope={taskWorkspaceScope}
+      onMoveWorkspaceTask={handleMoveWorkspaceTask}
+      onCreateWorkspaceTask={handleCreateWorkspaceTask}
+      onWorkspaceTasksRefresh={() =>
+        loadWorkspaceTasks(selectedOrganizationId, companyWorkspaceScope.departmentId)
+      }
+      onOpenOrganizationSettings={handleOpenOrganizationSettingsModal}
+      onInviteOrganization={handleInviteOrganization}
+      canInviteMembers={['owner', 'admin', 'hr'].includes(
+        String(selectedOrganization?.myRole || '').toLowerCase()
+      )}
+      canManageWorkspaceStructure={canManageWorkspaceStructure}
+      canManageChannelRoleAccess={canManageChannelRoleAccess}
+      canSeeAllStructure={
+        Boolean(membershipScope?.canSeeAllStructure) ||
+        isOrgMembershipStructureAdmin(selectedOrganization?.myRole)
+      }
+      onWorkspaceTabChange={handleWorkspaceTabChange}
+      onOpenDocumentInWorkspace={handleOpenDocumentInWorkspace}
+      onDisconnectVoice={() => setSelectedChannelId('')}
+      organizationId={selectedOrganizationId}
+      onVoiceRoomSessionEnd={handleVoiceRoomSessionEnd}
+      onRegisterVoiceComposerHelpers={registerVoiceComposerHelpers}
+      onAppendComposerEmoji={(emoji) => {
+        if (selectedChannelType === 'voice') {
+          setVoiceMessageInput((prev) => `${prev || ''}${emoji}`);
+          return;
+        }
+        setMessageInput((prev) => `${prev || ''}${emoji}`);
+      }}
+      onOpenVoiceChatSidebar={() => setVoiceChatDismissed(false)}
+      voiceChatSidebarOpen={
+        selectedChannelType === 'voice' && !workspaceSearchOpen && !voiceChatDismissed
+      }
+      leftRailOpen={leftRailOpen}
+      leftRailWidth={leftRailWidth}
+      onLeftRailOpenChange={handleLeftRailOpenChange}
+      onLeftRailWidthChange={handleLeftRailWidthChange}
+      rightPanelOpen={rightPanelOpen}
+      onRightPanelOpenChange={handleRightPanelOpenChange}
+      isLgViewport={isLgViewport}
+    />
+  );
+
+  const memberNotReadyPanel = (
+    <div className={`${orgCenterShell} items-center justify-center px-6 py-12`}>
+      <div className="mx-auto max-w-md rounded-2xl border border-border bg-card p-8 text-center shadow-sm">
+        <h2 className="text-xl font-semibold text-foreground">
+          {t('organizations.memberNotReadyTitle')}
+        </h2>
+        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+          {t('organizations.memberNotReadyBody')}
+        </p>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t('organizations.memberNotReadyHint')}
+        </p>
+      </div>
+    </div>
+  );
+
+  const orgShellLoadErrorPanel =
+    selectedOrganizationId && orgShellError ? (
+      <div className={`${orgCenterShell} items-center justify-center px-6 py-12`}>
+        <div className="mx-auto w-full max-w-md">
+          <AdminLoadErrorState
+            message={resolveApiErrorMessage(orgShellQueryError, {
+              t,
+              fallback: t('organizations.loadChannelsFail'),
+            })}
+            onRetry={() => void refetchOrgShell()}
+            disabled={orgShellFetching}
+          />
+        </div>
+      </div>
+    ) : null;
+
+  const orgCenterContent = memberAccessIncomplete
+    ? memberNotReadyPanel
+    : orgShellLoadErrorPanel
+      ? orgShellLoadErrorPanel
+    : suiteLayout && selectedOrganizationId ? (
+      <OrganizationHubShell
+        organizationName={selectedOrganization?.name}
+        activeTab={shellActiveTab}
+        showLanding={showTeamHub}
+        selectedTeam={shellSelectedTeam}
+        selectedDepartment={shellSelectedDepartment}
+        departmentMode={Boolean(
+          departmentWorkspaceActive &&
+            selectedDepartmentId &&
+            !selectedTeamId
+        )}
+        hideChrome={Boolean(
+          isCompanyChatModulePath(location.pathname) &&
+            departmentWorkspaceActive &&
+            selectedDepartmentId &&
+            !selectedTeamId
+        )}
+        locale={locale}
+        onBackFromSubView={handleBackFromSubView}
+        onDeptTabChange={handleDepartmentModuleClick}
+        teamGrid={
+          showDepartmentHub ? (
+            <OrganizationDepartmentGrid
+              organizationId={selectedOrganizationId}
+              organizationName={selectedOrganization?.name}
+              departments={hubDepartments}
+              teams={teams}
+              branches={visibleBranches}
+              channels={channels}
+              onlineUserIds={onlineUsers}
+              membershipScope={membershipScope}
+              orgMyRole={selectedOrganization?.myRole}
+              onSelectDepartment={(deptId) => handleSelectDepartment(deptId)}
+              onDepartmentModuleClick={handleDepartmentModuleClick}
+              onCreateDepartment={
+                canCreateDepartment ? handleCreateDepartment : undefined
+              }
+              onDepartmentSettings={
+                isOrgStructureAdmin ? handleOpenDepartmentSettings : undefined
+              }
+            />
+          ) : (
+            <OrganizationTeamGrid
+              organizationName={selectedOrganization?.name}
+              departmentName={
+                selectedDepartment?.name
+                  ? displayDepartmentName(selectedDepartment.name, locale)
+                  : ''
+              }
+              filterDepartmentId={orgHubNeedsDepartmentStep ? selectedDepartmentId : ''}
+              branches={visibleBranches}
+              departments={sidebarDepartments}
+              teams={teams}
+              channels={channels}
+              assignedTasksCount={assignedTasksCount}
+              onBack={
+                orgHubNeedsDepartmentStep && selectedDepartmentId
+                  ? handleBackFromDepartmentHub
+                  : undefined
+              }
+              onSelectTeam={(_team, teamId) => handleSelectTeam(teamId)}
+              canSelectTeam={canSelectTeam}
+              onModuleClick={handleHubCardModuleClick}
+              onCreateTeam={canCreateTeam ? handleCreateTeam : undefined}
+            />
+          )
+        }
+      >
+        <div className={orgCenterShell}>{orgMainPanel}</div>
+      </OrganizationHubShell>
+    ) : (
+      <div className={orgCenterShell}>{orgMainPanel}</div>
+    );
+
   return (
     <>
+      {showOrgPicker ? (
+        <OrgPickerView
+          organizations={enrichedOrganizationsForPicker}
+          locale={locale}
+          onEnterOrg={handleEnterOrgFromPicker}
+          quickInviteValue={quickInviteInput}
+          onQuickInviteChange={setQuickInviteInput}
+          onQuickInviteSubmit={handleJoinQuickInvite}
+          joiningQuickInvite={joiningQuickInvite}
+        />
+      ) : (
       <ThreeFrameLayout
-        landingDemo={landingDemo}
-        centerScrollable={false}
-        center={
-          <div className={orgCenterShell}>
-          <OrganizationMainPanel
-            landingDemo={landingDemo}
-            workspaceTabView={workspaceTabView}
-            selectedOrganization={selectedOrganization}
-            departments={sidebarDepartments}
-            selectedDepartment={selectedDepartment}
-            branches={visibleBranches}
-            selectedBranchId={selectedBranchId}
-            selectedDivisionId={selectedDivisionId}
-            channelPermissionMatrix={channelPermissionMatrix}
-            membershipScope={membershipScope}
-            onSelectBranch={handleSelectBranch}
-            onSelectDivision={handleSelectDivision}
-            teams={teams}
-            selectedTeamId={selectedTeamId}
-            channels={channels}
-            selectedChannelId={selectedChannelId}
-            messages={messages}
-            messageInput={messageInput}
-            onChangeMessageInput={setMessageInput}
-            onSendMessage={handleSendMessage}
-            loadingMessages={loadingMessages}
-            sendingMessage={sendingMessage}
-            currentUserId={user?.userId || user?._id || user?.id}
-            currentUser={user}
-            onSelectChannel={handleSelectChannel}
-            onSelectDepartment={handleSelectDepartment}
-            onSelectTeam={handleSelectTeam}
-            onOpenNotificationsPage={openWorkspaceNotifications}
-            onCreateDivision={handleCreateDivision}
-            onCreateDepartment={handleCreateDepartment}
-            onCreateTeam={handleCreateTeam}
-            onCreateChannel={handleCreateChannel}
-            onOpenChannelSettings={handleOpenChannelSettings}
-            onRenameDivision={(division) => openRenameModal('division', division)}
-            onRenameDepartment={(department) => openRenameModal('department', department)}
-            onRenameTeam={(team) => openRenameModal('team', team)}
-            onRenameChannel={(channel) => openRenameModal('channel', channel)}
-            onSendChatOption={handleSendChatOption}
-            chatContacts={chatContacts}
-            loadingChatContacts={loadingChatContacts}
-            loadingChannels={loadingChannels}
-            loadingDepartments={loadingDepartments}
-            channelUploadProgress={channelUploadProgress}
-            replyingToMessage={replyingToMessage}
-            onClearReply={() => setReplyingToMessage(null)}
-            onReplyToMessage={(m) => setReplyingToMessage(m)}
-            onSaveMessageEdit={handleSaveMessageEdit}
-            onDeleteMessage={requestDeleteChannelMessage}
-            onForwardMessage={handleForwardRequest}
-            onQuickReactMessage={handleQuickReactMessage}
-            workspaceOnlineUserIds={onlineUsers}
-            workspaceSearchOpen={workspaceSearchOpen}
-            onWorkspaceSearchOpenChange={setWorkspaceSearchOpen}
-            onWorkspaceSearchJump={({ roomId, organizationId }) => {
-              if (organizationId) setSelectedOrganizationId(String(organizationId));
-              if (roomId) setSelectedChannelId(String(roomId));
-              setWorkspaceSearchOpen(false);
-            }}
-            workspaceTasks={workspaceTasks}
-            loadingWorkspaceTasks={loadingWorkspaceTasks}
-            taskWorkspaceScope={taskWorkspaceScope}
-            onMoveWorkspaceTask={handleMoveWorkspaceTask}
-            onCreateWorkspaceTask={handleCreateWorkspaceTask}
-            onWorkspaceTasksRefresh={() => loadWorkspaceTasks(selectedOrganizationId)}
-            onOpenOrganizationSettings={handleOpenOrganizationSettingsModal}
-            onInviteOrganization={handleInviteOrganization}
-            canInviteMembers={['owner', 'admin', 'hr'].includes(
-              String(selectedOrganization?.myRole || '').toLowerCase()
-            )}
-            canManageWorkspaceStructure={
-              isOrgMembershipStructureAdmin(selectedOrganization?.myRole) ||
-              Boolean(membershipScope?.canSeeAllStructure)
-            }
-            canManageChannelRoleAccess={canManageChannelRoleAccess}
-            canSeeAllStructure={
-              Boolean(membershipScope?.canSeeAllStructure) ||
-              isOrgMembershipStructureAdmin(selectedOrganization?.myRole)
-            }
-            onWorkspaceTabChange={setWorkspaceTabView}
-            onDisconnectVoice={() => setSelectedChannelId('')}
-            organizationId={selectedOrganizationId}
-            onVoiceRoomSessionEnd={handleVoiceRoomSessionEnd}
-            onRegisterVoiceComposerHelpers={registerVoiceComposerHelpers}
-            onAppendComposerEmoji={(emoji) => {
-              if (selectedChannelType === 'voice') {
-                setVoiceMessageInput((prev) => `${prev || ''}${emoji}`);
-                return;
-              }
-              setMessageInput((prev) => `${prev || ''}${emoji}`);
-            }}
-            onOpenVoiceChatSidebar={() => setVoiceChatDismissed(false)}
-            voiceChatSidebarOpen={
-              selectedChannelType === 'voice' && !workspaceSearchOpen && !voiceChatDismissed
-            }
-          />
-          </div>
-        }
+        left={suiteLayout ? false : undefined}
+        centerScrollable={!isLgViewport}
+        center={orgCenterContent}
         right={
-          selectedOrganizationId ? (
+          memberAccessIncomplete || showTeamHub || workspaceTabView === 'tasks'
+            ? null
+            : suiteLayout && !rightPanelOpen
+              ? null
+            : selectedOrganizationId ? (
             selectedChannelType === 'voice' && !workspaceSearchOpen && !voiceChatDismissed ? (
               <>
                 <input
@@ -2739,7 +4603,10 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
                   sendingMessage={sendingMessage}
                   currentUserId={user?.userId || user?._id || user?.id}
                   currentUser={user}
-                  onClose={() => setVoiceChatDismissed(true)}
+                  onClose={() => {
+                    setVoiceChatDismissed(true);
+                    if (suiteLayout) handleRightPanelOpenChange(false);
+                  }}
                   canWriteInChannel={canWriteInVoiceChannel}
                   plusItems={voiceComposerPlusItems}
                   actionItems={voiceComposerActionItems}
@@ -2750,7 +4617,16 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
             ) : (
             <OrganizationMemberSidebar
               organizationId={selectedOrganizationId}
+              departmentId={membersDepartmentId}
+              workspaceSlug={String(selectedOrganization?.slug || '').trim()}
               organizationName={selectedOrganization?.name || ''}
+              selectedTeamId={selectedTeamId}
+              teams={teams}
+              canAddTeamMembers={Boolean(selectedTeamId) && canUpdateTeam}
+              onTeamMembersSaved={async () => {
+                setMemberListRefreshKey((k) => k + 1);
+                if (selectedOrganizationId) await reloadOrgShell(selectedOrganizationId);
+              }}
               workspaceSearchOpen={workspaceSearchOpen}
               onWorkspaceSearchOpenChange={setWorkspaceSearchOpen}
               searchChannels={channels.filter((c) => c.type !== 'voice')}
@@ -2767,16 +4643,6 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
               refreshKey={memberListRefreshKey}
               currentUserId={user?.userId || user?._id || user?.id}
               myRole={selectedOrganization?.myRole}
-              canReviewJoinApplications={['owner', 'admin'].includes(
-                String(selectedOrganization?.myRole || '').toLowerCase()
-              )}
-              joinApplicationsToReview={joinApplicationsToReview.filter(
-                (app) => String(app.organizationId) === String(selectedOrganizationId)
-              )}
-              loadingJoinApplicationsToReview={loadingJoinApplicationsToReview}
-              respondingJoinReviewKeys={respondingJoinReviewKeys}
-              onApproveJoinApplication={handleApproveJoinApplication}
-              onRejectJoinApplication={handleRejectJoinApplication}
               onMentionUser={(text) => {
                 if (selectedChannelType === 'voice') {
                   setVoiceMessageInput((prev) => `${prev || ''}${text}`);
@@ -2785,73 +4651,20 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
                 }
               }}
               onMemberRemoved={() => setMemberListRefreshKey((k) => k + 1)}
+              memberDockOpen={suiteLayout ? rightPanelOpen : undefined}
             />
             )
           ) : null
         }
         rightWidth={
           selectedChannelType === 'voice' && !workspaceSearchOpen && !voiceChatDismissed
-            ? 'w-[340px]'
-            : 'w-[280px]'
+            ? Math.max(340, rightPanelWidth)
+            : rightPanelWidth
         }
+        onRightWidthChange={suiteLayout ? handleRightWidthChange : undefined}
+        rightAsMobileDrawer={Boolean(suiteLayout && rightPanelOpen && !isLgViewport)}
+        onCloseRightMobile={() => handleRightPanelOpenChange(false)}
       />
-      {workspaceNotificationsOpen && (
-        <Modal
-          isOpen={workspaceNotificationsOpen}
-          onClose={() => setWorkspaceNotificationsOpen(false)}
-          title={`Thong bao - ${selectedOrganization?.name || ''}`}
-          size="lg"
-        >
-          <div className="space-y-3">
-            {loadingWorkspaceNotifications ? (
-              <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm text-gray-300">
-                Dang tai thong bao...
-              </div>
-            ) : workspaceNotifications.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/15 bg-white/[0.03] p-5 text-sm text-gray-400">
-                Chua co thong bao trong to chuc nay.
-              </div>
-            ) : (
-              workspaceNotifications.map((item) => (
-                <button
-                  key={item._id || item.id}
-                  type="button"
-                  onClick={() => {
-                    const data = item.data || {};
-                    if (item.type === 'document' || data.documentId) {
-                      navigate(`/documents?organizationId=${encodeURIComponent(selectedOrganizationId)}`);
-                    } else if (item.type === 'task_assigned' || item.type === 'task_completed' || data.taskId) {
-                      navigate(`/w/${encodeURIComponent(selectedOrganization?.slug || selectedOrganizationId)}?tab=tasks`);
-                    } else {
-                      navigate(`/w/${encodeURIComponent(selectedOrganization?.slug || selectedOrganizationId)}`);
-                    }
-                    setWorkspaceNotificationsOpen(false);
-                  }}
-                  className="block w-full rounded-xl border border-white/10 bg-white/[0.04] p-4 text-left transition hover:bg-white/[0.07]"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-white">
-                        {item.title || t('notifications.defaultTitle')}
-                      </div>
-                      {(item.organizationName || item.data?.organizationName || item.data?.workspaceName) && (
-                        <div className="mt-1 truncate text-[11px] uppercase tracking-wide text-cyan-300">
-                          {item.organizationName || item.data?.workspaceName || item.data?.organizationName}
-                        </div>
-                      )}
-                      <div className="mt-1 line-clamp-2 text-sm text-gray-400">
-                        {item.content || item.message || ''}
-                      </div>
-                    </div>
-                    {!item.isRead ? (
-                      <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-cyan-400" />
-                    ) : null}
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </Modal>
       )}
       {leaveOrgModalOpen && (
         <Modal
@@ -2860,17 +4673,17 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
           title={t('organizations.leaveTitle')}
           size="sm"
         >
-          <p className="text-sm leading-relaxed text-gray-300">
+          <p className="text-sm leading-relaxed text-muted-foreground">
             {t('organizations.leaveIntro')}{' '}
-            <span className="font-semibold text-white">&quot;{leaveOrgPendingName}&quot;</span>.{' '}
+            <span className="font-semibold text-foreground">&quot;{leaveOrgPendingName}&quot;</span>.{' '}
             {t('organizations.leaveOutro')}
           </p>
-          <div className="mt-6 flex flex-wrap justify-end gap-3 border-t border-white/10 pt-4">
+          <div className="mt-6 flex flex-wrap justify-end gap-3 border-t border-border pt-4">
             <button
               type="button"
               onClick={closeLeaveOrgModal}
               disabled={leavingOrg}
-              className="rounded-xl border border-white/20 bg-white/5 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+              className={adminSecondaryBtnClass()}
             >
               {t('nav.cancel')}
             </button>
@@ -2878,8 +4691,10 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
               type="button"
               onClick={confirmLeaveOrganization}
               disabled={leavingOrg}
-              className="rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-4 py-2.5 text-sm font-semibold text-white shadow-[0_0_16px_rgba(225,29,72,0.35)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
+              aria-busy={leavingOrg}
+              className={adminDangerBtnClass()}
             >
+              <AdminBusySpinner busy={leavingOrg} />
               {leavingOrg ? t('organizations.leaving') : t('organizations.leaveBtn')}
             </button>
           </div>
@@ -2904,14 +4719,18 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
               id="org-invite-friend-search"
             />
 
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-1 scrollbar-overlay">
+            <div
+              className="max-h-72 space-y-2 overflow-y-auto pr-1 scrollbar-overlay"
+              aria-busy={loadingInviteFriends}
+            >
               {loadingInviteFriends && (
-                <div className="rounded-lg bg-white/5 p-3 text-sm text-gray-300">
+                <div className="flex items-center gap-2 rounded-lg bg-muted p-3 text-sm text-muted-foreground">
+                  <AdminBusySpinner busy />
                   {t('organizations.loadingFriends')}
                 </div>
               )}
               {!loadingInviteFriends && filteredInviteFriends.length === 0 && (
-                <div className="rounded-lg border border-dashed border-white/15 p-3 text-sm text-gray-400">
+                <div className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
                   {t('organizations.noFriendsInvite')}
                 </div>
               )}
@@ -2921,18 +4740,21 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
                   return (
                     <div
                       key={friend.id}
-                      className="flex items-center justify-between rounded-lg bg-white/5 px-3 py-2"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 transition-colors duration-150 hover:bg-muted motion-reduce:transition-none"
                     >
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-white">{friend.name}</div>
-                        <div className="truncate text-xs text-gray-400">{friend.username}</div>
+                        <div className="truncate text-sm font-semibold text-foreground">{friend.name}</div>
+                        <div className="truncate text-xs text-muted-foreground">{friend.username}</div>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleInviteFriendToOrganization(friend.id)}
                         disabled={inviting}
-                        className="rounded-lg bg-white/10 px-3 py-1.5 text-sm text-white transition hover:bg-white/20 disabled:opacity-50"
+                        aria-busy={inviting}
+                        aria-label={t('organizations.inviteFriendAria', { name: friend.name })}
+                        className={adminSecondaryBtnClass('px-3 py-1.5')}
                       >
+                        <AdminBusySpinner busy={inviting} />
                         {inviting ? t('organizations.inviting') : t('organizations.inviteBtn')}
                       </button>
                     </div>
@@ -2940,573 +4762,114 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
                 })}
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-border bg-muted/40 p-3">
               <div className="mb-2 flex items-center justify-between">
-                <div className="text-sm font-semibold text-white">{t('organizations.inviteByLink')}</div>
+                <div className="text-sm font-semibold text-foreground">{t('organizations.inviteByLink')}</div>
                 {isInviteLinkBeta && (
-                  <span className="rounded-md bg-yellow-500/20 px-2 py-0.5 text-xs text-yellow-300">
-                    Beta
+                  <span className="rounded-md bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning">
+                    {t('organizations.inviteLinkBetaBadge')}
                   </span>
                 )}
               </div>
               <div className="mb-2 grid grid-cols-2 gap-2">
-                <select
-                  value={inviteBranchId}
-                  onChange={(event) => {
-                    const nextBranchId = event.target.value;
-                    const selectedBranch = inviteStructureBranches.find(
-                      (b) => String(b._id) === String(nextBranchId)
-                    );
-                    const nextDivisionId = selectedBranch?.divisions?.[0]?._id
-                      ? String(selectedBranch.divisions[0]._id)
-                      : '';
-                    setInviteBranchId(nextBranchId);
-                    setInviteDivisionId(nextDivisionId);
-                  }}
-                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-2 text-xs text-gray-200"
-                >
-                  {inviteStructureBranches.map((branch) => (
-                    <option key={branch._id} value={branch._id}>
-                      {branch.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={inviteDivisionId}
-                  onChange={(event) => setInviteDivisionId(event.target.value)}
-                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-2 text-xs text-gray-200"
-                >
-                  {(inviteStructureBranches.find((b) => String(b._id) === String(inviteBranchId))
-                    ?.divisions || []
-                  ).map((division) => (
-                    <option key={division._id} value={division._id}>
-                      {division.name}
-                    </option>
-                  ))}
-                </select>
+                <div>
+                  <label htmlFor={`${modalFieldId}-invite-branch`} className={adminLabelClass()}>
+                    {t('organizations.fieldBranch')}
+                  </label>
+                  <select
+                    id={`${modalFieldId}-invite-branch`}
+                    value={inviteBranchId}
+                    onChange={(event) => {
+                      const nextBranchId = event.target.value;
+                      const selectedBranch = inviteStructureBranches.find(
+                        (b) => String(b._id) === String(nextBranchId)
+                      );
+                      const nextDivisionId = selectedBranch?.divisions?.[0]?._id
+                        ? String(selectedBranch.divisions[0]._id)
+                        : '';
+                      setInviteBranchId(nextBranchId);
+                      setInviteDivisionId(nextDivisionId);
+                    }}
+                    disabled={generatingInviteLink}
+                    className={adminInputClass('px-2 py-2 text-xs')}
+                  >
+                    {inviteStructureBranches.map((branch) => (
+                      <option key={branch._id} value={branch._id}>
+                        {branch.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor={`${modalFieldId}-invite-division`} className={adminLabelClass()}>
+                    {t('organizations.fieldDivision')}
+                  </label>
+                  <select
+                    id={`${modalFieldId}-invite-division`}
+                    value={inviteDivisionId}
+                    onChange={(event) => setInviteDivisionId(event.target.value)}
+                    disabled={generatingInviteLink}
+                    className={adminInputClass('px-2 py-2 text-xs')}
+                  >
+                    {(inviteStructureBranches.find((b) => String(b._id) === String(inviteBranchId))
+                      ?.divisions || []
+                    ).map((division) => (
+                      <option key={division._id} value={division._id}>
+                        {division.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div className="mb-2 flex items-center justify-between">
-                <p className="text-[11px] text-cyan-300">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-[11px] text-info">
                   {inviteContextLabel
-                    ? `Link mời vào: ${inviteContextLabel}`
-                    : 'Link mời toàn tổ chức (chưa chọn chi nhánh/khối)'}
+                    ? t('organizations.inviteLinkTo', { label: inviteContextLabel })
+                    : t('organizations.inviteLinkWholeOrg')}
                 </p>
                 <button
                   type="button"
                   onClick={() =>
                     regenerateInviteLinkWithContext(inviteOrgId, inviteBranchId, inviteDivisionId)
                   }
-                  className="rounded-md border border-white/15 px-2 py-1 text-xs text-white hover:bg-white/10"
+                  disabled={generatingInviteLink}
+                  aria-busy={generatingInviteLink}
+                  className={adminSecondaryBtnClass('shrink-0 px-2 py-1 text-xs')}
                 >
-                  Tạo lại link
+                  <AdminBusySpinner busy={generatingInviteLink} />
+                  {t('organizations.regenerateInviteLink')}
                 </button>
               </div>
               <div className="flex gap-2">
+                <label htmlFor={`${modalFieldId}-invite-link`} className="sr-only">
+                  {t('organizations.inviteByLink')}
+                </label>
                 <input
+                  id={`${modalFieldId}-invite-link`}
                   readOnly
                   value={generatedInviteLink || (generatingInviteLink ? t('organizations.generatingLink') : '')}
-                  className="flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-gray-200"
+                  onFocus={(event) => event.target.select()}
+                  className={adminInputClass('flex-1 px-3 py-2 text-xs')}
                 />
                 <button
                   type="button"
                   onClick={handleCopyInviteLink}
                   disabled={!generatedInviteLink || generatingInviteLink}
-                  className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:opacity-90"
+                  className={adminPrimaryBtnClass('px-3 py-2')}
                 >
-                  {t('organizations.copyLinkBtn')}
+                  {inviteLinkCopied ? (
+                    <Check className="h-4 w-4 motion-safe:animate-fade-in-fast" aria-hidden />
+                  ) : null}
+                  {inviteLinkCopied ? t('organizations.linkCopiedShort') : t('organizations.copyLinkBtn')}
                 </button>
               </div>
-              <p className="mt-2 text-xs text-gray-400">
+              <p className="mt-2 text-xs text-muted-foreground">
                 {isInviteLinkBeta ? t('organizations.betaHttp') : t('organizations.betaHttps')}
               </p>
             </div>
           </div>
         </Modal>
       )}
-
-      <Modal
-        isOpen={createOrgModalOpen}
-        onClose={() => setCreateOrgModalOpen(false)}
-        title={`Create Workspace - Step ${createWorkspaceStep}/5`}
-        size="sm"
-      >
-        <div className="space-y-3">
-          {createWorkspaceStep === 1 ? (
-            <input
-              value={createOrgName}
-              onChange={(event) => {
-                const nextName = event.target.value;
-                setCreateOrgName(nextName);
-                setCreateWorkspaceSlug((prev) => prev || toWorkspaceSlug(nextName));
-              }}
-              placeholder="Workspace name"
-              className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
-            />
-          ) : null}
-          {createWorkspaceStep === 2 ? (
-            <div className="space-y-2">
-              <input
-                value={createWorkspaceSlug}
-                onChange={(event) => setCreateWorkspaceSlug(toWorkspaceSlug(event.target.value))}
-                placeholder="workspace-slug"
-                className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
-              />
-              <p className="text-xs text-gray-400">Workspace URL: /w/{createWorkspaceSlug || 'your-slug'}</p>
-            </div>
-          ) : null}
-          {createWorkspaceStep === 3 ? (
-            <div className="space-y-2">
-              <select
-                value={createWorkspaceType}
-                onChange={(event) => setCreateWorkspaceType(event.target.value)}
-                className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none"
-                style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}
-              >
-                <option value="company" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>Company</option>
-                <option value="startup" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>Startup</option>
-                <option value="education" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>Education</option>
-                <option value="community" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>Community</option>
-              </select>
-              <select
-                value={createWorkspaceTeamSize}
-                onChange={(event) => setCreateWorkspaceTeamSize(event.target.value)}
-                className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none"
-                style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}
-              >
-                <option value="1-10" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>1-10</option>
-                <option value="11-50" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>11-50</option>
-                <option value="51-200" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>51-200</option>
-                <option value="201-1000" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>201-1000</option>
-                <option value="1000+" style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}>1000+</option>
-              </select>
-              <input
-                value={createWorkspaceIndustry}
-                onChange={(event) => setCreateWorkspaceIndustry(event.target.value)}
-                placeholder="Industry (optional)"
-                className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
-              />
-            </div>
-          ) : null}
-          {createWorkspaceStep === 4 ? (
-            <div className="space-y-3">
-              <div className="text-xs text-gray-400">Thiết kế cấu trúc tổ chức</div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="text-xs text-gray-300">
-                  Số chi nhánh
-                  <div className="mt-1 flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1 py-1">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={createBranchCountInput}
-                      onChange={(event) =>
-                        updateStructureCountDraft(
-                          event.target.value,
-                          1,
-                          20,
-                          setCreateBranchCountInput,
-                          setCreateBranchCount
-                        )
-                      }
-                      onBlur={() =>
-                        commitStructureCountDraft(
-                          createBranchCountInput,
-                          createBranchCount,
-                          1,
-                          20,
-                          setCreateBranchCountInput,
-                          setCreateBranchCount
-                        )
-                      }
-                      className="w-full rounded-md bg-transparent px-2 py-1.5 text-sm text-white outline-none placeholder:text-gray-500"
-                    />
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createBranchCount,
-                            -1,
-                            1,
-                            20,
-                            setCreateBranchCountInput,
-                            setCreateBranchCount
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createBranchCount,
-                            1,
-                            1,
-                            20,
-                            setCreateBranchCountInput,
-                            setCreateBranchCount
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </label>
-                <label className="text-xs text-gray-300">
-                  Khối / chi nhánh
-                  <div className="mt-1 flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1 py-1">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={createDivisionPerBranchInput}
-                      onChange={(event) =>
-                        updateStructureCountDraft(
-                          event.target.value,
-                          1,
-                          20,
-                          setCreateDivisionPerBranchInput,
-                          setCreateDivisionPerBranch
-                        )
-                      }
-                      onBlur={() =>
-                        commitStructureCountDraft(
-                          createDivisionPerBranchInput,
-                          createDivisionPerBranch,
-                          1,
-                          20,
-                          setCreateDivisionPerBranchInput,
-                          setCreateDivisionPerBranch
-                        )
-                      }
-                      className="w-full rounded-md bg-transparent px-2 py-1.5 text-sm text-white outline-none placeholder:text-gray-500"
-                    />
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createDivisionPerBranch,
-                            -1,
-                            1,
-                            20,
-                            setCreateDivisionPerBranchInput,
-                            setCreateDivisionPerBranch
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createDivisionPerBranch,
-                            1,
-                            1,
-                            20,
-                            setCreateDivisionPerBranchInput,
-                            setCreateDivisionPerBranch
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </label>
-                <label className="text-xs text-gray-300">
-                  Phòng / khối
-                  <div className="mt-1 flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1 py-1">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={createDepartmentPerDivisionInput}
-                      onChange={(event) =>
-                        updateStructureCountDraft(
-                          event.target.value,
-                          1,
-                          30,
-                          setCreateDepartmentPerDivisionInput,
-                          setCreateDepartmentPerDivision
-                        )
-                      }
-                      onBlur={() =>
-                        commitStructureCountDraft(
-                          createDepartmentPerDivisionInput,
-                          createDepartmentPerDivision,
-                          1,
-                          30,
-                          setCreateDepartmentPerDivisionInput,
-                          setCreateDepartmentPerDivision
-                        )
-                      }
-                      className="w-full rounded-md bg-transparent px-2 py-1.5 text-sm text-white outline-none placeholder:text-gray-500"
-                    />
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createDepartmentPerDivision,
-                            -1,
-                            1,
-                            30,
-                            setCreateDepartmentPerDivisionInput,
-                            setCreateDepartmentPerDivision
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createDepartmentPerDivision,
-                            1,
-                            1,
-                            30,
-                            setCreateDepartmentPerDivisionInput,
-                            setCreateDepartmentPerDivision
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </label>
-                <label className="text-xs text-gray-300">
-                  Team / phòng
-                  <div className="mt-1 flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-1 py-1">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={createTeamPerDepartmentInput}
-                      onChange={(event) =>
-                        updateStructureCountDraft(
-                          event.target.value,
-                          1,
-                          30,
-                          setCreateTeamPerDepartmentInput,
-                          setCreateTeamPerDepartment
-                        )
-                      }
-                      onBlur={() =>
-                        commitStructureCountDraft(
-                          createTeamPerDepartmentInput,
-                          createTeamPerDepartment,
-                          1,
-                          30,
-                          setCreateTeamPerDepartmentInput,
-                          setCreateTeamPerDepartment
-                        )
-                      }
-                      className="w-full rounded-md bg-transparent px-2 py-1.5 text-sm text-white outline-none placeholder:text-gray-500"
-                    />
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createTeamPerDepartment,
-                            -1,
-                            1,
-                            30,
-                            setCreateTeamPerDepartmentInput,
-                            setCreateTeamPerDepartment
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustStructureCount(
-                            createTeamPerDepartment,
-                            1,
-                            1,
-                            30,
-                            setCreateTeamPerDepartmentInput,
-                            setCreateTeamPerDepartment
-                          )
-                        }
-                        className="h-7 w-7 rounded-md border border-white/15 text-sm text-gray-300 hover:bg-white/10"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </label>
-              </div>
-
-              <div className="text-xs text-gray-400">Nhập tên cho từng nhánh/khối/phòng/team</div>
-              <div className="max-h-[280px] overflow-y-auto pr-1 scrollbar-overlay space-y-3 rounded-xl border border-white/10 bg-black/20 p-2">
-                {Array.from({ length: Math.max(1, Number(createBranchCount) || 1) }, (_, bIdx) => {
-                  const divisionCount = Math.max(1, Number(createDivisionPerBranch) || 1);
-                  const departmentCount = Math.max(1, Number(createDepartmentPerDivision) || 1);
-                  const teamCount = Math.max(1, Number(createTeamPerDepartment) || 1);
-                  return (
-                    <div key={`branch-${bIdx}`} className="rounded-lg border border-white/10 bg-white/[0.04] p-3">
-                      <div className="mb-1 text-xs font-semibold text-white">Chi nhánh {bIdx + 1}</div>
-                      <input
-                        value={createBranchNames[bIdx] || ''}
-                        onChange={(e) =>
-                          setCreateBranchNames((prev) =>
-                            prev.map((v, i) => (i === bIdx ? e.target.value : v))
-                          )
-                        }
-                        className="w-full rounded-lg border border-white/15 bg-white/[0.03] px-3 py-2 text-sm text-white outline-none"
-                      />
-
-                      <div className="mt-3 space-y-3 border-l border-white/10 pl-3">
-                        {Array.from({ length: divisionCount }, (_, dIdx) => (
-                          <div key={`branch-${bIdx}-div-${dIdx}`} className="space-y-2">
-                            <div className="text-[11px] font-semibold text-gray-200">Khối {dIdx + 1}</div>
-                            <input
-                              value={createDivisionNames?.[bIdx]?.[dIdx] || ''}
-                              onChange={(e) =>
-                                setCreateDivisionNames((prev) =>
-                                  prev.map((branch, bi) =>
-                                    bi !== bIdx
-                                      ? branch
-                                      : branch.map((v, di) => (di === dIdx ? e.target.value : v))
-                                  )
-                                )
-                              }
-                              className="w-full rounded-lg border border-white/15 bg-white/[0.03] px-3 py-2 text-sm text-white outline-none"
-                            />
-
-                            <div className="space-y-2 border-l border-white/10 pl-3">
-                              {Array.from({ length: departmentCount }, (_, depIdx) => (
-                                <div key={`branch-${bIdx}-div-${dIdx}-dept-${depIdx}`} className="space-y-2">
-                                  <div className="text-[11px] font-semibold text-gray-200">Phòng {depIdx + 1}</div>
-                                  <input
-                                    value={createDepartmentNames?.[bIdx]?.[dIdx]?.[depIdx] || ''}
-                                    onChange={(e) =>
-                                      setCreateDepartmentNames((prev) =>
-                                        prev.map((branch, bi) =>
-                                          bi !== bIdx
-                                            ? branch
-                                            : branch.map((division, di) =>
-                                                di !== dIdx
-                                                  ? division
-                                                  : division.map((v, dpt) =>
-                                                      dpt === depIdx ? e.target.value : v
-                                                    )
-                                              )
-                                        )
-                                      )
-                                    }
-                                    className="w-full rounded-lg border border-white/15 bg-white/[0.03] px-3 py-2 text-sm text-white outline-none"
-                                  />
-
-                                  <div className="space-y-2 border-l border-white/10 pl-3">
-                                    {Array.from({ length: teamCount }, (_, tIdx) => (
-                                      <div key={`branch-${bIdx}-div-${dIdx}-dept-${depIdx}-team-${tIdx}`} className="space-y-2">
-                                        <div className="text-[11px] font-semibold text-gray-200">
-                                          Team {depIdx + 1}.{tIdx + 1}
-                                        </div>
-                                        <input
-                                          value={createTeamNames?.[bIdx]?.[dIdx]?.[depIdx]?.[tIdx] || ''}
-                                          onChange={(e) =>
-                                            setCreateTeamNames((prev) =>
-                                              prev.map((branch, bi) =>
-                                                bi !== bIdx
-                                                  ? branch
-                                                  : branch.map((division, di) =>
-                                                      di !== dIdx
-                                                        ? division
-                                                        : division.map((dept, dpt) =>
-                                                            dpt !== depIdx
-                                                              ? dept
-                                                              : dept.map((teamName, teamI) =>
-                                                                  teamI === tIdx
-                                                                    ? e.target.value
-                                                                    : teamName
-                                                                )
-                                                          )
-                                                    )
-                                              )
-                                            )
-                                          }
-                                          className="w-full rounded-lg border border-white/15 bg-white/[0.03] px-3 py-2 text-sm text-white outline-none"
-                                        />
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-          {createWorkspaceStep === 5 ? (
-            <div className="rounded-xl border border-white/15 bg-white/5 p-3 text-sm text-gray-200">
-              <div>Name: {createOrgName || '-'}</div>
-              <div>Slug: {toWorkspaceSlug(createWorkspaceSlug || createOrgName) || '-'}</div>
-              <div>Type: {createWorkspaceType}</div>
-              <div>Team size: {createWorkspaceTeamSize}</div>
-              <div>Industry: {createWorkspaceIndustry || '-'}</div>
-              <div>Branches: {createBranchCount}</div>
-              <div>Divisions/Branch: {createDivisionPerBranch}</div>
-              <div>Departments/Division: {createDepartmentPerDivision}</div>
-              <div>Teams/Department: {createTeamPerDepartment}</div>
-            </div>
-          ) : null}
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateOrgModalOpen(false)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-            >
-              {t('nav.cancel')}
-            </button>
-            {createWorkspaceStep > 1 ? (
-              <button
-                type="button"
-                onClick={() => setCreateWorkspaceStep((step) => Math.max(1, step - 1))}
-                className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-              >
-                Back
-              </button>
-            ) : null}
-            {createWorkspaceStep < 5 ? (
-              <button
-                type="button"
-                onClick={() => setCreateWorkspaceStep((step) => Math.min(5, step + 1))}
-                className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-              >
-                Next
-              </button>
-            ) : null}
-            {createWorkspaceStep === 5 ? (
-              <button
-                type="button"
-                onClick={handleSubmitCreateOrganization}
-                className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-              >
-                Create Workspace
-              </button>
-            ) : null}
-          </div>
-        </div>
-      </Modal>
 
       <ForwardChannelModal
         isOpen={forwardModalOpen}
@@ -3524,144 +4887,131 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
       <Modal
         isOpen={createDivisionModalOpen}
         onClose={() => setCreateDivisionModalOpen(false)}
-        title="Tạo khối"
+        closable={structureModalBusy !== 'division'}
+        title={t('organizationSettings.createDivisionTitle')}
         size="sm"
       >
-        <div className="space-y-3">
-          <label className="text-xs text-gray-300">
-            Chi nhánh
-            <select
-              value={createDivisionBranchId}
-              onChange={(event) => setCreateDivisionBranchId(event.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {branchOptions.map((branch) => (
-                <option key={branch._id} value={branch._id}>
-                  {branch.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <input
-            value={createDivisionName}
-            onChange={(event) => setCreateDivisionName(event.target.value)}
-            placeholder="Tên khối"
-            className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
+        <form
+          className="space-y-3"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSubmitCreateDivision();
+          }}
+        >
+          <StructureSelectField
+            id={`${modalFieldId}-division-branch`}
+            label={t('organizations.fieldBranch')}
+            value={createDivisionBranchId}
+            onChange={setCreateDivisionBranchId}
+            options={branchOptions}
+            disabled={structureModalBusy === 'division'}
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateDivisionModalOpen(false)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-            >
-              {t('nav.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmitCreateDivision}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-            >
-              Tạo khối
-            </button>
-          </div>
-        </div>
+          <StructureNameField
+            id={`${modalFieldId}-division-name`}
+            label={t('organizations.fieldDivisionName')}
+            value={createDivisionName}
+            onChange={(value) => {
+              setCreateDivisionName(value);
+              if (structureNameError) setStructureNameError('');
+            }}
+            placeholder={t('organizationSettings.divisionNamePh')}
+            errorText={structureNameError ? t(structureNameError) : ''}
+            disabled={structureModalBusy === 'division'}
+          />
+          <StructureModalActions
+            cancelLabel={t('nav.cancel')}
+            submitLabel={t('organizations.createDivisionSubmit')}
+            busy={structureModalBusy === 'division'}
+            onCancel={() => setCreateDivisionModalOpen(false)}
+          />
+        </form>
       </Modal>
 
       <Modal
         isOpen={createDeptModalOpen}
         onClose={() => setCreateDeptModalOpen(false)}
+        closable={structureModalBusy !== 'department'}
         title={t('organizations.createDeptTitle')}
         size="sm"
       >
-        <div className="space-y-3">
-          <label className="text-xs text-gray-300">
-            Khối
-            <select
-              value={createDeptDivisionId}
-              onChange={(event) => setCreateDeptDivisionId(event.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {divisionOptions(selectedBranchId).map((division) => (
-                <option key={division._id} value={division._id}>
-                  {division.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <input
-            value={createDeptName}
-            onChange={(event) => setCreateDeptName(event.target.value)}
-            placeholder={t('organizations.createDeptPh')}
-            className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
+        <form
+          className="space-y-3"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSubmitCreateDepartment();
+          }}
+        >
+          <StructureSelectField
+            id={`${modalFieldId}-dept-division`}
+            label={t('organizations.fieldDivision')}
+            value={createDeptDivisionId}
+            onChange={setCreateDeptDivisionId}
+            options={divisionOptions(selectedBranchId)}
+            disabled={structureModalBusy === 'department'}
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateDeptModalOpen(false)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-            >
-              {t('nav.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmitCreateDepartment}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-            >
-              {t('organizations.createDeptSubmit')}
-            </button>
-          </div>
-        </div>
+          <StructureNameField
+            id={`${modalFieldId}-dept-name`}
+            label={t('organizations.fieldDeptName')}
+            value={createDeptName}
+            onChange={(value) => {
+              setCreateDeptName(value);
+              if (structureNameError) setStructureNameError('');
+            }}
+            placeholder={t('organizations.createDeptPh')}
+            errorText={structureNameError ? t(structureNameError) : ''}
+            disabled={structureModalBusy === 'department'}
+          />
+          <StructureModalActions
+            cancelLabel={t('nav.cancel')}
+            submitLabel={t('organizations.createDeptSubmit')}
+            busy={structureModalBusy === 'department'}
+            onCancel={() => setCreateDeptModalOpen(false)}
+          />
+        </form>
       </Modal>
 
       <Modal
         isOpen={createTeamModalOpen}
         onClose={() => setCreateTeamModalOpen(false)}
-        title="Tạo team"
+        closable={structureModalBusy !== 'team'}
+        title={t('organizationSettings.createTeamTitle')}
         size="sm"
       >
-        <div className="space-y-3">
-          <label className="text-xs text-gray-300">
-            Phòng ban
-            <select
-              value={createTeamDepartmentId}
-              onChange={(event) => setCreateTeamDepartmentId(event.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {sidebarDepartments.map((department) => (
-                <option key={department._id} value={department._id}>
-                  {department.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <input
+        <form
+          className="space-y-3"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSubmitCreateTeam();
+          }}
+        >
+          <StructureNameField
+            id={`${modalFieldId}-team-name`}
+            label={t('organizations.fieldTeamName')}
             value={createTeamName}
-            onChange={(event) => setCreateTeamName(event.target.value)}
-            placeholder="Tên team"
-            className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
+            onChange={(value) => {
+              setCreateTeamName(value);
+              if (structureNameError) setStructureNameError('');
+            }}
+            placeholder={t('organizationSettings.createTeamTitle')}
+            errorText={structureNameError ? t(structureNameError) : ''}
+            disabled={structureModalBusy === 'team'}
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateTeamModalOpen(false)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-            >
-              {t('nav.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmitCreateTeam}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-            >
-              Tạo team
-            </button>
-          </div>
-        </div>
+          <StructureModalActions
+            cancelLabel={t('nav.cancel')}
+            submitLabel={t('workspace.createTeam')}
+            busy={structureModalBusy === 'team'}
+            onCancel={() => setCreateTeamModalOpen(false)}
+          />
+        </form>
       </Modal>
 
       <Modal
         isOpen={createChannelModalOpen}
         onClose={() => setCreateChannelModalOpen(false)}
+        closable={structureModalBusy !== 'channel'}
         title={
           createChannelType === 'voice'
             ? t('organizations.createVoiceTitle')
@@ -3669,154 +5019,132 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         }
         size="sm"
       >
-        <div className="space-y-3">
-          <label className="text-xs text-gray-300">
-            Chi nhánh
-            <select
-              value={createChannelBranchId}
-              onChange={(event) => {
-                const nextBranchId = event.target.value;
-                const nextDivisions = divisionOptions(nextBranchId);
-                const nextDivisionId = nextDivisions[0]?._id ? String(nextDivisions[0]._id) : '';
-                const nextDepartments = departmentOptions(nextBranchId, nextDivisionId);
-                const nextDepartmentId = nextDepartments[0]?._id ? String(nextDepartments[0]._id) : '';
-                const nextTeams = teamOptions(nextBranchId, nextDivisionId, nextDepartmentId);
-                const nextTeamId = nextTeams[0]?._id ? String(nextTeams[0]._id) : '';
-                setCreateChannelBranchId(nextBranchId);
-                setCreateChannelDivisionId(nextDivisionId);
-                setCreateChannelDepartmentId(nextDepartmentId);
-                setCreateChannelTeamId(nextTeamId);
-              }}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {branchOptions.map((branch) => (
-                <option key={branch._id} value={branch._id}>
-                  {branch.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="text-xs text-gray-300">
-            Khối
-            <select
-              value={createChannelDivisionId}
-              onChange={(event) => {
-                const nextDivisionId = event.target.value;
-                const nextDepartments = departmentOptions(createChannelBranchId, nextDivisionId);
-                const nextDepartmentId = nextDepartments[0]?._id ? String(nextDepartments[0]._id) : '';
-                const nextTeams = teamOptions(createChannelBranchId, nextDivisionId, nextDepartmentId);
-                const nextTeamId = nextTeams[0]?._id ? String(nextTeams[0]._id) : '';
-                setCreateChannelDivisionId(nextDivisionId);
-                setCreateChannelDepartmentId(nextDepartmentId);
-                setCreateChannelTeamId(nextTeamId);
-              }}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {divisionOptions(createChannelBranchId).map((division) => (
-                <option key={division._id} value={division._id}>
-                  {division.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="text-xs text-gray-300">
-            Phòng ban
-            <select
-              value={createChannelDepartmentId}
-              onChange={(event) => {
-                const nextDepartmentId = event.target.value;
-                const nextTeams = teamOptions(
-                  createChannelBranchId,
-                  createChannelDivisionId,
-                  nextDepartmentId
-                );
-                const nextTeamId = nextTeams[0]?._id ? String(nextTeams[0]._id) : '';
-                setCreateChannelDepartmentId(nextDepartmentId);
-                setCreateChannelTeamId(nextTeamId);
-              }}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {departmentOptions(createChannelBranchId, createChannelDivisionId).map((department) => (
-                <option key={department._id} value={department._id}>
-                  {department.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="text-xs text-gray-300">
-            Team
-            <select
+        <form
+          className="space-y-3"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSubmitCreateChannel();
+          }}
+        >
+          <StructureSelectField
+            id={`${modalFieldId}-channel-branch`}
+            label={t('organizations.fieldBranch')}
+            value={createChannelBranchId}
+            onChange={(nextBranchId) => {
+              const nextDivisions = divisionOptions(nextBranchId);
+              const nextDivisionId = nextDivisions[0]?._id ? String(nextDivisions[0]._id) : '';
+              const nextDepartments = departmentOptions(nextBranchId, nextDivisionId);
+              const nextDepartmentId = nextDepartments[0]?._id ? String(nextDepartments[0]._id) : '';
+              const nextTeams = teamOptions(nextBranchId, nextDivisionId, nextDepartmentId);
+              const nextTeamId = nextTeams[0]?._id ? String(nextTeams[0]._id) : '';
+              setCreateChannelBranchId(nextBranchId);
+              setCreateChannelDivisionId(nextDivisionId);
+              setCreateChannelDepartmentId(nextDepartmentId);
+              setCreateChannelTeamId(nextTeamId);
+            }}
+            options={branchOptions}
+            disabled={structureModalBusy === 'channel'}
+          />
+          <StructureSelectField
+            id={`${modalFieldId}-channel-division`}
+            label={t('organizations.fieldDivision')}
+            value={createChannelDivisionId}
+            onChange={(nextDivisionId) => {
+              const nextDepartments = departmentOptions(createChannelBranchId, nextDivisionId);
+              const nextDepartmentId = nextDepartments[0]?._id ? String(nextDepartments[0]._id) : '';
+              const nextTeams = teamOptions(createChannelBranchId, nextDivisionId, nextDepartmentId);
+              const nextTeamId = nextTeams[0]?._id ? String(nextTeams[0]._id) : '';
+              setCreateChannelDivisionId(nextDivisionId);
+              setCreateChannelDepartmentId(nextDepartmentId);
+              setCreateChannelTeamId(nextTeamId);
+            }}
+            options={divisionOptions(createChannelBranchId)}
+            disabled={structureModalBusy === 'channel'}
+          />
+          <StructureSelectField
+            id={`${modalFieldId}-channel-dept`}
+            label={t('organizations.fieldDepartment')}
+            value={createChannelDepartmentId}
+            onChange={(nextDepartmentId) => {
+              const nextTeams = teamOptions(createChannelBranchId, createChannelDivisionId, nextDepartmentId);
+              const nextTeamId = nextTeams[0]?._id ? String(nextTeams[0]._id) : '';
+              setCreateChannelDepartmentId(nextDepartmentId);
+              setCreateChannelTeamId(nextTeamId);
+            }}
+            options={departmentOptions(createChannelBranchId, createChannelDivisionId)}
+            disabled={structureModalBusy === 'channel'}
+          />
+          {createChannelLevel !== 'department' ? (
+            <StructureSelectField
+              id={`${modalFieldId}-channel-team`}
+              label={t('organizations.fieldTeam')}
               value={createChannelTeamId}
-              onChange={(event) => setCreateChannelTeamId(event.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white"
-            >
-              {teamOptions(createChannelBranchId, createChannelDivisionId, createChannelDepartmentId).map(
-                (team) => (
-                  <option key={team._id} value={team._id}>
-                    {team.name}
-                  </option>
-                )
-              )}
-            </select>
-          </label>
-          <input
+              onChange={setCreateChannelTeamId}
+              options={teamOptions(createChannelBranchId, createChannelDivisionId, createChannelDepartmentId)}
+              disabled={structureModalBusy === 'channel'}
+            />
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('workspace.deptChannelCreateHint')}</p>
+          )}
+          <StructureNameField
+            id={`${modalFieldId}-channel-name`}
+            label={t('organizations.fieldChannelName')}
             value={createChannelName}
-            onChange={(event) => setCreateChannelName(event.target.value)}
+            onChange={(value) => {
+              setCreateChannelName(value);
+              if (structureNameError) setStructureNameError('');
+            }}
             placeholder={
               createChannelType === 'voice'
                 ? t('organizations.voiceChannelPh')
                 : t('organizations.chatChannelPh')
             }
-            className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
+            errorText={structureNameError ? t(structureNameError) : ''}
+            disabled={structureModalBusy === 'channel'}
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreateChannelModalOpen(false)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-            >
-              {t('nav.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmitCreateChannel}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-            >
-              {t('organizations.createChannelSubmit')}
-            </button>
-          </div>
-        </div>
+          <StructureModalActions
+            cancelLabel={t('nav.cancel')}
+            submitLabel={t('organizations.createChannelSubmit')}
+            busy={structureModalBusy === 'channel'}
+            onCancel={() => setCreateChannelModalOpen(false)}
+          />
+        </form>
       </Modal>
       <Modal
         isOpen={renameModalOpen}
         onClose={() => setRenameModalOpen(false)}
-        title="Đổi tên"
+        closable={structureModalBusy !== 'rename'}
+        title={t('organizations.renameTitle')}
         size="sm"
       >
-        <div className="space-y-3">
-          <input
+        <form
+          className="space-y-3"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSubmitRenameEntity();
+          }}
+        >
+          <StructureNameField
+            id={`${modalFieldId}-rename`}
+            label={t('organizations.fieldNewName')}
             value={renameTargetName}
-            onChange={(event) => setRenameTargetName(event.target.value)}
-            placeholder="Tên mới"
-            className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
+            onChange={(value) => {
+              setRenameTargetName(value);
+              if (structureNameError) setStructureNameError('');
+            }}
+            placeholder={t('organizationSettings.newNamePh')}
+            errorText={structureNameError ? t(structureNameError) : ''}
+            disabled={structureModalBusy === 'rename'}
           />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setRenameModalOpen(false)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-sm text-gray-300"
-            >
-              {t('nav.cancel')}
-            </button>
-            <button
-              type="button"
-              onClick={handleSubmitRenameEntity}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
-            >
-              Lưu tên mới
-            </button>
-          </div>
-        </div>
+          <StructureModalActions
+            cancelLabel={t('nav.cancel')}
+            submitLabel={t('organizations.renameSubmit')}
+            busy={structureModalBusy === 'rename'}
+            onCancel={() => setRenameModalOpen(false)}
+          />
+        </form>
       </Modal>
       <OrganizationChannelRoleSettingsModal
         isOpen={channelSettingsOpen}
@@ -3829,8 +5157,9 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         locale={locale}
         isDarkMode={isDarkMode}
         canManageChannelRoles={canManageChannelRoleAccess}
+        onDeleteChannel={handleDeleteWorkspaceChannel}
         onSaved={() => {
-          if (selectedOrganizationId) loadChannelPermissions(selectedOrganizationId);
+          if (selectedOrganizationId) reloadOrgShell(selectedOrganizationId);
         }}
       />
       <OrganizationScopeRoleSettingsModal
@@ -3846,7 +5175,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         isDarkMode={isDarkMode}
         canManage={canManageChannelRoleAccess}
         onSaved={() => {
-          if (selectedOrganizationId) loadChannelPermissions(selectedOrganizationId);
+          if (selectedOrganizationId) reloadOrgShell(selectedOrganizationId);
         }}
       />
       <ConfirmDialog
@@ -3857,6 +5186,7 @@ function OrganizationsPage({ landingDemo = false, initialWorkspaceSlug = '' } = 
         message={t('organizations.deleteMsgMsg')}
         confirmText={t('common.delete')}
         cancelText={t('nav.cancel')}
+        variant="danger"
       />
     </>
   );

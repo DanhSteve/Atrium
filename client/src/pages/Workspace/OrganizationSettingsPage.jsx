@@ -1,74 +1,57 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import NavigationSidebar from '../../components/Layout/NavigationSidebar';
-import { useTheme } from '../../context/ThemeContext';
-import { appShellBg } from '../../theme/shellTheme';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { FIGMA_PAGE_SHELL } from '../../components/Layout/figmaPageClasses';
 import OrganizationSettingsPanel from '../../components/Organization/OrganizationSettingsPanel';
-import { organizationAPI } from '../../services/api/organizationAPI';
+import useOrganizationDetail from '../../hooks/useOrganizationDetail';
 import { useAppStrings } from '../../locales/appStrings';
+import {
+  mapLegacyAdminTabToPath,
+  buildCompanyWorkspacePath,
+} from '../../utils/suitePathUtils';
+import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
 
-const unwrap = (payload) => payload?.data ?? payload;
+const SETTINGS_TAB_TO_ADMIN = {
+  general: 'general',
+  security: 'security',
+  structure: 'structure',
+  roles: 'roles',
+};
 
 /**
  * Cài đặt workspace full màn hình: sidebar app + 2 cột (mục | nội dung) trong OrganizationSettingsPanel.
- * Đường dẫn: /workspaces/:orgId/settings?tab=join
+ * Đường dẫn: /app/collaborate/organizations/:orgId/settings?tab=roles
+ * Single-org: redirect sang /app/admin
  */
 export default function OrganizationSettingsPage() {
-  const { isDarkMode } = useTheme();
   const { t } = useAppStrings();
-  const shell = isDarkMode ? 'flex min-h-screen bg-[#0b0e14]' : `flex min-h-screen ${appShellBg(false)}`;
+  const shell = `flex h-[100dvh] overflow-hidden ${FIGMA_PAGE_SHELL} text-foreground`;
+  const mutedTextCls = 'text-muted-foreground';
   const { orgId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const initialTab = searchParams.get('tab') || undefined;
+  const singleOrg = readSingleOrgModeFlag();
 
-  const [organization, setOrganization] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const organizationHomePath = organization?.slug
-    ? `/w/${encodeURIComponent(organization.slug)}`
-    : '/dashboard';
+  const {
+    organization,
+    loading,
+    reload: refreshOrganization,
+  } = useOrganizationDetail(orgId, { enabled: !singleOrg && Boolean(orgId) });
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      if (!orgId) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      try {
-        const payload = await organizationAPI.getOrganization(orgId);
-        const data = unwrap(payload);
-        const o = data?.data ?? data;
-        if (!cancelled) setOrganization(o || null);
-      } catch {
-        if (!cancelled) setOrganization(null);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [orgId]);
+  const organizationHomePath = buildCompanyWorkspacePath();
+
+  if (singleOrg) {
+    const mapped = SETTINGS_TAB_TO_ADMIN[initialTab] || initialTab || 'overview';
+    return <Navigate to={mapLegacyAdminTabToPath(mapped)} replace />;
+  }
 
   const handleOrganizationUpdated = () => {
-    if (!orgId) return;
-    organizationAPI
-      .getOrganization(orgId)
-      .then((payload) => {
-        const data = unwrap(payload);
-        const o = data?.data ?? data;
-        if (o) setOrganization(o);
-      })
-      .catch(() => {});
+    refreshOrganization().catch(() => {});
   };
 
   if (!orgId) {
     return (
       <div className={shell}>
-        <NavigationSidebar />
-        <main className={`flex flex-1 items-center justify-center ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>
+        <main className={`flex flex-1 items-center justify-center ${mutedTextCls}`}>
           {t('organizationSettings.missingOrgId')}
         </main>
       </div>
@@ -78,8 +61,7 @@ export default function OrganizationSettingsPage() {
   if (loading) {
     return (
       <div className={shell}>
-        <NavigationSidebar />
-        <main className={`flex flex-1 items-center justify-center ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>
+        <main className={`flex flex-1 items-center justify-center ${mutedTextCls}`}>
           {t('organizationSettings.loading')}
         </main>
       </div>
@@ -89,13 +71,12 @@ export default function OrganizationSettingsPage() {
   if (!organization) {
     return (
       <div className={shell}>
-        <NavigationSidebar />
-        <main className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-          <p className={isDarkMode ? 'text-gray-400' : 'text-slate-600'}>{t('organizationSettings.notFound')}</p>
+        <main className={`flex flex-1 flex-col items-center justify-center gap-3 ${mutedTextCls}`}>
+          <p>{t('organizationSettings.notFound')}</p>
           <button
             type="button"
-            onClick={() => navigate('/dashboard')}
-            className="text-cyan-400 hover:underline"
+            onClick={() => navigate(buildCompanyWorkspacePath())}
+            className="text-primary hover:underline"
           >
             {t('organizationSettings.backOrgs')}
           </button>
@@ -106,13 +87,13 @@ export default function OrganizationSettingsPage() {
 
   return (
     <div className={shell}>
-      <NavigationSidebar />
       <OrganizationSettingsPanel
         organization={organization}
         initialTab={initialTab}
+        suiteLayout
         onBack={() => navigate(organizationHomePath)}
         onOrganizationUpdated={handleOrganizationUpdated}
-        onOrganizationDeleted={() => navigate('/dashboard')}
+        onOrganizationDeleted={() => navigate(buildCompanyWorkspacePath())}
       />
     </div>
   );

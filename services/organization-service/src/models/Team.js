@@ -1,4 +1,4 @@
-const { mongoose } = require('/shared/config/mongo');
+const { mongoose } = require('@enterprise/shared/config/mongo');
 
 const teamSchema = new mongoose.Schema(
   {
@@ -28,7 +28,8 @@ const teamSchema = new mongoose.Schema(
     department: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Department',
-      required: true,
+      default: null,
+      index: true,
     },
     leader: {
       type: mongoose.Schema.Types.ObjectId,

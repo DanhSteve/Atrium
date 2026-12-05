@@ -1,14 +1,21 @@
 const axios = require('axios');
-const { isTrustedGatewayForward } = require('/shared/middleware/gatewayTrust');
+const { isTrustedGatewayForward } = require('@enterprise/shared/middleware/gatewayTrust');
 
-const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL || 'http://localhost:3001';
+const AUTH_SERVICE_URL = String(process.env.AUTH_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!AUTH_SERVICE_URL) throw new Error('Thiếu biến môi trường: AUTH_SERVICE_URL');
 
 exports.protect = async (req, res, next) => {
   try {
     const forwardedId = req.headers['x-user-id'];
     if (forwardedId && isTrustedGatewayForward(req)) {
       const id = String(forwardedId).trim();
-      req.user = { id, _id: id, email: req.headers['x-user-email'] || undefined };
+      const systemRole = String(req.headers['x-user-system-role'] || '').trim() || undefined;
+      req.user = {
+        id,
+        _id: id,
+        email: req.headers['x-user-email'] || undefined,
+        ...(systemRole ? { systemRole } : {}),
+      };
       return next();
     }
 

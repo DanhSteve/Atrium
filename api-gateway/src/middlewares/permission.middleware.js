@@ -1,13 +1,71 @@
 const roleService = require('../services/role.service');
-const { getAction, extractServerId, noPermissionRoutes } = require('../config/permissions');
-const { isPublicRoute, normalizePath } = require('../config/services');
+const { readStoredSystemAdminState } = require('../clients/storedSystemRole.client');
+const {
+  getAction,
+  extractServerId,
+  isNoPermissionRoute,
+  isAdminServiceAuthRoute,
+  isTaskAuthBypassRoute,
+  isDownstreamAuthorizedRoute,
+  isSelfRoleReadRequest,
+  isSelfDocumentLibraryRead,
+  isOrgRoleCatalogRead,
+  isRbacV2CatalogRead,
+  isDelegatedUserRoleRead,
+  isDelegatedUserPermissionRead,
+  isDelegatedRoleManageRoute,
+  isPositionGrantAction,
+  consultsStoredSystemAdmin,
+} = require('../config/permissions');
+const { isPublicRoute, isAuthInternalS2SPath, resolveReqApiPath } = require('../config/services');
+const { sendApiError, GENERIC_5XX_MESSAGE } = require('@enterprise/shared/middleware/httpErrorResponse');
+
+const { resolveDenyUnmapped } = require('./permissionDenyUnmapped');
+const DENY_UNMAPPED = resolveDenyUnmapped();
 
 /** Cache kết quả checkPermission (giảm tải role-service) */
 const permissionCache = new Map();
-const CACHE_TTL_MS = Math.max(5000, parseInt(process.env.GATEWAY_PERMISSION_CACHE_TTL_MS || '60000', 10) || 60000);
+const CACHE_TTL_MS = Math.max(5000, parseInt(process.env.GATEWAY_PERMISSION_CACHE_TTL_MS || '15000', 10) || 15000);
 
 function cacheKey(userId, serverId, action) {
   return `${userId}|${serverId}|${action}`;
+}
+
+/**
+ * Hồ sơ user (user:read/user:write) không đủ: hỏi kho auth.
+ * Chỉ bản ghi system admin đang hiệu lực được phép. Claim JWT không tham gia.
+ * @returns {Promise<'allow'|'deny'|'unavailable'|'skip'>}
+ */
+async function resolveStoredAdminForPositionGrant(userId, action) {
+  if (!consultsStoredSystemAdmin(action)) return 'skip';
+  const stored = await readStoredSystemAdminState(userId);
+  if (stored.state === 'admin') return 'allow';
+  if (stored.state === 'unavailable') return 'unavailable';
+  return 'deny';
+}
+
+function denyPermission(res, reason) {
+  return res.status(403).json({
+    success: false,
+    message: 'Permission denied',
+    messageUser: 'Bạn không có quyền thực hiện thao tác này.',
+    reason: reason || 'You do not have permission to perform this action',
+  });
+}
+
+async function finishPositionGrantDenial(res, userId, action, reason) {
+  const storedDecision = await resolveStoredAdminForPositionGrant(userId, action);
+  if (storedDecision === 'allow') return true;
+  if (storedDecision === 'unavailable') {
+    sendApiError(res, 503, {
+      errorCode: 'AUTH_SYSTEM_ROLE_UNAVAILABLE',
+      message: 'system role lookup failed',
+      messageUser: 'Không thể xác minh quyền quản trị hệ thống. Vui lòng thử lại.',
+    });
+    return false;
+  }
+  denyPermission(res, reason);
+  return false;
 }
 
 /**
@@ -16,63 +74,91 @@ function cacheKey(userId, serverId, action) {
  */
 const permissionMiddleware = async (req, res, next) => {
   try {
-    // Bỏ qua routes public (đăng ký, đăng nhập, ...),
-    // và các routes được đánh dấu không cần kiểm tra permission
-    if (isPublicRoute(req.path) || noPermissionRoutes.some((route) => req.path.startsWith(route))) {
+    const apiPath = resolveReqApiPath(req);
+    const pathOnly = String(req.originalUrl || req.url || req.path || '')
+      .split('?')[0]
+      .replace(/\/+/g, '/');
+
+    // Bỏ qua routes public và routes chỉ cần JWT (service đích tự authorize)
+    if (
+      isPublicRoute(apiPath) ||
+      isPublicRoute(req.path) ||
+      isNoPermissionRoute(apiPath) ||
+      isNoPermissionRoute(req.path)
+    ) {
+      return next();
+    }
+
+    // Bootstrap S2S — auth-service tự internalGatewayAuth; không cần req.user ở gateway
+    if (isAuthInternalS2SPath(apiPath) || isAuthInternalS2SPath(req.path)) {
       return next();
     }
 
     // Lấy userId từ req.user (đã được set bởi authMiddleware)
     const userId = req.user?.id;
     if (!userId) {
-      return res.status(401).json({
-        success: false,
+      return sendApiError(res, 401, {
+        errorCode: 'AUTH_NO_TOKEN',
         message: 'Unauthorized',
+        messageUser: 'Vui lòng đăng nhập lại.',
       });
     }
 
-    // Task / Work / AI-task: bỏ qua role theo serverId — chạy NGAY và dùng originalUrl vì req.path
-    // có thể không khớp (proxy/mount). task-service tự kiểm tra creator/assignee.
-    const pathOnly = String(req.originalUrl || req.url || req.path || '')
-      .split('?')[0]
-      .replace(/\/+/g, '/');
-    const pathNorm = normalizePath(pathOnly).toLowerCase();
-    if (
-      pathNorm.startsWith('/api/tasks') ||
-      pathNorm.startsWith('/api/work') ||
-      pathNorm.startsWith('/api/ai/tasks')
-    ) {
+    // Admin management routes — downstream service tự authorize bằng companyAdminAuth.
+    if (isAdminServiceAuthRoute(apiPath) || isAdminServiceAuthRoute(pathOnly)) {
       return next();
     }
 
-    // Lấy action từ route và method
-    const action = getAction(req.method, req.path);
-    
-    // Nếu không có action mapping, cho phép (có thể là route mới chưa config)
+    // Task / project / workspace boards — downstream_authorized: project-service MUST authorize.
+    if (isTaskAuthBypassRoute(apiPath) || isTaskAuthBypassRoute(pathOnly)) {
+      return next();
+    }
+
+    // Lấy action từ route và method (chuẩn hóa /api prefix)
+    const action = getAction(req.method, apiPath);
+
     if (!action) {
-      console.warn(`No action mapping for ${req.method} ${req.path}`);
-      return next();
+      // null action = không cần role-service HOẶC chưa map — phân biệt rõ
+      if (isNoPermissionRoute(apiPath) || isNoPermissionRoute(req.path)) {
+        return next();
+      }
+      if (isDownstreamAuthorizedRoute(apiPath) || isDownstreamAuthorizedRoute(pathOnly)) {
+        return next();
+      }
+      console.warn(
+        `[permission] unmapped route${DENY_UNMAPPED ? ' denied' : ' (log-only)'}:`,
+        req.method,
+        pathOnly
+      );
+      if (!DENY_UNMAPPED) {
+        return next();
+      }
+      return sendApiError(res, 403, {
+        errorCode: 'ROUTE_NOT_PERMITTED',
+        message: 'Route not permitted',
+        messageUser: 'Route chưa được cấp quyền tại gateway.',
+      });
     }
 
-    // Organization permissions được kiểm tra tại organization-service theo membership thực tế.
-    // Bỏ qua check role-service ở gateway để tránh false deny do khác ngữ cảnh serverId.
-    if (action.startsWith('organization:')) {
-      return next();
-    }
-
-    // Role & Permission service: tự xử lý sau khi proxy (JWT đã qua auth middleware).
-    // Tránh 403 do gateway map GET /api/roles → get:default và không có quyền trong Discord-style role cache.
-    const pathWithoutQueryEarly = req.path.split('?')[0];
+    // organization:read/write và grant org chưa map: organization-service tự authorize.
+    // Route RBAC 3 lớp (isPositionGrantAction) đi tiếp để check grantScopes.
     if (
-      pathWithoutQueryEarly.startsWith('/api/roles') ||
-      pathWithoutQueryEarly.startsWith('/api/permissions')
+      !isPositionGrantAction(action) &&
+      (action.startsWith('organization:') || action.startsWith('organization.'))
     ) {
       return next();
     }
 
-    // Voice/WebRTC MVP hiện chưa gắn role-context theo organization/server cho từng event.
-    // Cho phép gateway bỏ qua permission check để tránh chặn bootstrap/join room.
-    if (action.startsWith('voice:')) {
+    // Role CRUD/assign: ủy quyền xuống role-service (gateway không parse JSON body → không lấy được serverId từ body).
+    if (
+      isSelfRoleReadRequest(req, action) ||
+      isSelfDocumentLibraryRead(req, action) ||
+      isOrgRoleCatalogRead(req, action) ||
+      isRbacV2CatalogRead(req, action) ||
+      isDelegatedUserRoleRead(req, action) ||
+      isDelegatedUserPermissionRead(req, action) ||
+      isDelegatedRoleManageRoute(req, action)
+    ) {
       return next();
     }
 
@@ -87,15 +173,11 @@ const permissionMiddleware = async (req, res, next) => {
     // Extract serverId từ request
     const serverId = extractServerId(req);
 
-    // Phân biệt 2 loại chat:
-    // - Chat bạn bè (DM): dùng /api/messages (hoặc /messages) → KHÔNG cần serverId/organizationId
-    // - Chat doanh nghiệp: dùng /api/chat/... → cần serverId/organizationId để check role
-    // Dựa cả vào action mapping và path thực tế để tránh lệch config
+    // Phân biệt 2 loại chat trên /api/messages:
+    // - DM: không có serverId/organizationId → bỏ qua permission context
+    // - Org: có organizationId/serverId → check role
     const isMessagesPath =
-      req.path.startsWith('/api/messages') ||
-      req.path.startsWith('/messages') ||
-      req.path.startsWith('/api/chat/messages') ||
-      req.path.startsWith('/chat/messages');
+      req.path.startsWith('/api/messages') || req.path.startsWith('/messages');
     const isChatRoute = action.startsWith('chat:') || isMessagesPath;
     const hasOrgOrServer =
       req.query?.organizationId ||
@@ -124,6 +206,12 @@ const permissionMiddleware = async (req, res, next) => {
       if (globalActions.some((prefix) => action.startsWith(prefix))) {
         return next();
       }
+
+      // Lobby / join / end theo meetingId không gửi organizationId.
+      // Có organizationId trên query thì check đúng meeting.meeting.*.
+      if (String(action).startsWith('meeting.meeting.')) {
+        return next();
+      }
       
       // Các actions khác cần serverId (bao gồm chat doanh nghiệp)
       return res.status(400).json({
@@ -139,11 +227,9 @@ const permissionMiddleware = async (req, res, next) => {
       if (hit.allowed) {
         return next();
       }
-      return res.status(403).json({
-        success: false,
-        message: 'Permission denied',
-        reason: hit.reason || 'You do not have permission to perform this action',
-      });
+      const proceed = await finishPositionGrantDenial(res, userId, action, hit.reason);
+      if (proceed) return next();
+      return;
     }
 
     const { allowed, reason } = await roleService.checkPermission(
@@ -155,11 +241,9 @@ const permissionMiddleware = async (req, res, next) => {
     permissionCache.set(ck, { allowed, reason, at: now });
 
     if (!allowed) {
-      return res.status(403).json({
-        success: false,
-        message: 'Permission denied',
-        reason: reason || 'You do not have permission to perform this action',
-      });
+      const proceed = await finishPositionGrantDenial(res, userId, action, reason);
+      if (proceed) return next();
+      return;
     }
 
     next();
@@ -167,9 +251,10 @@ const permissionMiddleware = async (req, res, next) => {
     console.error('Permission middleware error:', error);
 
     // Fail-closed: deny access khi có lỗi
-    return res.status(500).json({
-      success: false,
+    return sendApiError(res, 500, {
+      errorCode: 'PERMISSION_CHECK_FAILED',
       message: 'Permission check failed',
+      messageUser: GENERIC_5XX_MESSAGE,
     });
   }
 };

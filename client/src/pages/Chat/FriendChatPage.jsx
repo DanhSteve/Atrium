@@ -1,6 +1,28 @@
 import { useState, useEffect, useCallback, useMemo, useRef, Fragment } from 'react';
 import toast from 'react-hot-toast';
-import { Archive, Ban, Bell, BellOff, Calendar, ChevronsDown, Phone, Pin, Search, Video } from 'lucide-react';
+import {
+  Archive,
+  AtSign,
+  Bell,
+  BellOff,
+  Calendar,
+  ChevronsDown,
+  Image as ImageIcon,
+  Info,
+  Link2,
+  List,
+  MessageSquare,
+  Paperclip,
+  PanelLeft,
+  MoreHorizontal,
+  Phone,
+  Pin,
+  Search,
+  Send,
+  Smile,
+  Video,
+  X,
+} from 'lucide-react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import NavigationSidebar from '../../components/Layout/NavigationSidebar';
 import UnifiedChatComposer from '../../components/Chat/UnifiedChatComposer';
@@ -14,9 +36,9 @@ import FriendProfileModal from '../../components/Chat/FriendProfileModal';
 import ChannelMessageToolbar from '../../components/Organization/ChannelMessageToolbar';
 import ChannelMessageMoreMenu from '../../components/Organization/ChannelMessageMoreMenu';
 import ForwardToFriendModal from '../../components/Organization/ForwardToFriendModal';
-import CreateTaskFromAiModal from '../../components/Chat/CreateTaskFromAiModal';
 import FriendChatRightPanel from '../../components/Chat/FriendChatRightPanel';
 import UserAvatar from '../../components/Shared/UserAvatar';
+import HoverTooltip from '../../components/Shared/HoverTooltip';
 import userService from '../../services/userService';
 import { buildFriendChatAttachments, findViewerIndex } from '../../utils/friendChatMedia';
 import {
@@ -27,27 +49,40 @@ import {
 } from '../../utils/dmConversationList';
 import { copyImageToClipboard } from '../../utils/copyMediaToClipboard';
 import { formatMessagePreview } from '../../features/search/formatMessagePreview';
-import organizationService from '../../services/organizationService';
+import { useQueryClient } from '@tanstack/react-query';
+import { useFriendsList } from '../../hooks/queries';
+import { fetchFriendsList } from '../../hooks/queries/fetchers';
+import FriendChatSidebarTabs from '../../components/Chat/FriendChatSidebarTabs';
+import NewColleagueDmModal from '../../components/Chat/NewColleagueDmModal';
+import ColleagueDirectoryRail from '../../components/Chat/ColleagueDirectoryRail';
+import { loadCompanyColleagues } from '../../components/Chat/loadCompanyColleagues';
+import FriendChatFilterChips, { RAIL_FILTER } from '../../components/Chat/FriendChatFilterChips';
+import { queryKeys } from '../../lib/queryKeys';
+import { parseMessageListPage } from '../../lib/parseMessageListPage';
+import { STALE_TIME_FRIENDS_MS } from '../../lib/queryClient';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { getAiTaskEligibility, AI_TASK_TOOLTIP_SHORT } from '../../utils/aiTaskEligibility';
+import { useOrgMyProfile } from '../../hooks/queries/useOrgMyProfile';
+import { resolveMyDepartmentId } from '../../utils/companySpaceLevel';
+import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
 import ConfirmDialog from '../../components/Shared/ConfirmDialog';
 import Modal from '../../components/Shared/Modal';
 import Toast from '../../components/Shared/Toast';
-import friendService from '../../services/friendService';
 import api from '../../services/api';
 import { uploadChatFileAndCreateMessage } from '../../services/chatFileUpload';
 import ChatUploadProgressBar from '../../components/Chat/ChatUploadProgressBar';
 import ChatUploadPreviewModal from '../../components/Chat/ChatUploadPreviewModal';
+import ComposerEmojiPicker from '../../components/Chat/ComposerEmojiPicker';
 import { useAuth } from '../../context/AuthContext';
 import { getUserDisplayName } from '../../utils/helpers';
 import { shouldPlaceToolbarBelowBubble } from '../../utils/messageToolbarPlacement';
-import { COMPOSER_EMOJI_LIST } from '../../utils/chatEmojiList';
+import { fetchChatMediaFile } from '../../utils/chatGifStickerSend';
+import { normalizeComposerFile } from '../../utils/composerAttachmentUtils';
 import { useSocket } from '../../context/SocketContext';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
 import { useFriendCallSession } from '../../context/FriendCallSessionContext';
 import friendCallService from '../../services/friendCallService';
 import { useTheme } from '../../context/ThemeContext';
 import { appShellBg } from '../../theme/shellTheme';
-import { entShell } from '../../theme/enterpriseWorkspace';
 import { useAppStrings } from '../../locales/appStrings';
 import { useLocale } from '../../context/LocaleContext';
 import {
@@ -58,7 +93,76 @@ import {
 } from '../../features/search';
 import dmMessageService from '../../services/dmMessageService';
 import { isOutgoing } from '../../utils/dmChatHelpers';
+import {
+  DM_INFO_MAX_W,
+  DM_INFO_MIN_W,
+  DM_LIST_MAX_W,
+  DM_LIST_MIN_W,
+  loadDmChatLayoutPrefs,
+  saveDmChatLayoutPrefs,
+} from '../../utils/dmChatLayoutPrefs';
+import { persistDmConversationCache } from '../../utils/dmMessageCache';
 import { useFriendDmRealtime } from '../../hooks/useFriendDmRealtime';
+import { useFriendChatPageFocus } from '../../hooks/useFriendChatPageFocus';
+import FriendChatFigmaView from '../../components/Chat/FriendChatFigmaView';
+import {
+  FIGMA_CHAT_ROOT,
+  FIGMA_CHAT_SIDEBAR,
+  FIGMA_CHAT_SIDEBAR_FILL,
+  FIGMA_CHAT_SIDEBAR_HEAD,
+  FIGMA_CHAT_SIDEBAR_TITLE,
+  FIGMA_CHAT_SIDEBAR_ARCHIVE_BTN,
+  FIGMA_CHAT_SIDEBAR_LIST,
+  FIGMA_CHAT_RAIL_ITEM,
+  FIGMA_CHAT_RAIL_ITEM_ACTIVE,
+  FIGMA_CHAT_RAIL_NAME,
+  FIGMA_CHAT_RAIL_NAME_UNREAD,
+  FIGMA_CHAT_RAIL_PREVIEW,
+  FIGMA_CHAT_RAIL_PREVIEW_UNREAD,
+  FIGMA_CHAT_RAIL_TIME,
+  FIGMA_CHAT_UNREAD_BADGE,
+  FIGMA_CHAT_MAIN_PANEL,
+  FIGMA_CHAT_MAIN_INNER,
+  FIGMA_CHAT_HEADER,
+  FIGMA_CHAT_HEADER_ROW,
+  FIGMA_CHAT_HEADER_AVATAR,
+  FIGMA_CHAT_HEADER_NAME,
+  FIGMA_CHAT_HEADER_META,
+  FIGMA_CHAT_HEADER_STATUS,
+  FIGMA_CHAT_HEADER_TYPING,
+  FIGMA_CHAT_STATUS_DOT,
+  FIGMA_CHAT_HEADER_ACTIONS,
+  FIGMA_CHAT_ICON_BTN,
+  FIGMA_CHAT_ICON_BTN_PHONE,
+  FIGMA_CHAT_ICON_BTN_VIDEO,
+  FIGMA_CHAT_ICON_BTN_ACTIVE,
+  FIGMA_CHAT_MESSAGES,
+  FIGMA_CHAT_MESSAGES_INNER,
+  FIGMA_CHAT_MESSAGES_STACK,
+  FIGMA_CHAT_DATE_DIVIDER_ROW,
+  FIGMA_CHAT_DATE_DIVIDER_LINE,
+  FIGMA_CHAT_DATE_DIVIDER_LABEL,
+  FIGMA_CHAT_BUBBLE_AVATAR_SLOT,
+  FIGMA_CHAT_BUBBLE_AVATAR_HIDDEN,
+  FIGMA_CHAT_BUBBLE_REPLY,
+  FIGMA_CHAT_BUBBLE_REPLY_NAME,
+  FIGMA_CHAT_BUBBLE_TIME,
+  FIGMA_CHAT_BUBBLE_TOOLBAR,
+  FIGMA_CHAT_BUBBLE_TOOLBAR_MINE,
+  FIGMA_CHAT_BUBBLE_TOOLBAR_THEIRS,
+  FIGMA_CHAT_REACTION,
+  FIGMA_CHAT_REACTION_MINE,
+  FIGMA_CHAT_COMPOSER_WRAP,
+  FIGMA_CHAT_REPLY_BANNER,
+  FIGMA_CHAT_EMPTY,
+  FIGMA_CHAT_LOAD_OLDER,
+  figmaChatBubbleRow,
+  figmaChatBubbleCol,
+  figmaChatBubble,
+  figmaChatStatusDotColor,
+  FIGMA_CHAT_SIDEBAR_SEARCH,
+  FIGMA_CHAT_SIDEBAR_SEARCH_WRAP,
+} from '../../components/Chat/figmaChatClasses';
 
 function messageDayKey(iso) {
   if (!iso) return '';
@@ -66,11 +170,11 @@ function messageDayKey(iso) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-const DM_MUTE_STORAGE_KEY = 'voicehub:dm-muted';
-const DM_PIN_STORAGE_KEY = 'voicehub:dm-pinned';
-const DM_PINNED_MESSAGES_STORAGE_KEY = 'voicehub:dm-pinned-messages';
-const DM_ARCHIVE_STORAGE_KEY = 'voicehub:dm-archived';
-const DM_DRAFT_PREFIX = 'voicehub:dm-draft:';
+const DM_MUTE_STORAGE_KEY = 'atrium:dm-muted';
+const DM_PIN_STORAGE_KEY = 'atrium:dm-pinned';
+const DM_PINNED_MESSAGES_STORAGE_KEY = 'atrium:dm-pinned-messages';
+const DM_ARCHIVE_STORAGE_KEY = 'atrium:dm-archived';
+const DM_DRAFT_PREFIX = 'atrium:dm-draft:';
 const DM_PAGE_SIZE = dmMessageService.pageSize;
 
 function loadIdList(storageKey) {
@@ -112,32 +216,53 @@ function saveIdMap(storageKey, value) {
   }
 }
 
-function FriendChatPage({ landingDemo = false } = {}) {
+function FriendChatPage({ suiteLayout = false } = {}) {
   const { isDarkMode } = useTheme();
   const { t } = useAppStrings();
   const { locale } = useLocale();
   const location = useLocation();
   const navigate = useNavigate();
-  const { setActiveWorkspace } = useWorkspace();
+  const { setActiveWorkspace, lastOrganizationId, company, activeWorkspace, singleOrgMode } =
+    useWorkspace();
+  const isSingleCompany = Boolean(singleOrgMode || readSingleOrgModeFlag());
+  const directoryOrgId = String(
+    company?.id || company?._id || activeWorkspace?._id || activeWorkspace?.id || lastOrganizationId || ''
+  ).trim();
+  const showColleagueDirectory = Boolean(suiteLayout && directoryOrgId);
   const [searchParams] = useSearchParams();
+  const departmentIdFromQuery = String(searchParams.get('departmentId') || '').trim();
+  const orgProfileQuery = useOrgMyProfile(directoryOrgId, {
+    enabled: Boolean(showColleagueDirectory && directoryOrgId),
+  });
+  const directoryDepartmentId = useMemo(
+    () =>
+      departmentIdFromQuery || resolveMyDepartmentId(orgProfileQuery.data) || '',
+    [departmentIdFromQuery, orgProfileQuery.data]
+  );
+  /** null = chưa scope / guest·ngoài org; Set = intersection friends ∩ đồng nghiệp phòng. */
+  const [deptColleagueIds, setDeptColleagueIds] = useState(null);
   const [friends, setFriends] = useState([]);
   const [selectedFriendId, setSelectedFriendId] = useState(null);
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessagesState] = useState([]);
   const [message, setMessage] = useState('');
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [messagesLoadError, setMessagesLoadError] = useState(false);
   const [deleteMsgConfirmId, setDeleteMsgConfirmId] = useState(null);
-  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
-  const [blockingFriend, setBlockingFriend] = useState(false);
-  const [unblockConfirmOpen, setUnblockConfirmOpen] = useState(false);
-  const [unblockingFriend, setUnblockingFriend] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [emojiSearch, setEmojiSearch] = useState('');
   const [emojiPickerTab, setEmojiPickerTab] = useState('emoji');
+  const [mediaPickerSending, setMediaPickerSending] = useState(false);
   const fileInputRef = useRef(null);
   const imageInputRef = useRef(null);
+  const selectedFriendIdRef = useRef(selectedFriendId);
+  const messagesLoadSeqRef = useRef(0);
+
+  useEffect(() => {
+    selectedFriendIdRef.current = selectedFriendId;
+  }, [selectedFriendId]);
   /** Snippet tin DM cuối theo bạn: { at, preview, isMine } */
   const [lastDmByFriendId, setLastDmByFriendId] = useState({});
-  /** Đang gọi API để chọn hội thoại mặc định (tránh nháy "chọn bạn") */
+  /** Calling API to select default conversation (avoid flashing "choose friend") */
   const [resolvingDefaultChat, setResolvingDefaultChat] = useState(false);
   const [friendsLoading, setFriendsLoading] = useState(true);
   /** Lọc danh sách bạn trong rail (PageSearchBar) */
@@ -146,6 +271,9 @@ function FriendChatPage({ landingDemo = false } = {}) {
   const [dmMessageSearch, setDmMessageSearch] = useState('');
   const [dmScope, setDmScope] = useState(DM_SCOPE.ALL);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
+  const [rightPanelDrawerOpen, setRightPanelDrawerOpen] = useState(false);
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
+  const [dmLayout, setDmLayout] = useState(() => loadDmChatLayoutPrefs());
   /** null = không upload; 0–100 khi đang gửi file/ảnh */
   const [uploadProgress, setUploadProgress] = useState(null);
   const [editingMessageId, setEditingMessageId] = useState(null);
@@ -155,9 +283,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
   const [forwardModalOpen, setForwardModalOpen] = useState(false);
   const [forwardSourceMessage, setForwardSourceMessage] = useState(null);
   const [forwarding, setForwarding] = useState(false);
-  const [createTaskModalOpen, setCreateTaskModalOpen] = useState(false);
-  const [createTaskSourceMessage, setCreateTaskSourceMessage] = useState(null);
-  const [defaultOrgIdForTask, setDefaultOrgIdForTask] = useState(null);
   const [toolbarPlacementById, setToolbarPlacementById] = useState({});
   const [inlineToast, setInlineToast] = useState(null);
   const [mutedFriendIds, setMutedFriendIds] = useState(() => loadIdList(DM_MUTE_STORAGE_KEY));
@@ -168,7 +293,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
   const [archivedFriendIds, setArchivedFriendIds] = useState(() => loadIdList(DM_ARCHIVE_STORAGE_KEY));
   const [unreadByPeer, setUnreadByPeer] = useState({});
   const [peerTyping, setPeerTyping] = useState(false);
-  const [messagesPage, setMessagesPage] = useState(1);
+  const [nextOlderPageToken, setNextOlderPageToken] = useState(null);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pendingSendsRef = useRef(new Map());
@@ -182,19 +307,57 @@ function FriendChatPage({ landingDemo = false } = {}) {
   const [dmServerSearching, setDmServerSearching] = useState(false);
   const [showArchivedRail, setShowArchivedRail] = useState(false);
   const [pinnedMessagesModalOpen, setPinnedMessagesModalOpen] = useState(false);
-  const [blockedByPeer, setBlockedByPeer] = useState(false);
   const { user } = useAuth();
-  const { openFriendCall } = useFriendCallSession();
+  const { outboundRinging, startOutboundRinging, clearOutboundRinging } = useFriendCallSession();
   const { emit, on, off, onlineUsers, connected: socketConnected } = useSocket();
-  /** Cuộc gọi đi: chờ accept / reject / timeout */
-  const [outboundCall, setOutboundCall] = useState(null);
-  const outboundCallRef = useRef(null);
+  useFriendChatPageFocus({ enabled: true });
+  /** Peer mở từ Directory org — hiện rail tạm nếu chưa có trong GET /friends (auto-friend trễ). */
+  const [directoryOpenPeer, setDirectoryOpenPeer] = useState(null);
+  useEffect(() => {
+    setRightPanelDrawerOpen(false);
+    if (
+      directoryOpenPeer?.id &&
+      selectedFriendId &&
+      String(selectedFriendId) !== String(directoryOpenPeer.id)
+    ) {
+      setDirectoryOpenPeer(null);
+    }
+  }, [selectedFriendId, directoryOpenPeer]);
   const routedDmUserId = String(
     location.state?.openDmUserId || searchParams.get('openDmUserId') || ''
   );
   const routedComposeText = String(
     location.state?.composeText || searchParams.get('composeText') || ''
   );
+  const routedDmDisplayName = String(
+    location.state?.openDmDisplayName || searchParams.get('openDmDisplayName') || ''
+  ).trim();
+  const routedDmAvatar = String(
+    location.state?.openDmAvatar || searchParams.get('openDmAvatar') || ''
+  ).trim();
+  const [sidebarMainTab, setSidebarMainTab] = useState('messages');
+  const [railFilterTab, setRailFilterTab] = useState(RAIL_FILTER.ALL);
+  const [showNewDmModal, setShowNewDmModal] = useState(false);
+  const queryClient = useQueryClient();
+  const setMessages = useCallback((updater) => {
+    setMessagesState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      persistDmConversationCache(queryClient, selectedFriendId, next);
+      return next;
+    });
+  }, [queryClient, selectedFriendId]);
+  const openColleagueDm = useCallback((colleague) => {
+    const id = String(colleague?.userId || '').trim();
+    if (!id) return;
+    setDirectoryOpenPeer({
+      id,
+      name: colleague.displayName || t('friendChat.friendDefault'),
+      avatar: colleague.avatar || null,
+    });
+    setSelectedFriendId(id);
+    setSidebarMainTab('messages');
+    setShowNewDmModal(false);
+  }, [t]);
 
   const formatDateDividerLabel = useCallback(
     (iso) => {
@@ -207,7 +370,9 @@ function FriendChatPage({ landingDemo = false } = {}) {
       const y = new Date(now);
       y.setDate(y.getDate() - 1);
       const yesterday0 = startOf(y);
-      const loc = locale === 'en' ? 'en-US' : 'vi-VN';
+      const LOCALE_TAG_EN = 'en-US';
+      const LOCALE_TAG_VI = 'vi-VN';
+      const loc = locale === 'en' ? LOCALE_TAG_EN : LOCALE_TAG_VI;
       const dd = d.toLocaleDateString(loc, { day: '2-digit', month: '2-digit' });
       if (t0 === today0) return t('friendChat.dateToday', { date: dd });
       if (t0 === yesterday0) return t('friendChat.dateYesterday', { date: dd });
@@ -228,6 +393,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
   const currentUserAvatar = user?.avatar || null;
   const [friendProfiles, setFriendProfiles] = useState({});
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
   const [mediaViewer, setMediaViewer] = useState({ open: false, index: 0 });
   const currentFriendKey = selectedFriendId ? String(selectedFriendId) : '';
   const isCurrentFriendMuted = currentFriendKey ? mutedFriendIds.includes(currentFriendKey) : false;
@@ -240,11 +406,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
     setInlineToast({ message, type });
     setTimeout(() => setInlineToast(null), 3000);
   };
-
-  const clearOutboundCall = useCallback(() => {
-    setOutboundCall(null);
-    outboundCallRef.current = null;
-  }, []);
 
   const toggleMuteCurrentFriend = useCallback(() => {
     if (!currentFriendKey) return;
@@ -282,9 +443,9 @@ function FriendChatPage({ landingDemo = false } = {}) {
       const nextMap = { ...pinnedMessageIdsByFriend, [currentFriendKey]: nextIds };
       setPinnedMessageIdsByFriend(nextMap);
       saveIdMap(DM_PINNED_MESSAGES_STORAGE_KEY, nextMap);
-      toast.success(hasPinned ? 'Đã bỏ ghim tin nhắn' : 'Đã ghim tin nhắn');
+      toast.success(hasPinned ? t('friendChat.msgPinOff') : t('friendChat.msgPinOn'));
     },
-    [currentFriendKey, pinnedMessageIdsByFriend]
+    [currentFriendKey, pinnedMessageIdsByFriend, t]
   );
 
   const openMutualOrganization = useCallback(
@@ -295,48 +456,20 @@ function FriendChatPage({ landingDemo = false } = {}) {
         name: org.name,
         slug: org.slug,
       });
-      navigate('/workspaces', { state: { selectOrganizationId: String(org._id) } });
+      navigate('/collaborate/workspaces', { state: { selectOrganizationId: String(org._id) } });
     },
     [navigate, setActiveWorkspace]
   );
 
-  const cancelOutboundCall = useCallback(async () => {
-    const id = outboundCallRef.current;
-    if (!id) return;
-    outboundCallRef.current = null;
-    setOutboundCall(null);
-    try {
-      await friendCallService.cancel(id);
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  useEffect(() => {
-    outboundCallRef.current = outboundCall?.callId || null;
-  }, [outboundCall?.callId]);
-
-  useEffect(() => {
-    return () => {
-      const id = outboundCallRef.current;
-      if (!id || landingDemo) return;
-      friendCallService.cancel(id).catch(() => {});
-      outboundCallRef.current = null;
-    };
-  }, [landingDemo]);
-
   const startFriendCall = useCallback(
-    async (media) => {
-      if (landingDemo) {
-        toast(t('friendChat.callVideoSoon'), { icon: '📞' });
-        return;
-      }
-      if (!selectedFriendId) return;
-      if (outboundCall?.callId) {
+    async (media, peerIdOverride) => {
+
+      const calleeId = String(peerIdOverride || selectedFriendId || '').trim();
+      if (!calleeId) return;
+      if (outboundRinging?.callId) {
         toast.error(t('friendChat.callConflict'));
         return;
       }
-      const calleeId = String(selectedFriendId);
       try {
         const res = await friendCallService.initiate({ calleeId, media });
         const data = res?.data?.data ?? res?.data;
@@ -346,104 +479,102 @@ function FriendChatPage({ landingDemo = false } = {}) {
           toast.error(t('friendChat.callStartFail'));
           return;
         }
-        setOutboundCall({ callId, roomId, media });
-        toast.success(t('friendChat.callRinging'));
+        const prof = friendProfiles[calleeId];
+        const peerLabel =
+          prof?.displayName || prof?.name || prof?.username || '';
+        startOutboundRinging({
+          callId,
+          roomId,
+          media,
+          calleeId,
+          peerLabel,
+        });
       } catch (err) {
-        const status = err.response?.status;
-        const msg = err.response?.data?.message || err.message;
+        const status = err.status || err.response?.status;
         if (status === 409) toast.error(t('friendChat.callConflict'));
         else if (status === 403) toast.error(t('friendChat.callDenied'));
-        else toast.error(msg || t('friendChat.callStartFail'));
+        else toast.error(resolveApiErrorMessage(err, { t, fallback: t('friendChat.callStartFail') }));
       }
     },
-    [landingDemo, selectedFriendId, outboundCall?.callId, t]
+    [selectedFriendId, outboundRinging?.callId, friendProfiles, startOutboundRinging, t]
   );
 
-  // Load org mặc định cho tạo task — không gọi API khi nhúng landing (tránh 401 / không đụng backend)
+  const handleFriendCallBackFromLog = useCallback(
+    (media, peerId) => {
+      const target = String(peerId || '').trim();
+      if (!target) return;
+      if (String(selectedFriendId || '') !== target) {
+        setSelectedFriendId(target);
+      }
+      void startFriendCall(media, target);
+    },
+    [selectedFriendId, startFriendCall]
+  );
+
+  const acceptedFriendsQuery = useFriendsList({ status: 'accepted', enabled: true });
+
+  const refreshFriendsCache = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.friends.all });
+  }, [queryClient]);
+
+  const mergedFriendsFromQuery = useMemo(() => {
+    const rows = Array.isArray(acceptedFriendsQuery.data) ? acceptedFriendsQuery.data : [];
+    return rows.map((row) => ({ ...row, relationshipStatus: 'accepted' }));
+  }, [acceptedFriendsQuery.data]);
+
   useEffect(() => {
-    if (landingDemo) return undefined;
+
+    if (acceptedFriendsQuery.isError) {
+      toast.error(
+        resolveApiErrorMessage(acceptedFriendsQuery.error, t('friendChat.loadFriendsFail'))
+      );
+      setFriends([]);
+      setFriendsLoading(false);
+      return;
+    }
+    setFriends(mergedFriendsFromQuery);
+    setFriendsLoading(acceptedFriendsQuery.isLoading);
+  }, [
+    currentUserId,
+    t,
+    mergedFriendsFromQuery,
+    acceptedFriendsQuery.isLoading,
+    acceptedFriendsQuery.isError,
+    acceptedFriendsQuery.error,
+  ]);
+
+  useEffect(() => {
+    if (!showColleagueDirectory || !directoryOrgId || !currentUserId) {
+      setDeptColleagueIds(null);
+      return undefined;
+    }
+    if (!directoryDepartmentId) {
+      setDeptColleagueIds(new Set());
+      return undefined;
+    }
     let cancelled = false;
     (async () => {
       try {
-        const r = await organizationService.getMyOrganizations();
-        const payload = r?.data ?? r;
-        const list =
-          payload?.organizations ||
-          payload?.data?.organizations ||
-          (Array.isArray(payload) ? payload : []);
-        const arr = Array.isArray(list) ? list : [];
-        const first = arr[0];
-        const oid = first?._id || first?.id;
-        if (!cancelled && oid) setDefaultOrgIdForTask(String(oid));
+        const { colleagues } = await loadCompanyColleagues(directoryOrgId, currentUserId, {
+          fallback: t('friendChat.friendDefault'),
+          departmentId: directoryDepartmentId,
+        });
+        if (cancelled) return;
+        setDeptColleagueIds(new Set((colleagues || []).map((c) => String(c.userId))));
       } catch {
-        /* DM vẫn dùng được; tạo task cần org */
+        if (!cancelled) setDeptColleagueIds(null);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [landingDemo]);
-
-  const loadFriends = useCallback(async () => {
-    if (landingDemo) {
-      const fid = 'demo-friend-1';
-      setFriends([
-        {
-          friendId: {
-            _id: fid,
-            userId: fid,
-            displayName: 'Lan Anh',
-            username: 'lananh',
-            status: 'online',
-            avatar: '👩',
-          },
-        },
-      ]);
-      setFriendsLoading(false);
-      setSelectedFriendId(fid);
-      setMessages([
-        {
-          _id: 'dm1',
-          senderId: fid,
-          receiverId: currentUserId,
-          content: t('friendChat.demoMsg1'),
-          createdAt: new Date().toISOString(),
-        },
-        {
-          _id: 'dm2',
-          senderId: currentUserId,
-          receiverId: fid,
-          content: t('friendChat.demoMsg2'),
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      return;
-    }
-    setFriendsLoading(true);
-    try {
-      const [acceptedResp, blockedResp] = await Promise.all([
-        friendService.getFriends(),
-        friendService.getFriends({ status: 'blocked' }),
-      ]);
-      const mergeList = (resp, relationshipStatus) => {
-        const payload = resp?.data || resp;
-        const result = payload?.data || payload;
-        const list = result?.friends || result;
-        if (!Array.isArray(list)) return [];
-        return list.map((row) => ({ ...row, relationshipStatus }));
-      };
-      const list = [
-        ...mergeList(acceptedResp, 'accepted'),
-        ...mergeList(blockedResp, 'blocked'),
-      ];
-      setFriends(list);
-    } catch (err) {
-      toast.error(err.response?.data?.message || err.message || t('friendChat.loadFriendsFail'));
-      setFriends([]);
-    } finally {
-      setFriendsLoading(false);
-    }
-  }, [landingDemo, currentUserId, t]);
+  }, [
+    showColleagueDirectory,
+    directoryOrgId,
+    currentUserId,
+    directoryDepartmentId,
+    t,
+  ]);
 
   // Map friends + sắp xếp theo tin nhắn gần nhất; presence realtime khớp Dashboard (onlineUsers từ socket)
   const viewFriends = useMemo(() => {
@@ -458,7 +589,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
             : '';
       const subtitle = title || t('friendChat.dmSubtitle');
       const id = u?._id || u?.userId || u?.id || f.id;
-      const isBlockedByMe = String(f.relationshipStatus || '') === 'blocked';
       /** Luôn unique để tránh cảnh báo key khi thiếu user (id trùng undefined). */
       const listKey =
         id != null && id !== ''
@@ -481,15 +611,34 @@ function FriendChatPage({ landingDemo = false } = {}) {
       return {
         id,
         listKey,
-        name: u?.displayName || u?.username || 'Người dùng',
+        name: u?.displayName || u?.username || t('common.user'),
         avatar: u?.avatar || null,
         status: String(u?.status || 'offline').toLowerCase(),
         subtitle,
-        isBlockedByMe,
         _presenceKeys: uniqueKeys,
       };
     });
-    const sorted = sortFriendsForDmRail(rows, lastDmByFriendId, pinnedFriendIds);
+    const dirId = directoryOpenPeer?.id ? String(directoryOpenPeer.id) : '';
+    if (dirId && !rows.some((r) => String(r.id) === dirId)) {
+      rows.unshift({
+        id: dirId,
+        listKey: `directory-${dirId}`,
+        name: directoryOpenPeer.name || t('common.user'),
+        avatar: directoryOpenPeer.avatar || null,
+        status: 'offline',
+        subtitle: t('friendChat.directoryPeerSubtitle'),
+        _presenceKeys: [dirId],
+      });
+    }
+    const scopedRows =
+      showColleagueDirectory && deptColleagueIds instanceof Set
+        ? rows.filter((r) => {
+            const id = String(r.id || '');
+            if (dirId && id === dirId) return true;
+            return deptColleagueIds.has(id);
+          })
+        : rows;
+    const sorted = sortFriendsForDmRail(scopedRows, lastDmByFriendId, pinnedFriendIds);
     const onlineSet = new Set((onlineUsers || []).map(String));
     return sorted.map((row) => {
       const { _presenceKeys, ...rest } = row;
@@ -502,9 +651,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
         lastIsMine: Boolean(snippet?.isMine),
       };
       /** Khi socket đã nối: chỉ tin danh sách online từ server (khớp Dashboard). */
-      if (rest.isBlockedByMe) {
-        return { ...withSnippet, status: 'offline' };
-      }
       if (socketConnected) {
         return { ...withSnippet, status: inLiveList ? 'online' : 'offline' };
       }
@@ -513,7 +659,17 @@ function FriendChatPage({ landingDemo = false } = {}) {
         status: inLiveList ? 'online' : rest.status,
       };
     });
-  }, [friends, lastDmByFriendId, pinnedFriendIds, onlineUsers, socketConnected, t]);
+  }, [
+    friends,
+    directoryOpenPeer,
+    lastDmByFriendId,
+    pinnedFriendIds,
+    onlineUsers,
+    socketConnected,
+    showColleagueDirectory,
+    deptColleagueIds,
+    t,
+  ]);
 
   const viewFriendsEnriched = useMemo(() => {
     return viewFriends.map((f) => {
@@ -572,35 +728,92 @@ function FriendChatPage({ landingDemo = false } = {}) {
       return showArchivedRail ? archived : !archived;
     });
     const q = friendRailSearch.trim().toLowerCase();
-    if (!q) return visible;
-    return visible.filter((f) => {
-      const previewLine = f.lastPreview
-        ? `${f.lastIsMine ? t('friendChat.railYouPrefix') : ''}${f.lastPreview}`
-        : '';
-      const hay = `${f.name || ''} ${f.subtitle || ''} ${previewLine}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [viewFriendsEnriched, friendRailSearch, archivedFriendIds, showArchivedRail, t]);
+    let list = visible;
+    if (q) {
+      list = visible.filter((f) => {
+        const previewLine = f.lastPreview
+          ? `${f.lastIsMine ? t('friendChat.railYouPrefix') : ''}${f.lastPreview}`
+          : '';
+        const hay = `${f.name || ''} ${f.subtitle || ''} ${previewLine}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    if (!suiteLayout || sidebarMainTab !== 'messages') return list;
+    if (railFilterTab === RAIL_FILTER.ONLINE) {
+      return list.filter((f) => String(f.status || '').toLowerCase() === 'online');
+    }
+    if (railFilterTab === RAIL_FILTER.UNREAD) {
+      return list.filter((f) => {
+        const fid = String(f.id || '');
+        const unreadCount = fid ? Number(unreadByPeer[fid] || 0) : 0;
+        return unreadCount > 0;
+      });
+    }
+    return list;
+  }, [
+    viewFriendsEnriched,
+    friendRailSearch,
+    archivedFriendIds,
+    showArchivedRail,
+    suiteLayout,
+    sidebarMainTab,
+    railFilterTab,
+    unreadByPeer,
+    t,
+  ]);
+
+  const totalDmUnread = useMemo(
+    () =>
+      viewFriendsEnriched.reduce((sum, f) => {
+        const fid = String(f.id || '');
+        if (!fid) return sum;
+        return sum + Number(unreadByPeer[fid] || 0);
+      }, 0),
+    [viewFriendsEnriched, unreadByPeer]
+  );
 
   const dmScopeOptions = useMemo(
     () => [
-      { id: DM_SCOPE.ALL, label: t('friendChat.dmScopeAll'), icon: '📋' },
-      { id: DM_SCOPE.TEXT, label: t('friendChat.dmScopeMessages'), icon: '💬' },
-      { id: DM_SCOPE.FILE, label: t('friendChat.dmScopeFiles'), icon: '📎' },
-      { id: DM_SCOPE.IMAGE, label: t('friendChat.dmScopeImages'), icon: '🖼️' },
-      { id: DM_SCOPE.LINK, label: t('friendChat.dmScopeLinks'), icon: '🔗' },
-      { id: DM_SCOPE.CALENDAR, label: t('friendChat.dmScopeCalendar'), icon: '📅' },
+      {
+        id: DM_SCOPE.ALL,
+        label: t('chat.friends.filterAll'),
+        icon: <List className="inline h-3.5 w-3.5" aria-hidden />,
+      },
+      {
+        id: DM_SCOPE.TEXT,
+        label: t('chat.friends.filterMessages'),
+        icon: <MessageSquare className="inline h-3.5 w-3.5" aria-hidden />,
+      },
+      {
+        id: DM_SCOPE.FILE,
+        label: t('chat.friends.filterFiles'),
+        icon: <Paperclip className="inline h-3.5 w-3.5" aria-hidden />,
+      },
+      {
+        id: DM_SCOPE.IMAGE,
+        label: t('chat.friends.filterImages'),
+        icon: <ImageIcon className="inline h-3.5 w-3.5" aria-hidden />,
+      },
+      {
+        id: DM_SCOPE.LINK,
+        label: t('chat.friends.filterLinks'),
+        icon: <Link2 className="inline h-3.5 w-3.5" aria-hidden />,
+      },
+      {
+        id: DM_SCOPE.CALENDAR,
+        label: t('chat.friends.filterCalendar'),
+        icon: <Calendar className="inline h-3.5 w-3.5" aria-hidden />,
+      },
     ],
     [t]
   );
 
-  /** Lấy snippet tin DM gần nhất với mỗi bạn (từ API /messages). */
+  /** Snippet tin DM gần nhất theo peer — GET /messages?lastByPeer=1 (không dump inbox). */
   const fetchLastDmActivity = useCallback(async () => {
     if (!currentUserId) return {};
     try {
-      const resp = await api.get('/messages', { params: { limit: 500, page: 1 } });
-      const payload = resp?.data || resp;
-      const result = payload?.data || payload;
+      const resp = await dmMessageService.getLastByPeer();
+      const result = dmMessageService.unwrap(resp);
       const list = result?.messages || [];
       if (!Array.isArray(list)) return {};
       return buildDmSnippetMapFromMessages(list, currentUserId, t);
@@ -611,7 +824,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
 
   // Khi có danh sách bạn: tự chọn người đã nhắn gần nhất (không ghi đè nếu user đã chọn)
   useEffect(() => {
-    if (landingDemo) return;
     if (!currentUserId) return;
     if (friends.length === 0) {
       setSelectedFriendId(null);
@@ -658,34 +870,58 @@ function FriendChatPage({ landingDemo = false } = {}) {
     return () => {
       cancelled = true;
     };
-  }, [friends, currentUserId, fetchLastDmActivity, landingDemo, pinnedFriendIds, t]);
+  }, [friends, currentUserId, fetchLastDmActivity, pinnedFriendIds, t]);
 
   const parseMessagesResponse = useCallback((resp) => {
-    const payload = resp?.data || resp;
-    const result = payload?.data || payload;
-    const list = result?.messages || result || [];
-    const arr = Array.isArray(list) ? list : [];
-    const totalPages = result?.totalPages ?? 1;
-    const currentPage = result?.currentPage ?? 1;
-    return { arr, totalPages, currentPage };
+    const page = parseMessageListPage(resp);
+    return {
+      arr: page.messages,
+      totalPages: page.totalPages ?? 1,
+      currentPage: page.currentPage ?? 1,
+      nextPageToken: page.nextPageToken,
+      hasMore: page.hasMore,
+    };
   }, []);
 
   // Load messages khi chọn bạn (trang mới nhất trước)
   const loadMessages = useCallback(
     async (friendId) => {
       if (!friendId) return;
+      const friendKey = String(friendId);
+      const seq = ++messagesLoadSeqRef.current;
+      const isCurrentLoad = () =>
+        seq === messagesLoadSeqRef.current && String(selectedFriendIdRef.current) === friendKey;
+
       setLoadingMessages(true);
-      setMessagesPage(1);
+      setMessagesLoadError(false);
+      setNextOlderPageToken(null);
       try {
         const draftRaw = localStorage.getItem(`${DM_DRAFT_PREFIX}${friendId}`);
-        if (draftRaw != null) setMessage(draftRaw);
-        else setMessage('');
+        if (isCurrentLoad()) {
+          if (draftRaw != null) setMessage(draftRaw);
+          else setMessage('');
+        }
 
-        const resp = await dmMessageService.getConversation(friendId, 1, DM_PAGE_SIZE);
-        const { arr, totalPages, currentPage } = parseMessagesResponse(resp);
+        const cacheKey = queryKeys.dm.messages(friendId);
+        const parsed = await queryClient.fetchQuery({
+          queryKey: cacheKey,
+          queryFn: async () => {
+            const resp = await dmMessageService.getConversation(friendId, {
+              limit: DM_PAGE_SIZE,
+            });
+            return parseMessagesResponse(resp);
+          },
+          staleTime: STALE_TIME_FRIENDS_MS,
+        });
+
+        if (!isCurrentLoad()) return;
+
+        const { arr, totalPages, currentPage, nextPageToken, hasMore } = parsed;
         setMessages(arr);
-        setHasMoreOlder(currentPage < totalPages);
-        setMessagesPage(currentPage);
+        setNextOlderPageToken(nextPageToken || null);
+        setHasMoreOlder(
+          Boolean(hasMore || (currentPage != null && totalPages != null && currentPage < totalPages))
+        );
         if (arr.length && currentUserId) {
           const sorted = [...arr].sort(
             (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
@@ -693,46 +929,66 @@ function FriendChatPage({ landingDemo = false } = {}) {
           const last = sorted[sorted.length - 1];
           setLastDmByFriendId((prev) => mergeDmSnippetMap(prev, last, currentUserId, t));
         }
-      } catch (err) {
-        toast.error(err.response?.data?.message || err.message || t('friendChat.loadMessagesFail'));
+      } catch {
+        if (!isCurrentLoad()) return;
+        setMessagesLoadError(true);
         setMessages([]);
         setHasMoreOlder(false);
       } finally {
-        setLoadingMessages(false);
+        if (isCurrentLoad()) setLoadingMessages(false);
       }
     },
-    [currentUserId, parseMessagesResponse, t]
+    [currentUserId, parseMessagesResponse, t, queryClient]
   );
 
   const loadOlderMessages = useCallback(async () => {
-    if (!selectedFriendId || loadingOlder || !hasMoreOlder) return;
+    if (!selectedFriendId || loadingOlder || !hasMoreOlder || !nextOlderPageToken) return;
+    const friendKey = String(selectedFriendId);
+    const token = nextOlderPageToken;
     setLoadingOlder(true);
     try {
-      const nextPage = messagesPage + 1;
-      const resp = await dmMessageService.getConversation(selectedFriendId, nextPage, DM_PAGE_SIZE);
-      const { arr, totalPages, currentPage } = parseMessagesResponse(resp);
+      const parsed = await queryClient.fetchQuery({
+        queryKey: [...queryKeys.dm.messages(selectedFriendId), 'token', token],
+        queryFn: async () => {
+          const resp = await dmMessageService.getConversation(selectedFriendId, {
+            pageToken: token,
+            limit: DM_PAGE_SIZE,
+          });
+          return parseMessagesResponse(resp);
+        },
+        staleTime: STALE_TIME_FRIENDS_MS,
+      });
+      if (String(selectedFriendIdRef.current) !== friendKey) return;
+      const { arr, totalPages, currentPage, nextPageToken, hasMore } = parsed;
       setMessages((prev) => {
         const ids = new Set(prev.map((x) => String(x._id || x.id)));
         const older = arr.filter((m) => !ids.has(String(m._id || m.id)));
         return [...older, ...prev];
       });
-      setMessagesPage(currentPage);
-      setHasMoreOlder(currentPage < totalPages);
+      setNextOlderPageToken(nextPageToken || null);
+      setHasMoreOlder(
+        Boolean(hasMore || (currentPage != null && totalPages != null && currentPage < totalPages))
+      );
     } catch (err) {
-      toast.error(err.response?.data?.message || err.message || t('friendChat.loadOlderFail'));
+      toast.error(resolveApiErrorMessage(err, { t, fallback: t('friendChat.loadOlderFail') }));
     } finally {
       setLoadingOlder(false);
     }
-  }, [selectedFriendId, loadingOlder, hasMoreOlder, messagesPage, parseMessagesResponse, t]);
-
-  useEffect(() => {
-    loadFriends();
-  }, [loadFriends]);
+  }, [
+    selectedFriendId,
+    loadingOlder,
+    hasMoreOlder,
+    nextOlderPageToken,
+    parseMessagesResponse,
+    t,
+    queryClient,
+  ]);
 
   useEffect(() => {
     if (!routedDmUserId) return;
-    const pickFriendId = () => {
-      for (const f of friends) {
+
+    const pickFriendIdFromRows = (rows) => {
+      for (const f of rows || []) {
         const u = f.friendId || f;
         const candidates = [u?._id, u?.userId, u?.id, f?.userId, f?.id].filter(Boolean).map(String);
         if (candidates.includes(routedDmUserId)) {
@@ -742,36 +998,79 @@ function FriendChatPage({ landingDemo = false } = {}) {
       return null;
     };
 
-    const matched = pickFriendId();
-    if (matched) {
-      setSelectedFriendId(matched);
+    const matchedLocal = pickFriendIdFromRows(friends);
+    if (matchedLocal) {
+      setDirectoryOpenPeer(null);
+      setSelectedFriendId(matchedLocal);
       if (routedComposeText) setMessage(routedComposeText);
       navigate(location.pathname, { replace: true, state: null });
       return;
     }
-    if (!friendsLoading) {
-      toast.error(t('friendChat.friendNotInList'));
+    if (friendsLoading) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        await queryClient.invalidateQueries({ queryKey: queryKeys.friends.all });
+        const accepted = await queryClient.fetchQuery({
+          queryKey: queryKeys.friends.list('accepted'),
+          queryFn: () => fetchFriendsList('accepted'),
+        });
+        if (cancelled) return;
+        const matched = pickFriendIdFromRows(accepted);
+        if (matched) {
+          setDirectoryOpenPeer(null);
+          setSelectedFriendId(matched);
+          if (routedComposeText) setMessage(routedComposeText);
+          navigate(location.pathname, { replace: true, state: null });
+          return;
+        }
+      } catch {
+        /* soft-open bên dưới */
+      }
+      if (cancelled) return;
+      // Directory DN: vẫn mở hội thoại theo userId; gửi tin vẫn qua assertDmCanSend (roster accepted).
+      setDirectoryOpenPeer({
+        id: routedDmUserId,
+        name: routedDmDisplayName || t('common.user'),
+        avatar: routedDmAvatar || null,
+      });
+      setSelectedFriendId(routedDmUserId);
+      if (routedComposeText) setMessage(routedComposeText);
       navigate(location.pathname, { replace: true, state: null });
-    }
-  }, [friends, friendsLoading, location.pathname, navigate, routedComposeText, routedDmUserId]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    friends,
+    friendsLoading,
+    location.pathname,
+    navigate,
+    queryClient,
+    routedComposeText,
+    routedDmAvatar,
+    routedDmDisplayName,
+    routedDmUserId,
+    t,
+  ]);
 
   useEffect(() => {
-    if (landingDemo) return;
     if (selectedFriendId) {
       loadMessages(selectedFriendId);
     }
-  }, [selectedFriendId, loadMessages, landingDemo]);
+  }, [selectedFriendId, loadMessages]);
 
   useEffect(() => {
     setDmMessageSearch('');
     setDmScope(DM_SCOPE.ALL);
     setPeerTyping(false);
     setDmServerSearchResults(null);
-    setBlockedByPeer(false);
   }, [selectedFriendId]);
 
   useEffect(() => {
-    if (!selectedFriendId || landingDemo) return undefined;
+    if (!selectedFriendId) return undefined;
     const key = `${DM_DRAFT_PREFIX}${selectedFriendId}`;
     const timer = setTimeout(() => {
       const trimmed = message.trim();
@@ -783,25 +1082,9 @@ function FriendChatPage({ landingDemo = false } = {}) {
       }
     }, 350);
     return () => clearTimeout(timer);
-  }, [message, selectedFriendId, landingDemo]);
-
-  const onDmSendRejected = useCallback(
-    (payload) => {
-      const code = payload?.code;
-      if (code === 'dm_blocked') {
-        const blockerId = payload?.blockerId ? String(payload.blockerId) : '';
-        if (blockerId && blockerId !== String(currentUserId || '')) {
-          setBlockedByPeer(true);
-        }
-      } else if (code === 'dm_unblocked') {
-        setBlockedByPeer(false);
-      }
-    },
-    [currentUserId]
-  );
+  }, [message, selectedFriendId]);
 
   const { notifyTyping, refreshUnread, armSendTimeout } = useFriendDmRealtime({
-    landingDemo,
     on,
     off,
     emit,
@@ -813,7 +1096,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
     setPeerTyping,
     pendingSendsRef,
     t,
-    onDmSendRejected,
   });
 
   const retrySend = useCallback(
@@ -857,27 +1139,10 @@ function FriendChatPage({ landingDemo = false } = {}) {
     if (!selectedFriendId) return null;
     return viewFriendsEnriched.find((f) => f.id === selectedFriendId) || null;
   }, [viewFriendsEnriched, selectedFriendId]);
-  const isCurrentFriendBlocked = Boolean(currentFriend?.isBlockedByMe);
-  const isDmComposerLocked = isCurrentFriendBlocked || blockedByPeer;
 
   // Gửi tin nhắn qua socket-service (realtime) + optimistic UI
   const handleSend = async () => {
-    if (!selectedFriendId || !message.trim() || isDmComposerLocked) return;
-
-    if (landingDemo) {
-      const text = message.trim();
-      const optimistic = {
-        _id: `demo-${Date.now()}`,
-        senderId: currentUserId,
-        receiverId: selectedFriendId,
-        content: text,
-        createdAt: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, optimistic]);
-      setMessage('');
-      setReplyingToMessage(null);
-      return;
-    }
+    if (!selectedFriendId || !message.trim()) return;
 
     const text = message.trim();
     const tempId = `temp-${Date.now()}`;
@@ -924,13 +1189,55 @@ function FriendChatPage({ landingDemo = false } = {}) {
     emit('friend:send', payload);
   };
 
+  const patchDmLayout = useCallback((patch) => {
+    setDmLayout((prev) => {
+      const saved = saveDmChatLayoutPrefs(patch);
+      return {
+        ...saved,
+        // RHS chỉ đổi khi patch chủ đích — resize width không đóng panel đang mở.
+        rightOpen:
+          patch.rightOpen !== undefined ? Boolean(patch.rightOpen) : prev.rightOpen,
+      };
+    });
+  }, []);
+
+  const toggleDmListPanel = useCallback(() => {
+    patchDmLayout({ leftOpen: !dmLayout.leftOpen });
+  }, [dmLayout.leftOpen, patchDmLayout]);
+
+  const toggleDmInfoPanel = useCallback(() => {
+    setDmLayout((prev) => {
+      const nextOpen = !prev.rightOpen;
+      const saved = saveDmChatLayoutPrefs({ rightOpen: nextOpen });
+      setRightPanelDrawerOpen(nextOpen);
+      return { ...saved, rightOpen: nextOpen };
+    });
+  }, []);
+
+  const closeDmInfoPanel = useCallback(() => {
+    setRightPanelDrawerOpen(false);
+    setDmLayout((prev) => {
+      const saved = saveDmChatLayoutPrefs({ rightOpen: false });
+      return { ...saved, rightOpen: false };
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!headerMoreOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setHeaderMoreOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [headerMoreOpen]);
+
+  useEffect(() => {
+    setHeaderMoreOpen(false);
+  }, [selectedFriendId]);
+
   const openCalendarForFriend = useCallback(
     (opts = {}) => {
       if (!currentFriend?.id) return;
-      if (isCurrentFriendBlocked) {
-        toast.error('Đã chặn người dùng, không thể đặt lịch.');
-        return;
-      }
       navigate('/calendar', {
         state: {
           source: 'friend-chat',
@@ -944,7 +1251,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
         },
       });
     },
-    [currentFriend, isCurrentFriendBlocked, navigate, t]
+    [currentFriend, navigate, t]
   );
 
   const composerMentionItems = useMemo(
@@ -958,7 +1265,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
   );
 
   useEffect(() => {
-    if (!selectedFriendId || landingDemo) return undefined;
+    if (!selectedFriendId) return undefined;
     const id = String(selectedFriendId);
     let cancelled = false;
     (async () => {
@@ -984,7 +1291,8 @@ function FriendChatPage({ landingDemo = false } = {}) {
     return () => {
       cancelled = true;
     };
-  }, [selectedFriendId, landingDemo]);
+    // dataUpdatedAt: refetch friends → làm mới avatar peer đang mở chat
+  }, [selectedFriendId, acceptedFriendsQuery.dataUpdatedAt]);
 
   useEffect(() => {
     setMediaViewer({ open: false, index: 0 });
@@ -1093,70 +1401,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
     [jumpToMessage, handleForwardRequest, requestDeleteMessage, t]
   );
 
-  useEffect(() => {
-    if (landingDemo || !socketConnected || !outboundCall?.callId) return undefined;
-    const id = outboundCall.callId;
-    const match = (p) => String(p?.callId || '') === id;
-
-    const onAccepted = (p) => {
-      if (!match(p)) return;
-      clearOutboundCall();
-      const room = p?.roomId;
-      const media = p?.media === 'audio' ? 'audio' : 'video';
-      if (room) {
-        openFriendCall({
-          roomId: room,
-          callId: id,
-          media,
-          peerLabel: currentFriend?.name || '',
-        });
-      }
-    };
-    const onRejected = (p) => {
-      if (!match(p)) return;
-      clearOutboundCall();
-      toast(t('friendChat.callRejected'));
-    };
-    const onCancelled = (p) => {
-      if (!match(p)) return;
-      clearOutboundCall();
-      toast(t('friendChat.callCancelled'));
-    };
-    const onTimeout = (p) => {
-      if (!match(p)) return;
-      clearOutboundCall();
-      toast(t('friendChat.callTimeout'));
-    };
-    const onEnded = (p) => {
-      if (!match(p)) return;
-      clearOutboundCall();
-    };
-
-    on('call:accepted', onAccepted);
-    on('call:rejected', onRejected);
-    on('call:cancelled', onCancelled);
-    on('call:timeout', onTimeout);
-    on('call:ended', onEnded);
-
-    return () => {
-      off('call:accepted', onAccepted);
-      off('call:rejected', onRejected);
-      off('call:cancelled', onCancelled);
-      off('call:timeout', onTimeout);
-      off('call:ended', onEnded);
-    };
-  }, [
-    landingDemo,
-    socketConnected,
-    outboundCall?.callId,
-    on,
-    off,
-    openFriendCall,
-    clearOutboundCall,
-    t,
-    currentFriend?.name,
-  ]);
-
   const sortedChatMessages = useMemo(() => {
     return [...messages].sort((a, b) => {
       const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -1192,12 +1436,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
     return null;
   }, [sortedChatMessages, currentUserId]);
 
-  const filteredComposerEmojis = useMemo(() => {
-    const keyword = emojiSearch.trim().toLowerCase();
-    if (!keyword) return COMPOSER_EMOJI_LIST;
-    return COMPOSER_EMOJI_LIST.filter((emoji) => emoji.toLowerCase().includes(keyword));
-  }, [emojiSearch]);
-
   const appendEmoji = (emoji) => {
     setMessage((prev) => `${prev || ''}${emoji}`);
     setShowEmojiPicker(false);
@@ -1211,11 +1449,16 @@ function FriendChatPage({ landingDemo = false } = {}) {
     });
   }, []);
 
+  const uploadAbortRef = useRef(null);
+
   const performFileUpload = useCallback(
     async (file) => {
       if (!file || !selectedFriendId) return;
       setFailedUpload(null);
       setUploadProgress(0);
+      uploadAbortRef.current?.abort();
+      const ac = new AbortController();
+      uploadAbortRef.current = ac;
       try {
         const normalized = await uploadChatFileAndCreateMessage(
           api,
@@ -1223,16 +1466,25 @@ function FriendChatPage({ landingDemo = false } = {}) {
           {
             retentionContext: 'dm',
             receiverId: selectedFriendId,
+            signal: ac.signal,
           },
           (p) => setUploadProgress(p)
         );
         toast.success(t('friendChat.fileOk'));
         const id = normalized?._id || normalized?.id;
         setMessages((prev) => {
+          // Ưu tiên tin đã có từ friend:sent (có thể tới trước HTTP response).
           if (id && prev.some((x) => String(x._id || x.id) === String(id))) {
-            return prev;
+            return prev.map((x) =>
+              String(x._id || x.id) === String(id)
+                ? { ...x, ...normalized, _sendStatus: 'sent', _optimistic: false }
+                : x
+            );
           }
-          return [...prev, normalized];
+          return [
+            ...prev,
+            { ...normalized, _sendStatus: 'sent' },
+          ];
         });
         if (normalized) {
           setLastDmByFriendId((prev) =>
@@ -1240,13 +1492,58 @@ function FriendChatPage({ landingDemo = false } = {}) {
           );
         }
       } catch (err) {
-        setFailedUpload({ file });
-        toast.error(err.response?.data?.message || err.message || t('friendChat.fileFail'));
+        const timedOut = err?.code === 'UPLOAD_TIMEOUT' || err?.name === 'AbortError';
+        if (!timedOut) {
+          setFailedUpload({ file });
+        }
+        toast.error(
+          resolveApiErrorMessage(err, {
+            t,
+            fallback: timedOut ? t('friendChat.uploadTimeout') : t('friendChat.fileFail'),
+          })
+        );
       } finally {
+        if (uploadAbortRef.current === ac) uploadAbortRef.current = null;
         setUploadProgress(null);
       }
     },
-    [selectedFriendId, currentUserId, t, setBlockedByPeer]
+    [selectedFriendId, currentUserId, t]
+  );
+
+  useEffect(
+    () => () => {
+      uploadAbortRef.current?.abort();
+    },
+    []
+  );
+
+  const handlePickChatMedia = useCallback(
+    async (item) => {
+      if ((!item?.url && !item?.phrase) || !selectedFriendId || uploadProgress != null) {
+        return false;
+      }
+      setShowEmojiPicker(false);
+      setEmojiSearch('');
+      setMediaPickerSending(true);
+      try {
+        const rawFile = await fetchChatMediaFile(item);
+        const file = normalizeComposerFile(rawFile, t);
+        await performFileUpload(file);
+        return true;
+      } catch (error) {
+        const aborted = error?.name === 'AbortError';
+        toast.error(
+          resolveApiErrorMessage(error, {
+            t,
+            fallback: aborted ? t('friendChat.mediaFetchTimeout') : t('friendChat.fileFail'),
+          })
+        );
+        return false;
+      } finally {
+        setMediaPickerSending(false);
+      }
+    },
+    [selectedFriendId, uploadProgress, performFileUpload, t]
   );
 
   const queueFileForPreview = useCallback(
@@ -1278,7 +1575,9 @@ function FriendChatPage({ landingDemo = false } = {}) {
     (iso) => {
       if (!iso) return '';
       const d = new Date(iso);
-      const loc = locale === 'en' ? 'en-US' : 'vi-VN';
+      const LOCALE_TAG_EN = 'en-US';
+      const LOCALE_TAG_VI = 'vi-VN';
+      const loc = locale === 'en' ? LOCALE_TAG_EN : LOCALE_TAG_VI;
       return d.toLocaleTimeString(loc, {
         hour: 'numeric',
         minute: '2-digit',
@@ -1296,6 +1595,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
     if (mt === 'text') return String(msg.content || '');
     if (mt === 'file' || mt === 'image')
       return msg.fileMeta?.originalName || String(msg.content || '').slice(0, 200) || t('friendChat.attachment');
+    if (mt === 'call_log') return t('friendChat.callLogPreview');
     return String(msg.content || '');
   };
 
@@ -1399,11 +1699,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
     const s = typeof raw === 'string' ? raw : String(raw);
     return s.trim().length > 0;
   };
-
-  const menuCreateTaskCheck = useMemo(
-    () => getAiTaskEligibility(moreMenu.message, { organizationId: defaultOrgIdForTask }),
-    [moreMenu.message, defaultOrgIdForTask]
-  );
 
   const handleMessageRowMouseEnter = (messageId, event) => {
     const el = event?.currentTarget;
@@ -1517,11 +1812,28 @@ function FriendChatPage({ landingDemo = false } = {}) {
     }
   };
 
-  const handleQuickReactMessage = async (msg, emoji) => {
+  const userAlreadyReacted = useCallback(
+    (msg, emoji) => {
+      const me = String(currentUserId || '').trim();
+      if (!me || !emoji) return false;
+      const rows = Array.isArray(msg?.reactions) ? msg.reactions : [];
+      return rows.some(
+        (r) =>
+          String(r.emoji || '') === String(emoji) &&
+          String(r.userId?._id || r.userId || '') === me
+      );
+    },
+    [currentUserId]
+  );
+
+  const handleToggleReaction = async (msg, emoji) => {
     const messageId = msg?._id || msg?.id;
-    if (!messageId || String(messageId).startsWith('temp-')) return;
+    if (!messageId || String(messageId).startsWith('temp-') || !emoji) return;
+    const remove = userAlreadyReacted(msg, emoji);
     try {
-      const resp = await dmMessageService.addReaction(messageId, emoji);
+      const resp = remove
+        ? await dmMessageService.removeReaction(messageId, emoji)
+        : await dmMessageService.addReaction(messageId, emoji);
       const updated = dmMessageService.unwrap(resp);
       setMessages((prev) =>
         prev.map((m) => (String(m._id || m.id) === String(messageId) ? { ...m, ...updated } : m))
@@ -1529,6 +1841,10 @@ function FriendChatPage({ landingDemo = false } = {}) {
     } catch {
       toast.error(t('friendChat.reactionFail'));
     }
+  };
+
+  const handleQuickReactMessage = (msg, emoji) => {
+    void handleToggleReaction(msg, emoji);
   };
 
   const confirmRecallMessage = async (messageId) => {
@@ -1545,58 +1861,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
     }
   };
 
-  const confirmBlockCurrentFriend = async () => {
-    if (!selectedFriendId || landingDemo) return;
-    setBlockingFriend(true);
-    try {
-      await friendService.blockFriend(selectedFriendId);
-      toast.success(t('friendChat.blockOk'));
-      setFriends((prev) =>
-        prev.map((row) => {
-          const uid = row.friendId?._id || row.friendId?.userId || row.friendId;
-          if (String(uid || '') !== String(selectedFriendId)) return row;
-          return { ...row, relationshipStatus: 'blocked' };
-        })
-      );
-      loadFriends();
-      refreshUnread();
-    } catch (err) {
-      toast.error(err.response?.data?.message || err.message || t('friendChat.blockFail'));
-    } finally {
-      setBlockingFriend(false);
-    }
-  };
-
-  const confirmUnblockCurrentFriend = async () => {
-    if (!selectedFriendId || landingDemo) return;
-    setUnblockingFriend(true);
-    try {
-      await friendService.unblockFriend(selectedFriendId);
-      toast.success(t('friendChat.unblockOk'));
-      setBlockedByPeer(false);
-      loadFriends();
-      refreshUnread();
-    } catch (err) {
-      toast.error(err.response?.data?.message || err.message || t('friendChat.unblockFail'));
-    } finally {
-      setUnblockingFriend(false);
-    }
-  };
-
-  const toggleArchiveCurrentFriend = useCallback(() => {
-    if (!currentFriendKey) return;
-    const next = archivedFriendIds.includes(currentFriendKey)
-      ? archivedFriendIds.filter((id) => id !== currentFriendKey)
-      : [...archivedFriendIds, currentFriendKey];
-    saveIdList(DM_ARCHIVE_STORAGE_KEY, next);
-    setArchivedFriendIds(next);
-    toast.success(
-      archivedFriendIds.includes(currentFriendKey)
-        ? t('friendChat.unarchiveOk')
-        : t('friendChat.archiveOk')
-    );
-  }, [archivedFriendIds, currentFriendKey, t]);
-
   const replyLabelForDm = (msg) => {
     if (!msg) return t('friendChat.friendDefault');
     const sid = msg.senderId?._id || msg.senderId;
@@ -1604,81 +1868,98 @@ function FriendChatPage({ landingDemo = false } = {}) {
     return currentFriend?.name || t('friendChat.friendDefault');
   };
 
-  const workspace = useMemo(() => {
-    const ent = entShell(isDarkMode);
-    return {
-      ...ent,
-      composerBar: isDarkMode
-        ? 'relative mt-auto shrink-0 rounded-b-xl border-t border-white/[0.06] bg-[#11141C]/98 px-4 pb-3 pt-2.5'
-        : 'relative mt-auto shrink-0 rounded-b-xl border-t border-slate-200/80 bg-white px-4 pb-3 pt-2.5',
-      composerWrap: 'shrink-0 bg-transparent p-0',
-    };
-  }, [isDarkMode]);
-
   const chatShell = isDarkMode
-    ? 'flex h-screen overflow-hidden bg-[#0F1117] text-slate-100'
-    : `flex h-screen overflow-hidden ${appShellBg(false)} text-slate-900`;
-  const friendRailAside = `${workspace.sidebar} h-full min-h-0 w-[min(280px,92vw)] overflow-hidden sm:w-[260px]`;
-  const railHeadBorder = isDarkMode ? 'border-b border-white/[0.05]' : 'border-b border-slate-200';
-  const railMuted = isDarkMode ? 'text-[#6d7380]' : 'text-slate-500';
-  const railAvatarHover = isDarkMode ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-100';
-  const railActiveStrip = isDarkMode
-    ? 'pointer-events-none absolute left-0 top-1/2 z-10 h-9 w-[3px] -translate-y-1/2 rounded-r-full bg-cyan-500 shadow-[0_0_12px_rgba(34,211,238,0.45)]'
-    : 'pointer-events-none absolute left-0 top-1/2 z-10 h-9 w-[3px] -translate-y-1/2 rounded-r-full bg-cyan-600 shadow-[0_0_12px_rgba(8,145,178,0.35)]';
-  const dmChatScrollTrack =
-    'scrollbar-chat min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain';
-  const emptyText = isDarkMode ? 'text-[#8e9297]' : 'text-slate-500';
-  const headerTitle = workspace.textPrimary;
-  const headerAccent = isDarkMode ? 'text-[#8BA3F5]' : 'text-[#4F6BED]';
-  const headerMeta = isDarkMode ? workspace.textMuted : 'text-slate-500';
-  const iconBtn = isDarkMode
-    ? 'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#b4b8c4] transition hover:bg-white/[0.06] hover:text-white'
-    : 'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900';
-  const avatarTile = isDarkMode
-    ? 'flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-white/[0.08] bg-[#151923] text-sm font-bold text-white shadow-inner'
-    : 'flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 text-sm font-bold text-slate-800 shadow-inner';
-  const replyBanner = isDarkMode
-    ? 'mb-2 flex items-center justify-between gap-2 rounded-t-xl border border-white/[0.08] bg-[#1a1d21] px-3 py-2 text-sm'
-    : 'mb-2 flex items-center justify-between gap-2 rounded-t-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm';
-  const emojiModalPanel = isDarkMode
-    ? 'fixed bottom-24 right-8 z-50 h-[420px] w-[min(520px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-700 bg-[#0b1220] shadow-2xl'
-    : 'fixed bottom-24 right-8 z-50 h-[420px] w-[min(520px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl';
+    ? 'flex h-screen overflow-hidden bg-background/75 text-foreground backdrop-blur-sm dark:bg-background/65'
+    : `flex h-screen overflow-hidden ${appShellBg(false)} text-foreground`;
+  const chatInner = suiteLayout
+    ? `${FIGMA_CHAT_ROOT} min-h-0 flex-1`
+    : `${FIGMA_CHAT_ROOT} min-h-0 min-w-0 flex-1 gap-2 p-2`;
+  const emptyText = 'text-muted-foreground';
+  const headerAccent = 'text-primary';
+  const avatarTile = FIGMA_CHAT_HEADER_AVATAR;
+  const replyBanner = FIGMA_CHAT_REPLY_BANNER;
+  const composerWrap =
+    'shrink-0 rounded-[18px] border border-border bg-surface px-2.5 py-1.5 shadow-[0_8px_24px_rgba(15,23,42,0.10)]';
+  /** Chỉ token màu — kích thước/căn do UnifiedChatComposer flatInner thống nhất h-9×w-9. */
+  const composerSendBtn =
+    'bg-primary/15 text-primary hover:bg-primary/25 hover:text-primary disabled:bg-muted disabled:text-muted-foreground';
 
-  return (
-    <div className={chatShell}>
-      {/* Khung 1: Sidebar nav chỉ icon, thanh trượt riêng */}
-      <NavigationSidebar landingDemo={landingDemo} />
-      <div className={`${workspace.shell} min-h-0 min-w-0 flex-1`}>
-        <div className={workspace.shellInner}>
-        {/* Khung 2: Danh sách bạn — cùng token panel như sidebar tổ chức */}
-        <aside className={friendRailAside}>
-          <div className={`shrink-0 space-y-2 px-2 pb-2 pt-3 ${railHeadBorder}`}>
-            <div className="flex items-center justify-between gap-2">
-              <p className={`text-[10px] font-semibold uppercase tracking-wider ${railMuted}`}>
-                {showArchivedRail ? t('friendChat.archivedRailTitle') : t('friendChat.railTitle')}
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowArchivedRail((v) => !v)}
-                className={`text-[10px] font-semibold underline ${railMuted} hover:text-cyan-400`}
-              >
-                {showArchivedRail ? t('friendChat.showActiveChats') : t('friendChat.showArchived')}
-              </button>
-            </div>
-            <PageSearchBar
-              value={friendRailSearch}
-              onChange={setFriendRailSearch}
-              placeholder={t('friendChat.searchFriendsPlaceholder')}
-              isDarkMode={isDarkMode}
-              id="friend-rail-search"
-              aria-label={t('friendChat.searchFriendsAria')}
-              size="sm"
-              variant="subtle"
-            />
+  const chatSidebar = (
+        <aside className={suiteLayout ? FIGMA_CHAT_SIDEBAR_FILL : FIGMA_CHAT_SIDEBAR}>
+          <div className={FIGMA_CHAT_SIDEBAR_HEAD}>
+            {suiteLayout ? (
+              <>
+                <FriendChatSidebarTabs
+                  activeTab={sidebarMainTab}
+                  onTabChange={setSidebarMainTab}
+                  messagesBadge={totalDmUnread}
+                  showColleagues={showColleagueDirectory}
+                  onNewMessage={() => {
+                    if (showColleagueDirectory) setShowNewDmModal(true);
+                  }}
+                  newMessageTitle={t('friendChat.newDmTitle')}
+                />
+                {sidebarMainTab === 'messages' ? (
+                  <div className={FIGMA_CHAT_SIDEBAR_SEARCH_WRAP}>
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <input
+                      id="friend-rail-search"
+                      aria-label={t('friendChat.searchFriendsAria')}
+                      value={friendRailSearch}
+                      onChange={(e) => setFriendRailSearch(e.target.value)}
+                      placeholder={t('friendChat.searchFriendsPlaceholder')}
+                      className={FIGMA_CHAT_SIDEBAR_SEARCH}
+                    />
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <p className={FIGMA_CHAT_SIDEBAR_TITLE}>
+                    {showArchivedRail ? t('friendChat.archivedRailTitle') : t('friendChat.railTitle')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedRail((v) => !v)}
+                    className={FIGMA_CHAT_SIDEBAR_ARCHIVE_BTN}
+                  >
+                    {showArchivedRail ? t('friendChat.showActiveChats') : t('friendChat.showArchived')}
+                  </button>
+                </div>
+                <PageSearchBar
+                  value={friendRailSearch}
+                  onChange={setFriendRailSearch}
+                  placeholder={t('friendChat.searchFriendsPlaceholder')}
+                  isDarkMode={isDarkMode}
+                  id="friend-rail-search"
+                  aria-label={t('friendChat.searchFriendsAria')}
+                  size="sm"
+                  variant="subtle"
+                />
+              </>
+            )}
           </div>
-          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-2 scrollbar-overlay">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {suiteLayout && sidebarMainTab === 'messages' ? (
+            <FriendChatFilterChips value={railFilterTab} onChange={setRailFilterTab} />
+          ) : null}
+          {suiteLayout && showColleagueDirectory && sidebarMainTab === 'colleagues' ? (
+            <ColleagueDirectoryRail
+              orgId={directoryOrgId}
+              currentUserId={currentUserId}
+              departmentId={directoryDepartmentId}
+              selectedUserId={selectedFriendId}
+              onlineUsers={onlineUsers}
+              onSelectColleague={openColleagueDm}
+            />
+          ) : (
+          <div className={FIGMA_CHAT_SIDEBAR_LIST}>
             {friendsLoading ? (
-              <div className={`py-4 text-center text-[10px] leading-relaxed ${railMuted}`}>
+              <div className={`px-3.5 py-4 text-center text-xs leading-relaxed ${emptyText}`}>
                 {t('friendChat.loadingRail')}
               </div>
             ) : (
@@ -1687,15 +1968,8 @@ function FriendChatPage({ landingDemo = false } = {}) {
                 const fid = String(f.id || '');
                 const isMuted = fid ? mutedFriendIds.includes(fid) : false;
                 const isPinned = fid ? pinnedFriendIds.includes(fid) : false;
-                const isBlocked = Boolean(f.isBlockedByMe);
-                const unreadCount = isBlocked ? 0 : fid ? Number(unreadByPeer[fid] || 0) : 0;
-                const railRing = active
-                  ? isDarkMode
-                    ? 'border-cyan-500/80 bg-[#1e2230] ring-2 ring-cyan-500/35 text-white'
-                    : 'border-cyan-500 bg-white ring-2 ring-cyan-400/40 text-slate-800'
-                  : isDarkMode
-                    ? 'border-white/[0.08] bg-[#151923] text-white group-hover:border-white/15'
-                    : 'border-slate-200 bg-slate-100 text-slate-800 group-hover:border-slate-300';
+                const unreadCount = fid ? Number(unreadByPeer[fid] || 0) : 0;
+                const hasUnread = unreadCount > 0;
                 return (
                   <button
                     key={f.listKey}
@@ -1704,67 +1978,50 @@ function FriendChatPage({ landingDemo = false } = {}) {
                     title={f.name}
                     aria-label={t('friendChat.openChatAria', { name: f.name })}
                     aria-current={active ? 'true' : undefined}
-                    className={`group relative flex w-full items-center gap-2 rounded-xl px-1.5 py-2 text-left outline-none transition ${railAvatarHover} focus-visible:ring-2 ${
-                      isDarkMode ? 'focus-visible:ring-cyan-400/50' : 'focus-visible:ring-cyan-600/35'
-                    }`}
+                    className={`${FIGMA_CHAT_RAIL_ITEM} ${active ? FIGMA_CHAT_RAIL_ITEM_ACTIVE : ''}`}
                   >
-                    {active && <span className={railActiveStrip} aria-hidden />}
                     <UserAvatar
                       avatar={f.avatar}
+                      userId={f.id}
                       name={f.name}
                       size="md"
                       showOnline
                       status={f.status}
-                      ringClassName={`border shadow-inner ${railRing}`}
+                      cacheBust={f.avatar || undefined}
+                      ringClassName="border border-border shadow-inner"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-1">
-                          <div
-                            className={`truncate text-sm font-semibold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
-                          >
+                          <div className={hasUnread ? FIGMA_CHAT_RAIL_NAME_UNREAD : FIGMA_CHAT_RAIL_NAME}>
                             {f.name}
                           </div>
                           {isMuted && (
-                            <BellOff className={`h-3 w-3 shrink-0 ${railMuted}`} aria-hidden />
-                          )}
-                          {isBlocked && (
-                            <Ban
-                              className={`h-3 w-3 shrink-0 ${isDarkMode ? 'text-rose-400/90' : 'text-rose-600'}`}
-                              aria-label={t('friendChat.blockedRailLabel')}
-                            />
+                            <BellOff className={`h-3 w-3 shrink-0 ${emptyText}`} aria-hidden />
                           )}
                         </div>
                         {f.lastAt ? (
-                          <span className={`shrink-0 text-[10px] tabular-nums ${railMuted}`}>
+                          <span className={FIGMA_CHAT_RAIL_TIME}>
                             {formatRailTime(f.lastAt, locale, t)}
                           </span>
                         ) : null}
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-1">
-                        <p className={`min-w-0 truncate text-[11px] ${railMuted}`}>
-                          {isBlocked
-                            ? t('friendChat.blockedRailLabel')
-                            : f.lastPreview
-                              ? `${f.lastIsMine ? t('friendChat.railYouPrefix') : ''}${f.lastPreview}`
-                              : f.subtitle}
+                        <p className={hasUnread ? FIGMA_CHAT_RAIL_PREVIEW_UNREAD : FIGMA_CHAT_RAIL_PREVIEW}>
+                          {f.lastPreview
+                            ? `${f.lastIsMine ? t('friendChat.railYouPrefix') : ''}${f.lastPreview}`
+                            : f.subtitle}
                         </p>
                         <div className="flex shrink-0 items-center gap-1">
                           {unreadCount > 0 && (
-                            <span
-                              className={`min-w-[1.1rem] rounded-full px-1.5 py-0.5 text-center text-[10px] font-bold tabular-nums ${
-                                isDarkMode
-                                  ? 'bg-cyan-500 text-[#0b0e14]'
-                                  : 'bg-cyan-600 text-white'
-                              }`}
-                            >
+                            <span className={FIGMA_CHAT_UNREAD_BADGE}>
                               {unreadCount > 99 ? '99+' : unreadCount}
                             </span>
                           )}
                           {isPinned && (
                             <Pin
-                              className={`h-3 w-3 shrink-0 ${isDarkMode ? 'text-amber-400/90' : 'text-amber-600'}`}
-                              aria-label="Pinned"
+                              className="h-3 w-3 shrink-0 text-warning"
+                              aria-label={t('chat.friends.pinnedAria')}
                             />
                           )}
                         </div>
@@ -1775,171 +2032,253 @@ function FriendChatPage({ landingDemo = false } = {}) {
               })
             )}
             {!friendsLoading && viewFriends.length === 0 && (
-              <div className={`px-1 py-4 text-center text-[10px] leading-relaxed ${railMuted}`}>
+              <div className={`px-3.5 py-4 text-center text-xs leading-relaxed ${emptyText}`}>
                 {t('friendChat.emptyRail')}
               </div>
             )}
             {!friendsLoading && viewFriends.length > 0 && filteredViewFriends.length === 0 && (
-              <div className={`px-1 py-4 text-center text-[10px] leading-relaxed ${railMuted}`}>
+              <div className={`px-3.5 py-4 text-center text-xs leading-relaxed ${emptyText}`}>
                 {t('friendChat.friendSearchNoMatch')}
               </div>
             )}
           </div>
+          )}
+          </div>
         </aside>
+  );
 
-        {/* Khung chat chính (card như workspace) + sidebar phải */}
-        <div className="flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden">
-          <div className={`${workspace.main} min-h-0`}>
-          <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+  const chatMainColumn = (
+    <>
+          <div className={`${FIGMA_CHAT_MAIN_PANEL} min-h-0`}>
+          <div className={FIGMA_CHAT_MAIN_INNER}>
           {friendsLoading ? (
-            <div className={`flex flex-1 items-center justify-center ${emptyText}`}>
+            <div className={FIGMA_CHAT_EMPTY}>
               {t('friendChat.loadingFriends')}
             </div>
-          ) : viewFriends.length === 0 ? (
-            <div className={`flex flex-1 items-center justify-center px-4 text-center ${emptyText}`}>
-              {t('friendChat.emptyMain')}
+          ) : viewFriends.length === 0 && !selectedFriendId ? (
+            <div className={`${FIGMA_CHAT_EMPTY} flex flex-col items-center gap-3 px-4 text-center`}>
+              <p>{t('friendChat.emptyMain')}</p>
+              {showColleagueDirectory ? (
+                <button
+                  type="button"
+                  className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition hover:opacity-95"
+                  onClick={() => setShowNewDmModal(true)}
+                >
+                  {t('friendChat.newDmCta')}
+                </button>
+              ) : null}
             </div>
           ) : resolvingDefaultChat ? (
-            <div className={`flex flex-1 items-center justify-center ${emptyText}`}>{t('friendChat.openingChat')}</div>
+            <div className={FIGMA_CHAT_EMPTY}>{t('friendChat.openingChat')}</div>
           ) : !currentFriend ? (
-            <div className={`flex flex-1 items-center justify-center ${emptyText}`}>{t('friendChat.pickFriend')}</div>
+            <div className={FIGMA_CHAT_EMPTY}>{t('friendChat.pickFriend')}</div>
           ) : (
             <>
-              <header className={workspace.header}>
-                <div className="flex items-start gap-3">
+              <header className={FIGMA_CHAT_HEADER}>
+                <div className={FIGMA_CHAT_HEADER_ROW}>
                   <UserAvatar
                     avatar={currentFriend.avatar}
+                    userId={currentFriend.id}
                     name={currentFriend.name}
                     size="lg"
                     showOnline
                     status={currentFriend.status}
-                    onClick={() => setProfileModalOpen(true)}
+                    onClick={toggleDmInfoPanel}
+                    cacheBust={currentFriend.avatar || undefined}
                     ringClassName={`${avatarTile} cursor-pointer`}
-                    title={t('friendChat.profileTitle')}
+                    title={t('friendChat.toggleInfoPanel')}
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <h2 className={`truncate text-base font-bold tracking-tight ${headerTitle}`}>{currentFriend.name}</h2>
-                    </div>
-                    <p className={`mt-0.5 text-xs ${headerMeta}`} aria-live="polite">
-                      {isCurrentFriendBlocked
-                        ? t('friendChat.blockedRailLabel')
-                        : peerTyping
-                          ? t('friendChat.typing')
-                          : currentFriend.status === 'online'
-                            ? t('friendChat.online')
-                            : t('friendChat.offline')}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
-                      title={t('friendChat.callAudio')}
-                      onClick={() => startFriendCall('audio')}
-                      disabled={Boolean(outboundCall?.callId) || isDmComposerLocked}
-                      className={iconBtn}
+                      className={`${FIGMA_CHAT_HEADER_NAME} block max-w-full text-left hover:text-primary`}
+                      onClick={toggleDmInfoPanel}
+                      title={t('friendChat.toggleInfoPanel')}
                     >
-                      <Phone className="h-5 w-5" strokeWidth={2} />
+                      {currentFriend.name}
                     </button>
-                    <button
-                      type="button"
-                      title={t('friendChat.callVideo')}
-                      onClick={() => startFriendCall('video')}
-                      disabled={Boolean(outboundCall?.callId) || isDmComposerLocked}
-                      className={iconBtn}
-                    >
-                      <Video className="h-5 w-5" strokeWidth={2} />
-                    </button>
-                    <button
-                      type="button"
-                      title={isCurrentFriendMuted ? 'Bật thông báo' : t('friendChat.convoNotif')}
-                      onClick={toggleMuteCurrentFriend}
-                      className={iconBtn}
-                    >
-                      {isCurrentFriendMuted ? (
-                        <BellOff className="h-5 w-5" strokeWidth={2} />
+                    <div className={FIGMA_CHAT_HEADER_META} aria-live="polite">
+                      {peerTyping ? (
+                        <span className={FIGMA_CHAT_HEADER_TYPING}>{t('friendChat.typing')}</span>
                       ) : (
-                        <Bell className="h-5 w-5" strokeWidth={2} />
+                        <>
+                          <span
+                            className={`${FIGMA_CHAT_STATUS_DOT} ${figmaChatStatusDotColor(currentFriend.status)}`}
+                            aria-hidden
+                          />
+                          <span className={FIGMA_CHAT_HEADER_STATUS}>
+                            {currentFriend.status === 'online'
+                              ? t('friendChat.online')
+                              : t('friendChat.offline')}
+                          </span>
+                        </>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      title="Xem tin nhắn đã ghim"
-                      onClick={() => setPinnedMessagesModalOpen(true)}
-                      className={iconBtn}
-                    >
-                      <Pin className="h-5 w-5" strokeWidth={2} />
-                    </button>
-                    <button
-                      type="button"
-                      title={t('friendChat.openConversationSearch')}
-                      onClick={() => setConversationSearchOpen((v) => !v)}
-                      className={iconBtn}
-                      aria-label={t('friendChat.openConversationSearch')}
-                    >
-                      <Search className="h-5 w-5" strokeWidth={2} />
-                    </button>
+                    </div>
+                  </div>
+                  <div className={FIGMA_CHAT_HEADER_ACTIONS}>
+                    <HoverTooltip label={t('friendChat.openConversationList')} placement="bottom">
+                      <button
+                        type="button"
+                        onClick={() => setSidebarDrawerOpen(true)}
+                        className={`${FIGMA_CHAT_ICON_BTN} lg:hidden`}
+                        aria-label={t('friendChat.openConversationList')}
+                      >
+                        <PanelLeft className="h-4 w-4" strokeWidth={2} aria-hidden />
+                      </button>
+                    </HoverTooltip>
+                    {suiteLayout ? (
+                      <HoverTooltip label={t('friendChat.toggleListPanel')} placement="bottom">
+                        <button
+                          type="button"
+                          onClick={toggleDmListPanel}
+                          className={`${
+                            dmLayout.leftOpen ? FIGMA_CHAT_ICON_BTN_ACTIVE : FIGMA_CHAT_ICON_BTN
+                          } hidden lg:inline-flex`}
+                          aria-label={t('friendChat.toggleListPanel')}
+                          aria-expanded={dmLayout.leftOpen}
+                        >
+                          <PanelLeft className="h-4 w-4" strokeWidth={2} aria-hidden />
+                        </button>
+                      </HoverTooltip>
+                    ) : null}
+                    <HoverTooltip label={t('friendChat.callAudio')} placement="bottom">
+                      <button
+                        type="button"
+                        onClick={() => startFriendCall('audio')}
+                        disabled={Boolean(outboundRinging?.callId)}
+                        className={FIGMA_CHAT_ICON_BTN_PHONE}
+                        aria-label={t('friendChat.callAudio')}
+                      >
+                        <Phone className="h-4 w-4" strokeWidth={2} aria-hidden />
+                      </button>
+                    </HoverTooltip>
+                    <HoverTooltip label={t('friendChat.callVideo')} placement="bottom">
+                      <button
+                        type="button"
+                        onClick={() => startFriendCall('video')}
+                        disabled={Boolean(outboundRinging?.callId)}
+                        className={FIGMA_CHAT_ICON_BTN_VIDEO}
+                        aria-label={t('friendChat.callVideo')}
+                      >
+                        <Video className="h-4 w-4" strokeWidth={2} aria-hidden />
+                      </button>
+                    </HoverTooltip>
+                    <HoverTooltip label={t('friendChat.openConversationSearch')} placement="bottom">
+                      <button
+                        type="button"
+                        onClick={() => setConversationSearchOpen((v) => !v)}
+                        className={
+                          conversationSearchOpen ? FIGMA_CHAT_ICON_BTN_ACTIVE : FIGMA_CHAT_ICON_BTN
+                        }
+                        aria-label={t('friendChat.openConversationSearch')}
+                      >
+                        <Search className="h-4 w-4" strokeWidth={2} aria-hidden />
+                      </button>
+                    </HoverTooltip>
+                    <div className="relative">
+                      <HoverTooltip label={t('friendChat.headerMoreActions')} placement="bottom">
+                        <button
+                          type="button"
+                          onClick={() => setHeaderMoreOpen((v) => !v)}
+                          className={headerMoreOpen ? FIGMA_CHAT_ICON_BTN_ACTIVE : FIGMA_CHAT_ICON_BTN}
+                          aria-label={t('friendChat.headerMoreActions')}
+                          aria-expanded={headerMoreOpen}
+                          aria-haspopup="menu"
+                        >
+                          <MoreHorizontal className="h-4 w-4" strokeWidth={2} aria-hidden />
+                        </button>
+                      </HoverTooltip>
+                      {headerMoreOpen ? (
+                        <>
+                          <button
+                            type="button"
+                            className="fixed inset-0 z-40 cursor-default bg-transparent"
+                            aria-label={t('friendChat.headerMoreClose')}
+                            onClick={() => setHeaderMoreOpen(false)}
+                          />
+                          <div
+                            role="menu"
+                            className="absolute right-0 top-full z-50 mt-1 min-w-[12.5rem] overflow-hidden rounded-xl border border-border bg-surface py-1 shadow-lg"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground hover:bg-muted"
+                              onClick={() => {
+                                setHeaderMoreOpen(false);
+                                toggleMuteCurrentFriend();
+                              }}
+                            >
+                              {isCurrentFriendMuted ? (
+                                <BellOff className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              ) : (
+                                <Bell className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              )}
+                              {isCurrentFriendMuted
+                                ? t('friendChat.footerUnmute')
+                                : t('friendChat.convoNotif')}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground hover:bg-muted"
+                              onClick={() => {
+                                setHeaderMoreOpen(false);
+                                setPinnedMessagesModalOpen(true);
+                              }}
+                            >
+                              <Pin className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              {t('friendChat.viewPinnedMessages')}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground hover:bg-muted"
+                              onClick={() => {
+                                setHeaderMoreOpen(false);
+                                setProfileModalOpen(true);
+                              }}
+                            >
+                              <Info className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              {t('friendChat.viewPeerProfile')}
+                            </button>
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+                    <HoverTooltip label={t('friendChat.toggleInfoPanel')} placement="bottom">
+                      <button
+                        type="button"
+                        onClick={toggleDmInfoPanel}
+                        className={`${FIGMA_CHAT_ICON_BTN} lg:hidden`}
+                        aria-label={t('friendChat.toggleInfoPanel')}
+                        aria-expanded={rightPanelDrawerOpen}
+                      >
+                        <Info className="h-4 w-4" strokeWidth={2} aria-hidden />
+                      </button>
+                    </HoverTooltip>
+                    {suiteLayout ? (
+                      <HoverTooltip label={t('friendChat.toggleInfoPanel')} placement="bottom">
+                        <button
+                          type="button"
+                          onClick={toggleDmInfoPanel}
+                          className={`${
+                            dmLayout.rightOpen ? FIGMA_CHAT_ICON_BTN_ACTIVE : FIGMA_CHAT_ICON_BTN
+                          } hidden lg:inline-flex`}
+                          aria-label={t('friendChat.toggleInfoPanel')}
+                          aria-expanded={dmLayout.rightOpen}
+                        >
+                          <Info className="h-4 w-4" strokeWidth={2} aria-hidden />
+                        </button>
+                      </HoverTooltip>
+                    ) : null}
                   </div>
                 </div>
-                {blockedByPeer && !isCurrentFriendBlocked && (
-                  <div
-                    className={`mt-3 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
-                      isDarkMode
-                        ? 'border-amber-500/35 bg-amber-500/10 text-amber-100'
-                        : 'border-amber-200 bg-amber-50 text-amber-900'
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1">{t('friendChat.blockedByPeerBanner')}</span>
-                  </div>
-                )}
-                {isCurrentFriendBlocked && (
-                  <div
-                    className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${
-                      isDarkMode
-                        ? 'border-rose-500/35 bg-rose-500/10 text-rose-100'
-                        : 'border-rose-200 bg-rose-50 text-rose-900'
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1">{t('friendChat.blockedBanner')}</span>
-                    <button
-                      type="button"
-                      onClick={() => setUnblockConfirmOpen(true)}
-                      disabled={unblockingFriend}
-                      className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                        isDarkMode
-                          ? 'bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
-                          : 'bg-white text-rose-800 hover:bg-rose-100'
-                      }`}
-                    >
-                      {t('friendChat.unblockConfirmBtn')}
-                    </button>
-                  </div>
-                )}
-                {outboundCall?.callId && (
-                  <div
-                    className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${
-                      isDarkMode
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-100'
-                        : 'border-amber-300 bg-amber-50 text-amber-950'
-                    }`}
-                  >
-                    <span>{t('friendChat.callRinging')}</span>
-                    <button
-                      type="button"
-                      onClick={cancelOutboundCall}
-                      className={`rounded-md px-2 py-1 text-xs font-semibold ${
-                        isDarkMode ? 'bg-zinc-800 text-amber-100 hover:bg-zinc-700' : 'bg-white text-amber-900 hover:bg-amber-100'
-                      }`}
-                    >
-                      {t('friendChat.cancelCall')}
-                    </button>
-                  </div>
-                )}
               </header>
               <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
                 <div
                   ref={chatScrollRef}
-                  className={dmChatScrollTrack}
+                  className={FIGMA_CHAT_MESSAGES}
                   onScroll={handleDmChatScroll}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
@@ -1948,13 +2287,40 @@ function FriendChatPage({ landingDemo = false } = {}) {
                     if (file) handleFriendFileSelected({ target: { files: [file], value: '' } });
                   }}
                 >
-                  <div className="flex min-h-full min-w-0 flex-col px-4 py-3">
-                    <div className="mt-auto flex w-full flex-col gap-3">
+                  <div className={FIGMA_CHAT_MESSAGES_INNER}>
+                    <div className={FIGMA_CHAT_MESSAGES_STACK}>
                       {loadingMessages ? (
                         <div
-                          className={`flex min-h-[30vh] items-center justify-center text-center ${emptyText}`}
+                          className="flex min-h-[30vh] flex-col gap-3 py-4"
+                          aria-busy="true"
+                          aria-label={t('friendChat.loadingMessages')}
                         >
-                          {t('friendChat.loadingMessages')}
+                          {[0, 1, 2, 3, 4].map((i) => (
+                            <div
+                              key={`dm-skel-${i}`}
+                              className={`flex ${i % 2 === 0 ? 'justify-start' : 'justify-end'}`}
+                            >
+                              <div
+                                className={`h-11 max-w-[70%] animate-pulse rounded-2xl bg-muted ${
+                                  i % 3 === 0 ? 'w-[48%]' : i % 3 === 1 ? 'w-[62%]' : 'w-[40%]'
+                                }`}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      ) : messagesLoadError ? (
+                        <div
+                          role="alert"
+                          className="flex min-h-[30vh] flex-col items-center justify-center gap-3 px-4 text-center"
+                        >
+                          <p className="text-sm text-destructive">{t('chat.friends.loadFail')}</p>
+                          <button
+                            type="button"
+                            onClick={() => loadMessages(selectedFriendId)}
+                            className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted motion-safe:transition-colors motion-reduce:transition-none"
+                          >
+                            {t('chat.friends.retry')}
+                          </button>
                         </div>
                       ) : (
                         <>
@@ -1964,11 +2330,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
                                 type="button"
                                 onClick={loadOlderMessages}
                                 disabled={loadingOlder}
-                                className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
-                                  isDarkMode
-                                    ? 'border-white/10 bg-[#12151f] text-cyan-300 hover:bg-white/5'
-                                    : 'border-slate-200 bg-white text-cyan-700 hover:bg-slate-50'
-                                }`}
+                                className={FIGMA_CHAT_LOAD_OLDER}
                               >
                                 {loadingOlder ? t('friendChat.loadingOlder') : t('friendChat.loadOlder')}
                               </button>
@@ -1982,13 +2344,15 @@ function FriendChatPage({ landingDemo = false } = {}) {
 
                     const isMine = myId && senderId === myId;
 
-                    const displayName = isMine
-                      ? currentUserName
-                      : currentFriend?.name || t('friendChat.friendDefault');
-
                     const prev = idx > 0 ? visibleChatMessages[idx - 1] : null;
                     const showDayDivider =
                       !prev || messageDayKey(m.createdAt) !== messageDayKey(prev.createdAt);
+
+                    const prevSenderId = prev
+                      ? String(prev.senderId?._id || prev.senderId || '')
+                      : '';
+                    const prevSame =
+                      !showDayDivider && prev && prevSenderId === senderId;
 
                     const replyId = m.replyToMessageId;
                     const parentMsg = replyId
@@ -2013,228 +2377,200 @@ function FriendChatPage({ landingDemo = false } = {}) {
                     const sendPending = isMine && m._sendStatus === 'pending';
                     const reactionRows = Array.isArray(m.reactions) ? m.reactions : [];
 
-                    const contentTextCls = isDarkMode ? 'text-[#dcddde]' : 'text-slate-800';
-
                     return (
                       <Fragment key={mid != null && mid !== '' ? String(mid) : `dm-msg-${idx}`}>
                         {showDayDivider && (
-                          <div className="flex justify-center py-2">
-                            <span
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[10px] font-semibold uppercase tracking-wide ${
-                                isDarkMode
-                                  ? 'border-white/[0.06] bg-[#12151f] text-[#8e9297]'
-                                  : 'border-slate-200 bg-white text-slate-500 shadow-sm'
-                              }`}
-                            >
+                          <div className={FIGMA_CHAT_DATE_DIVIDER_ROW}>
+                            <div className={FIGMA_CHAT_DATE_DIVIDER_LINE} aria-hidden />
+                            <span className={FIGMA_CHAT_DATE_DIVIDER_LABEL}>
                               {formatDateDividerLabel(m.createdAt)}
                             </span>
+                            <div className={FIGMA_CHAT_DATE_DIVIDER_LINE} aria-hidden />
                           </div>
                         )}
                         <div
                           data-dm-message-id={mid != null ? String(mid) : undefined}
-                          className={`group/msg relative -mx-4 px-4 py-0.5 transition-colors ${
-                            isDarkMode ? 'hover:bg-white/[0.035]' : 'hover:bg-slate-100/90'
-                          }`}
+                          className={figmaChatBubbleRow(isMine, prevSame)}
                           onMouseEnter={(e) => handleMessageRowMouseEnter(mid, e)}
                         >
-                          {showToolbar && (
+                          {!isMine && (
                             <div
-                              className={`pointer-events-none absolute right-4 z-30 opacity-0 transition-opacity duration-150 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 ${
-                                toolbarPlace === 'below'
-                                  ? 'top-full mt-1'
-                                  : '-top-1 -translate-y-full'
+                              className={`${FIGMA_CHAT_BUBBLE_AVATAR_SLOT} ${
+                                prevSame ? FIGMA_CHAT_BUBBLE_AVATAR_HIDDEN : ''
                               }`}
                             >
-                              <ChannelMessageToolbar
-                                compact
-                                recentReactionsStorageKey="vh_dm_recent_reactions"
-                                isMine={isMine}
-                                showEdit={isMine && canEditDmMessage(m)}
-                                disabled={uploadProgress != null}
-                                onQuickReact={(emoji) => handleQuickReactMessage(m, emoji)}
-                                onOpenEmojiPicker={() => {}}
-                                onMiddleAction={() => {
-                                  if (isMine && canEditDmMessage(m)) {
-                                    setEditingMessageId(mid);
-                                    setEditDraft(String(m.content || ''));
-                                  } else {
-                                    setReplyingToMessage(m);
-                                  }
-                                }}
-                                onForward={() => handleForwardRequest(m)}
-                                onMore={(e) => {
-                                  const r = e?.currentTarget?.getBoundingClientRect?.();
-                                  if (r) {
-                                    setMoreMenu({ open: true, anchorRect: r, message: m });
-                                  }
-                                }}
+                              <UserAvatar
+                                avatar={currentFriend?.avatar}
+                                userId={currentFriend?.id}
+                                name={currentFriend?.name}
+                                size="sm"
+                                cacheBust={currentFriend?.avatar || undefined}
+                                ringClassName="border border-border bg-muted text-foreground shadow-inner"
                               />
                             </div>
                           )}
-                          <div className="flex w-full items-start justify-start gap-3">
-                            <UserAvatar
-                              avatar={isMine ? currentUserAvatar : currentFriend?.avatar}
-                              name={isMine ? currentUserName : currentFriend?.name}
-                              size="sm"
-                              ringClassName={
-                                isDarkMode
-                                  ? 'mt-0.5 border-white/[0.08] bg-[#151923] text-white shadow-inner'
-                                  : 'mt-0.5 border-slate-200 bg-slate-100 text-slate-800 shadow-inner'
-                              }
-                            />
-                            <div className="min-w-0 max-w-[min(100%,42rem)] flex-1">
-                              <div className="mb-1 flex flex-wrap items-center gap-2 justify-start">
-                                <span
-                                  className={`text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
-                                >
-                                  {displayName}
-                                </span>
-                                {isMine && (
-                                  <span
-                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
-                                      isDarkMode
-                                        ? 'border-white/10 bg-white/[0.06] text-[#C5CAD3]'
-                                        : 'border-slate-200 bg-slate-100 text-slate-600'
-                                    }`}
-                                  >
-                                    {t('common.you')}
-                                  </span>
-                                )}
-                                <span
-                                  className={`text-[11px] tabular-nums ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
-                                >
-                                  {formatTime(m.createdAt)}
-                                </span>
-                                {m.editedAt && (
-                                  <span
-                                    className={`text-[10px] ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
-                                  >
-                                    {t('friendChat.edited')}
-                                  </span>
-                                )}
+                          <div className={figmaChatBubbleCol(isMine)}>
+                            {showToolbar && (
+                              <div
+                                className={`${FIGMA_CHAT_BUBBLE_TOOLBAR} ${
+                                  isMine
+                                    ? FIGMA_CHAT_BUBBLE_TOOLBAR_MINE
+                                    : FIGMA_CHAT_BUBBLE_TOOLBAR_THEIRS
+                                } ${
+                                  toolbarPlace === 'below'
+                                    ? 'top-full mt-1 translate-y-0'
+                                    : ''
+                                }`}
+                              >
+                                <ChannelMessageToolbar
+                                  compact
+                                  recentReactionsStorageKey="vh_dm_recent_reactions"
+                                  isMine={isMine}
+                                  showEdit={isMine && canEditDmMessage(m)}
+                                  disabled={uploadProgress != null}
+                                  onQuickReact={(emoji) => handleQuickReactMessage(m, emoji)}
+                                  onOpenEmojiPicker={() => {}}
+                                  onMiddleAction={() => {
+                                    if (isMine && canEditDmMessage(m)) {
+                                      setEditingMessageId(mid);
+                                      setEditDraft(String(m.content || ''));
+                                    } else {
+                                      setReplyingToMessage(m);
+                                    }
+                                  }}
+                                  onForward={() => handleForwardRequest(m)}
+                                  onMore={(e) => {
+                                    const r = e?.currentTarget?.getBoundingClientRect?.();
+                                    if (r) {
+                                      setMoreMenu({ open: true, anchorRect: r, message: m });
+                                    }
+                                  }}
+                                />
                               </div>
-                              <div className={`text-sm leading-relaxed text-left ${contentTextCls}`}>
-                                {replyId && (
-                                  <button
-                                    type="button"
-                                    onClick={() => jumpToMessage(replyId)}
-                                    className={`mb-2 border-l-2 pl-2 text-left text-[11px] ${
-                                      isDarkMode
-                                        ? 'border-[#5865F2]/50 text-[#949ba4] hover:bg-white/[0.04]'
-                                        : 'border-[#5865F2]/40 text-[#8e9297] hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    <span className="font-semibold text-[#a29bfe]">
-                                      @{replyLabelForDm(parentMsg || {})}{' '}
-                                    </span>
-                                    <span className="line-clamp-2">{replyPreview}</span>
-                                  </button>
-                                )}
-                                {isEditing ? (
-                                  <div className="space-y-2">
-                                    <textarea
-                                      value={editDraft}
-                                      onChange={(e) => setEditDraft(e.target.value)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && !e.shiftKey) {
-                                          e.preventDefault();
-                                          submitEdit(mid);
-                                        }
-                                        if (e.key === 'Escape') cancelEdit();
-                                      }}
-                                      rows={3}
-                                      className={`w-full resize-y rounded-lg border px-2 py-1.5 text-sm outline-none ${
-                                        isDarkMode
-                                          ? 'border-white/20 bg-black/35 text-white focus:border-cyan-400/50'
-                                          : 'border-slate-200 bg-white text-slate-900 focus:border-cyan-500'
-                                      }`}
-                                    />
-                                    <p className={`text-[11px] ${emptyText}`}>
-                                      {t('friendChat.editEscape')}{' '}
-                                      <button
-                                        type="button"
-                                        className={`${headerAccent} hover:underline`}
-                                        onClick={cancelEdit}
-                                      >
-                                        {t('friendChat.editCancel')}
-                                      </button>
-                                      {' • '}
-                                      {t('friendChat.editEnter')}{' '}
-                                      <button
-                                        type="button"
-                                        className={`${headerAccent} hover:underline`}
-                                        onClick={() => submitEdit(mid)}
-                                      >
-                                        {t('friendChat.editSave')}
-                                      </button>
-                                    </p>
-                                  </div>
-                                ) : m.isRecalled ? (
-                                  <p className={`text-sm italic ${emptyText}`}>
-                                    {t('friendChat.recalledPlaceholder')}
-                                  </p>
-                                ) : (
-                                  <ChatMessageAttachmentBody
-                                    message={m}
-                                    mentionVariant="friend"
-                                    onImageClick={(_url, messageId) => openMediaViewerForMessage(messageId)}
+                            )}
+                            <div className={figmaChatBubble(isMine)}>
+                              {replyId && (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToMessage(replyId)}
+                                  className={FIGMA_CHAT_BUBBLE_REPLY}
+                                >
+                                  <span className={FIGMA_CHAT_BUBBLE_REPLY_NAME}>
+                                    @{replyLabelForDm(parentMsg || {})}{' '}
+                                  </span>
+                                  <span className="line-clamp-2">{replyPreview}</span>
+                                </button>
+                              )}
+                              {isEditing ? (
+                                <div className="space-y-2">
+                                  <textarea
+                                    value={editDraft}
+                                    onChange={(e) => setEditDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        submitEdit(mid);
+                                      }
+                                      if (e.key === 'Escape') cancelEdit();
+                                    }}
+                                    rows={3}
+                                    className={`w-full resize-y rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-primary`}
                                   />
-                                )}
-                                {reactionRows.length > 0 && (
-                                  <div className="mt-2 flex flex-wrap gap-1">
-                                    {Object.entries(
-                                      reactionRows.reduce((acc, r) => {
-                                        const em = r.emoji;
-                                        if (!em) return acc;
-                                        acc[em] = (acc[em] || 0) + 1;
-                                        return acc;
-                                      }, {})
-                                    ).map(([em, count]) => (
-                                      <span
-                                        key={em}
-                                        className={`rounded-full border px-2 py-0.5 text-xs ${
-                                          isDarkMode
-                                            ? 'border-white/15 bg-black/25'
-                                            : 'border-slate-200 bg-slate-50'
-                                        }`}
-                                      >
-                                        {em}
-                                        {count > 1 ? ` ${count}` : ''}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                                {sendPending && (
-                                  <p
-                                    className={`mt-1 text-left text-[10px] ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}
-                                  >
-                                    {t('friendChat.sending')}
-                                  </p>
-                                )}
-                                {sendFailed && (
-                                  <div className="mt-1 flex items-center justify-start gap-2">
-                                    <span
-                                      className={`text-[10px] ${isDarkMode ? 'text-rose-300' : 'text-rose-600'}`}
-                                    >
-                                      {t('friendChat.sendFailed')}
-                                    </span>
+                                  <p className={`text-[11px] ${emptyText}`}>
+                                    {t('friendChat.editEscape')}{' '}
                                     <button
                                       type="button"
-                                      className={`text-[10px] font-semibold underline ${isDarkMode ? 'text-rose-200' : 'text-rose-700'}`}
+                                      className={`${headerAccent} hover:underline`}
+                                      onClick={cancelEdit}
+                                    >
+                                      {t('friendChat.editCancel')}
+                                    </button>
+                                    {' • '}
+                                    {t('friendChat.editEnter')}{' '}
+                                    <button
+                                      type="button"
+                                      className={`${headerAccent} hover:underline`}
+                                      onClick={() => submitEdit(mid)}
+                                    >
+                                      {t('friendChat.editSave')}
+                                    </button>
+                                  </p>
+                                </div>
+                              ) : m.isRecalled ? (
+                                <p className={`text-sm italic ${emptyText}`}>
+                                  {t('friendChat.recalledPlaceholder')}
+                                </p>
+                              ) : (
+                                <ChatMessageAttachmentBody
+                                  message={m}
+                                  mentionVariant="friend"
+                                  currentUserId={currentUserId}
+                                  onFriendCallBack={handleFriendCallBackFromLog}
+                                  onImageClick={(_url, messageId) => openMediaViewerForMessage(messageId)}
+                                />
+                              )}
+                            </div>
+                            {reactionRows.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {Object.entries(
+                                  reactionRows.reduce((acc, r) => {
+                                    const em = r.emoji;
+                                    if (!em) return acc;
+                                    acc[em] = (acc[em] || 0) + 1;
+                                    return acc;
+                                  }, {})
+                                ).map(([em, count]) => {
+                                  const mineReact = userAlreadyReacted(m, em);
+                                  return (
+                                    <button
+                                      key={em}
+                                      type="button"
+                                      title={
+                                        mineReact
+                                          ? t('friendChat.reactionRemoveHint')
+                                          : t('friendChat.reactionAddHint')
+                                      }
+                                      onClick={() => handleToggleReaction(m, em)}
+                                      className={
+                                        mineReact && isMine
+                                          ? FIGMA_CHAT_REACTION_MINE
+                                          : FIGMA_CHAT_REACTION
+                                      }
+                                    >
+                                      <span>{em}</span>
+                                      <span className="text-[0.6875rem] font-semibold tabular-nums">
+                                        {count}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {(sendPending || sendFailed) && (
+                              <div className={`text-xs ${emptyText}`}>
+                                {sendPending && <span>{t('friendChat.sending')}</span>}
+                                {sendFailed && (
+                                  <span className="text-destructive">
+                                    {t('friendChat.sendFailed')}{' '}
+                                    <button
+                                      type="button"
+                                      className="font-semibold underline"
                                       onClick={() => retrySend(m)}
                                     >
                                       {t('friendChat.retrySend')}
                                     </button>
-                                  </div>
-                                )}
-                                {showReadReceipt && (
-                                  <p
-                                    className={`mt-1.5 text-left text-[10px] font-medium ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}
-                                  >
-                                    {readReceiptLabel}
-                                  </p>
+                                  </span>
                                 )}
                               </div>
+                            )}
+                            <div className={FIGMA_CHAT_BUBBLE_TIME}>
+                              <span>{formatTime(m.createdAt)}</span>
+                              {m.editedAt && (
+                                <span>{t('friendChat.edited')}</span>
+                              )}
+                              {showReadReceipt && (
+                                <span className="font-medium">{readReceiptLabel}</span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2251,22 +2587,47 @@ function FriendChatPage({ landingDemo = false } = {}) {
                   visibleChatMessages.length > 0 &&
                   !loadingMessages &&
                   currentFriend && (
-                    <button
-                      type="button"
-                      title={t('orgPanel.scrollToLatest')}
-                      aria-label={t('orgPanel.scrollToLatest')}
-                      onClick={() => scrollDmChatToLatest('smooth')}
-                      className={`pointer-events-auto absolute bottom-4 right-4 z-20 flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 ${
-                        isDarkMode
-                          ? 'border border-white/10 bg-[#171B24] text-[#A1A8B3] hover:bg-[#1D2330] hover:text-[#F3F4F6]'
-                          : 'border border-slate-200/90 bg-white text-slate-600 hover:bg-slate-50'
-                      }`}
+                    <HoverTooltip
+                      label={t('orgPanel.scrollToLatest')}
+                      placement="left"
+                      className="absolute bottom-4 right-4 z-20"
                     >
-                      <ChevronsDown className="h-5 w-5" strokeWidth={2.25} />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label={t('orgPanel.scrollToLatest')}
+                        onClick={() => scrollDmChatToLatest('smooth')}
+                        className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground shadow-lg transition-all duration-200 hover:scale-105 hover:bg-muted hover:text-foreground active:scale-95"
+                      >
+                        <ChevronsDown className="h-5 w-5" strokeWidth={2.25} aria-hidden />
+                      </button>
+                    </HoverTooltip>
                   )}
+                {conversationSearchOpen && currentFriend && !resolvingDefaultChat && (
+                  <div className="absolute bottom-0 right-0 top-0 z-40 flex w-[min(360px,92%)] border-l border-border bg-surface shadow-xl">
+                    <ConversationSearchPanel
+                      inline
+                      hideScopeChips
+                      open={conversationSearchOpen}
+                      onClose={() => setConversationSearchOpen(false)}
+                      isDarkMode={isDarkMode}
+                      locale={locale}
+                      query={dmMessageSearch}
+                      onQueryChange={setDmMessageSearch}
+                      scope={dmScope}
+                      onScopeChange={setDmScope}
+                      scopeOptions={dmScopeOptions}
+                      messages={sortedChatMessages}
+                      matchesMessage={matchesDmMessage}
+                      onSelectMessage={handleConversationSearchSelect}
+                      serverResults={
+                        dmMessageSearch.trim().length >= 2 ? dmServerSearchFiltered : null
+                      }
+                      serverSearching={dmServerSearching}
+                    />
+                  </div>
+                )}
               </div>
-              <div className={workspace.composerBar}>
+              <div className={FIGMA_CHAT_COMPOSER_WRAP}>
                 {failedUpload?.file && uploadProgress == null && (
                   <div
                     className={`mb-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
@@ -2303,11 +2664,11 @@ function FriendChatPage({ landingDemo = false } = {}) {
                   onChange={handleFriendFileSelected}
                 />
                 <UnifiedChatComposer
-                  richToolbar
                   flatInner
+                  rowClassName="flex min-h-9 items-center gap-1.5"
                   showSendButton={false}
                   mentionItems={composerMentionItems}
-                  wrapperClassName={workspace.composerWrap}
+                  wrapperClassName={composerWrap}
                   topSlot={
                     replyingToMessage ? (
                       <div className={replyBanner}>
@@ -2344,128 +2705,74 @@ function FriendChatPage({ landingDemo = false } = {}) {
                     }
                   }}
                   placeholder={
-                    isDmComposerLocked
-                      ? blockedByPeer
-                        ? t('friendChat.composerBlockedByPeer')
-                        : t('friendChat.composerBlocked')
-                      : uploadProgress != null
-                        ? t('friendChat.sendingFile')
-                        : currentFriend
-                          ? t('friendChat.placeholderDm', { name: currentFriend.name })
-                          : t('friendChat.placeholderPick')
+                    uploadProgress != null
+                      ? t('friendChat.sendingFile')
+                      : currentFriend
+                        ? t('friendChat.placeholderDm', { name: currentFriend.name })
+                        : t('friendChat.placeholderPick')
                   }
-                  disabled={!selectedFriendId || uploadProgress != null || isDmComposerLocked}
-                  sendDisabled={!message.trim() || isDmComposerLocked}
+                  disabled={!selectedFriendId || uploadProgress != null}
+                  sendDisabled={!message.trim()}
                   sendLabel={t('friendChat.send')}
-                  plusItems={[
+                  leadingItems={[
                     {
                       key: 'upload-file',
-                      icon: '📁',
-                      label: t('friendChat.uploadFile'),
+                      title: t('friendChat.uploadFile'),
+                      content: <Paperclip className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden />,
                       onClick: () => fileInputRef.current?.click(),
                     },
                     {
                       key: 'upload-image',
-                      icon: '🖼️',
-                      label: t('friendChat.uploadImage'),
+                      title: t('friendChat.uploadImage'),
+                      content: <ImageIcon className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden />,
                       onClick: () => imageInputRef.current?.click(),
                     },
-                  ]}
-                  actionItems={[
                     {
                       key: 'emoji',
                       title: t('friendChat.emojiTab'),
-                      content: '🙂',
-                      className: 'w-8 text-lg',
+                      content: <Smile className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden />,
                       onClick: () => {
                         setEmojiPickerTab('emoji');
                         setShowEmojiPicker((prev) => !prev);
                       },
                     },
+                    {
+                      key: 'mention',
+                      title: t('friendChat.dmScopeMention'),
+                      content: <AtSign className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden />,
+                      onClick: () => {
+                        setMessage((prev) => `${prev || ''}${prev && !/\s$/.test(prev) ? ' ' : ''}@`);
+                        notifyTyping();
+                      },
+                    },
+                  ]}
+                  actionItems={[
+                    {
+                      key: 'send',
+                      title: t('friendChat.send'),
+                      content: <Send className="h-[18px] w-[18px]" strokeWidth={2} aria-hidden />,
+                      disabled: !message.trim() || uploadProgress != null || !selectedFriendId,
+                      className: composerSendBtn,
+                      onClick: handleSend,
+                    },
                   ]}
                 />
-
-                {showEmojiPicker && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label={t('friendChat.closeEmoji')}
-                      onClick={() => setShowEmojiPicker(false)}
-                      className="fixed inset-0 z-40 cursor-default bg-black/30"
-                    />
-                    <div className={emojiModalPanel}>
-                      <div
-                        className={`flex items-center gap-2 border-b px-4 py-3 ${
-                          isDarkMode ? 'border-slate-700' : 'border-slate-200'
-                        }`}
-                      >
-                        {[
-                          { id: 'gif', label: t('friendChat.gif') },
-                          { id: 'sticker', label: t('friendChat.stickerTab') },
-                          { id: 'emoji', label: t('friendChat.emojiTab') },
-                        ].map((tab) => (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setEmojiPickerTab(tab.id)}
-                            className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
-                              emojiPickerTab === tab.id
-                                ? isDarkMode
-                                  ? 'bg-slate-700 text-white'
-                                  : 'bg-cyan-600 text-white'
-                                : isDarkMode
-                                  ? 'text-gray-300 hover:bg-slate-800/70'
-                                  : 'text-slate-600 hover:bg-slate-100'
-                            }`}
-                          >
-                            {tab.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="border-b border-slate-700 px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <input
-                            value={emojiSearch}
-                            onChange={(e) => setEmojiSearch(e.target.value)}
-                            placeholder={t('friendChat.emojiSearchPh')}
-                            className="h-11 flex-1 rounded-xl border border-blue-500/70 bg-[#0d1525] px-3 text-sm text-white outline-none placeholder:text-gray-400"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="h-[calc(100%-126px)] overflow-y-auto p-3 scrollbar-overlay">
-                        {emojiPickerTab !== 'emoji' ? (
-                          <div className="flex h-full items-center justify-center text-sm text-gray-400">
-                            {t('friendChat.emojiBetaMsg')}
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-9 gap-2">
-                            {filteredComposerEmojis.map((emoji, idx) => (
-                              <button
-                                key={`${emoji}-${idx}`}
-                                type="button"
-                                onClick={() => appendEmoji(emoji)}
-                                className="h-11 rounded-lg bg-[#111a2c] text-2xl transition hover:bg-slate-700/80"
-                              >
-                                {emoji}
-                              </button>
-                            ))}
-                            {filteredComposerEmojis.length === 0 && (
-                              <div className="col-span-9 rounded-lg border border-dashed border-slate-700 px-3 py-6 text-center text-sm text-gray-400">
-                                {t('friendChat.emojiNoMatch')}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
               </div>
             </>
           )}
           </div>
+
+          <ComposerEmojiPicker
+            open={showEmojiPicker && Boolean(selectedFriendId)}
+            onClose={() => setShowEmojiPicker(false)}
+            onPick={appendEmoji}
+            onPickMedia={handlePickChatMedia}
+            mediaLoading={mediaPickerSending || uploadProgress != null}
+            activeTab={emojiPickerTab}
+            onTabChange={setEmojiPickerTab}
+            search={emojiSearch}
+            onSearchChange={setEmojiSearch}
+          />
 
           <ChannelMessageMoreMenu
             open={moreMenu.open}
@@ -2498,10 +2805,10 @@ function FriendChatPage({ landingDemo = false } = {}) {
               (() => {
                 const msg = moreMenu.message;
                 const messageId = msg?._id || msg?.id;
-                if (messageId == null) return 'Ghim tin nhắn';
+                if (messageId == null) return t('friendChat.msgPinAction');
                 return pinnedMessageIdsCurrentFriend.includes(String(messageId))
-                  ? 'Bỏ ghim tin nhắn'
-                  : 'Ghim tin nhắn';
+                  ? t('friendChat.msgUnpinAction')
+                  : t('friendChat.msgPinAction');
               })()
             }
             onEdit={() => {
@@ -2518,31 +2825,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
               const msg = moreMenu.message;
               if (msg) confirmRecallMessage(msg._id || msg.id);
             }}
-            onCreateTask={() => {
-              const msg = moreMenu.message;
-              if (!msg) return;
-              setCreateTaskSourceMessage(msg);
-              setCreateTaskModalOpen(true);
-            }}
-            createTaskDisabled={!menuCreateTaskCheck.ok}
-            createTaskHoverTitle={
-              menuCreateTaskCheck.ok ? AI_TASK_TOOLTIP_SHORT : menuCreateTaskCheck.reason
-            }
-          />
-
-          <CreateTaskFromAiModal
-            isOpen={createTaskModalOpen}
-            onClose={() => {
-              setCreateTaskModalOpen(false);
-              setCreateTaskSourceMessage(null);
-            }}
-            messageId={createTaskSourceMessage?._id || createTaskSourceMessage?.id}
-            organizationId={defaultOrgIdForTask}
-            currentUserId={currentUserId}
-            messagePreview={
-              createTaskSourceMessage ? plainTextForMessage(createTaskSourceMessage).slice(0, 500) : ''
-            }
-            onConfirmed={() => showToast(t('friendChat.taskFromAi'), 'success')}
           />
 
           <ForwardToFriendModal
@@ -2560,60 +2842,106 @@ function FriendChatPage({ landingDemo = false } = {}) {
             onConfirm={handleForwardConfirm}
           />
           </div>
+    </>
+  );
 
-          {currentFriend && !resolvingDefaultChat && viewFriends.length > 0 && (
-            conversationSearchOpen ? (
-              <ConversationSearchPanel
-                inline
-                hideScopeChips
-                open={conversationSearchOpen}
-                onClose={() => setConversationSearchOpen(false)}
-                isDarkMode={isDarkMode}
-                locale={locale}
-                query={dmMessageSearch}
-                onQueryChange={setDmMessageSearch}
-                scope={dmScope}
-                onScopeChange={setDmScope}
-                scopeOptions={dmScopeOptions}
-                messages={sortedChatMessages}
-                matchesMessage={matchesDmMessage}
-                onSelectMessage={handleConversationSearchSelect}
-                serverResults={
-                  dmMessageSearch.trim().length >= 2 ? dmServerSearchFiltered : null
-                }
-                serverSearching={dmServerSearching}
-              />
-            ) : (
-              <FriendChatRightPanel
-                friend={currentFriend}
-                messages={messages}
-                attachments={friendAttachments}
-                currentUserId={currentUserId}
-                onBlock={() => {
-                  if (isCurrentFriendBlocked) setUnblockConfirmOpen(true);
-                  else setBlockConfirmOpen(true);
-                }}
-                onSchedule={() =>
-                  openCalendarForFriend({
-                    prefillType: 'meeting',
-                    prefillTitle: `Meeting với ${currentFriend.name || 'bạn bè'}`,
-                  })
-                }
-                onArchive={toggleArchiveCurrentFriend}
-                isArchived={archivedFriendIds.includes(String(currentFriend.id || ''))}
-                isBlocked={isCurrentFriendBlocked}
-                onOpenProfile={() => setProfileModalOpen(true)}
-                onOpenMediaAt={openMediaViewerAtGrid}
-                onViewAllMedia={() => setMediaViewer({ open: true, index: 0 })}
-                onAttachmentAction={handleAttachmentAction}
-                onOpenCalendarForFriend={openCalendarForFriend}
-                onOpenMutualOrganization={openMutualOrganization}
-              />
-            )
-          )}
+  const chatRightPanel =
+    currentFriend && !resolvingDefaultChat && viewFriends.length > 0 ? (
+      <FriendChatRightPanel
+        friend={currentFriend}
+        messages={messages}
+        attachments={friendAttachments}
+        currentUserId={currentUserId}
+        onClose={closeDmInfoPanel}
+        onOpenProfile={() => setProfileModalOpen(true)}
+        onOpenMediaAt={openMediaViewerAtGrid}
+        onViewAllMedia={() => setMediaViewer({ open: true, index: 0 })}
+        onAttachmentAction={handleAttachmentAction}
+        onOpenCalendarForFriend={openCalendarForFriend}
+        onOpenMutualOrganization={openMutualOrganization}
+      />
+    ) : null;
+
+  return (
+    <>
+      {suiteLayout ? (
+        <FriendChatFigmaView
+          sidebar={chatSidebar}
+          main={chatMainColumn}
+          rightPanel={chatRightPanel}
+          layout={dmLayout}
+          onLeftWidthChange={(w) => patchDmLayout({ leftWidth: w })}
+          onRightWidthChange={(w) => patchDmLayout({ rightWidth: w })}
+          leftResizeHint={t('friendChat.layoutResizeHint', {
+            min: DM_LIST_MIN_W,
+            max: DM_LIST_MAX_W,
+          })}
+          rightResizeHint={t('friendChat.layoutResizeHint', {
+            min: DM_INFO_MIN_W,
+            max: DM_INFO_MAX_W,
+          })}
+          sidebarDrawerOpen={sidebarDrawerOpen}
+          onSidebarDrawerClose={() => setSidebarDrawerOpen(false)}
+          sidebarDrawerCloseLabel={t('common.close')}
+        />
+      ) : (
+        <div className={chatShell}>
+          <NavigationSidebar />
+          <div className={chatInner}>
+            {chatSidebar}
+            <div className="flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {chatMainColumn}
+              </div>
+              {chatRightPanel ? (
+                <div className="hidden min-h-0 shrink-0 lg:flex">{chatRightPanel}</div>
+              ) : null}
+            </div>
+          </div>
         </div>
+      )}
+      {sidebarDrawerOpen && !suiteLayout ? (
+        <div className="fixed inset-0 z-[240] bg-black/40 backdrop-blur-[1px] lg:hidden">
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            className="absolute inset-0 h-full w-full cursor-default"
+            onClick={() => setSidebarDrawerOpen(false)}
+          />
+          <div className="absolute left-0 top-0 z-10 h-full max-w-full shadow-2xl [&>aside]:!flex">
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              onClick={() => setSidebarDrawerOpen(false)}
+              className="absolute right-3 top-3 z-20 rounded-lg bg-muted p-2 text-muted-foreground shadow-sm transition hover:text-foreground"
+            >
+              <X className="h-4 w-4" strokeWidth={2} />
+            </button>
+            {chatSidebar}
+          </div>
         </div>
-      </div>
+      ) : null}
+      {rightPanelDrawerOpen && chatRightPanel ? (
+        <div className="fixed inset-0 z-[240] bg-black/40 backdrop-blur-[1px] lg:hidden">
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            className="absolute inset-0 h-full w-full cursor-default"
+            onClick={closeDmInfoPanel}
+          />
+          <div className="absolute right-0 top-0 z-10 h-full w-[min(320px,88vw)] max-w-full shadow-2xl">
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              onClick={closeDmInfoPanel}
+              className="absolute right-3 top-3 z-20 rounded-lg bg-muted p-2 text-muted-foreground shadow-sm transition hover:text-foreground"
+            >
+              <X className="h-4 w-4" strokeWidth={2} />
+            </button>
+            {chatRightPanel}
+          </div>
+        </div>
+      ) : null}
       <FriendProfileModal
         isOpen={profileModalOpen}
         onClose={() => setProfileModalOpen(false)}
@@ -2644,12 +2972,12 @@ function FriendChatPage({ landingDemo = false } = {}) {
       <Modal
         isOpen={pinnedMessagesModalOpen}
         onClose={() => setPinnedMessagesModalOpen(false)}
-        title="Tin nhắn đã ghim"
+        title={t('friendChat.pinnedMessagesTitle')}
         size="md"
       >
         {pinnedMessagesForCurrentFriend.length === 0 ? (
           <p className={`py-6 text-center text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-            Chưa có tin nhắn nào được ghim.
+            {t('friendChat.pinnedMessagesEmpty')}
           </p>
         ) : (
           <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
@@ -2658,7 +2986,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
               const senderName =
                 String(msg?.senderId?._id || msg?.senderId || '') === String(currentUserId || '')
                   ? currentUserName
-                  : currentFriend?.name || 'Bạn bè';
+                  : currentFriend?.name || t('friendChat.friendDefault');
               return (
                 <div
                   key={String(messageId)}
@@ -2675,7 +3003,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
                     </span>
                   </div>
                   <p className={`line-clamp-2 text-sm ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                    {plainTextForMessage(msg) || 'Tin nhắn đính kèm'}
+                    {plainTextForMessage(msg) || t('friendChat.attachmentMessageFallback')}
                   </p>
                   <div className="mt-2 flex items-center gap-2">
                     <button
@@ -2688,7 +3016,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
                         isDarkMode ? 'bg-cyan-600 text-white hover:bg-cyan-500' : 'bg-cyan-600 text-white hover:bg-cyan-700'
                       }`}
                     >
-                      Đi tới tin nhắn
+                      {t('friendChat.goToPinnedMessage')}
                     </button>
                     <button
                       type="button"
@@ -2699,7 +3027,7 @@ function FriendChatPage({ landingDemo = false } = {}) {
                           : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
                       }`}
                     >
-                      Bỏ ghim
+                      {t('friendChat.unpinShort')}
                     </button>
                   </div>
                 </div>
@@ -2717,30 +3045,6 @@ function FriendChatPage({ landingDemo = false } = {}) {
         confirmText={t('common.delete')}
         cancelText={t('nav.cancel')}
       />
-      <ConfirmDialog
-        isOpen={blockConfirmOpen}
-        onClose={() => !blockingFriend && setBlockConfirmOpen(false)}
-        onConfirm={async () => {
-          await confirmBlockCurrentFriend();
-          setBlockConfirmOpen(false);
-        }}
-        title={t('friendChat.blockUser')}
-        message={t('friendChat.blockConfirm', { name: currentFriend?.name || '' })}
-        confirmText={t('friendChat.blockConfirmBtn')}
-        cancelText={t('nav.cancel')}
-      />
-      <ConfirmDialog
-        isOpen={unblockConfirmOpen}
-        onClose={() => !unblockingFriend && setUnblockConfirmOpen(false)}
-        onConfirm={async () => {
-          await confirmUnblockCurrentFriend();
-          setUnblockConfirmOpen(false);
-        }}
-        title={t('friendChat.unblockUser')}
-        message={t('friendChat.unblockConfirm', { name: currentFriend?.name || '' })}
-        confirmText={t('friendChat.unblockConfirmBtn')}
-        cancelText={t('nav.cancel')}
-      />
       {inlineToast && (
         <Toast
           message={inlineToast.message}
@@ -2748,7 +3052,15 @@ function FriendChatPage({ landingDemo = false } = {}) {
           onClose={() => setInlineToast(null)}
         />
       )}
-    </div>
+      <NewColleagueDmModal
+        isOpen={showNewDmModal && showColleagueDirectory}
+        onClose={() => setShowNewDmModal(false)}
+        orgId={directoryOrgId}
+        currentUserId={currentUserId}
+        departmentId={directoryDepartmentId}
+        onSelectColleague={openColleagueDm}
+      />
+    </>
   );
 }
 

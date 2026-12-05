@@ -1,11 +1,24 @@
 require('dotenv').config();
 
+const { compareGatewayToken } = require('@enterprise/shared/middleware/compareGatewayToken');
+
+const USER_SERVICE_URL = String(process.env.USER_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!USER_SERVICE_URL) throw new Error('Thiếu biến môi trường: USER_SERVICE_URL');
+
+if (process.env.NODE_ENV === 'production') {
+  const realtimeToken = String(process.env.REALTIME_INTERNAL_TOKEN || '').trim();
+  if (!realtimeToken) {
+    console.error('[socket-service] FATAL: REALTIME_INTERNAL_TOKEN is required in production.');
+    process.exit(1);
+  }
+}
+
 const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const { Server } = require('socket.io');
-const { socketAuth } = require('/shared/middleware/auth');
-const { connectRedis, disconnectRedis } = require('/shared');
+const { socketAuth } = require('@enterprise/shared/middleware/auth');
+const { connectRedis, disconnectRedis } = require('@enterprise/shared');
 const registerChatNamespace = require('./socket/chat.namespace');
 const { setChatNamespace, publishRealtimeEvent } = require('./socket/realtimeHub');
 
@@ -24,13 +37,18 @@ const parsedOrigins = corsOrigin
   .map((origin) => origin.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim())
   .filter(Boolean);
 
+const hasWildcardCors = parsedOrigins.some((o) => o === '*');
+if (isProd && hasWildcardCors) {
+  console.warn('[socket-service] CORS_ORIGIN contains * — ignored in production');
+}
+const safeProdOrigins = parsedOrigins.filter((o) => o !== '*');
 const socketCorsOrigin = !isProd
   ? true
-  : parsedOrigins.length === 0
+  : safeProdOrigins.length === 0
     ? false
-    : parsedOrigins.length === 1
-      ? parsedOrigins[0]
-      : parsedOrigins;
+    : safeProdOrigins.length === 1
+      ? safeProdOrigins[0]
+      : safeProdOrigins;
 
 app.use(
   cors({
@@ -39,17 +57,24 @@ app.use(
     methods: ['GET', 'POST', 'OPTIONS'],
   })
 );
+let redisAdapterActive = false;
+
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', service: 'socket-service' });
+  res.json({
+    status: 'ok',
+    service: 'socket-service',
+    redisAdapter: redisAdapterActive,
+    socketIoRedisAdapterEnv: process.env.SOCKET_IO_REDIS_ADAPTER !== 'false',
+  });
 });
 
 app.post('/internal/realtime/publish', (req, res) => {
-  const token = req.headers['x-realtime-token'];
+  const token = String(req.headers['x-realtime-token'] || '').trim();
   const expected = String(INTERNAL_REALTIME_TOKEN || '').trim();
   if (!expected) {
     return res.status(503).json({ ok: false, message: 'REALTIME_INTERNAL_TOKEN not configured' });
   }
-  if (token !== expected) {
+  if (!compareGatewayToken(token, expected)) {
     return res.status(401).json({ ok: false, message: 'Unauthorized realtime publish' });
   }
 
@@ -78,21 +103,19 @@ const io = new Server(server, {
 
 async function attachRedisAdapterIfEnabled() {
   if (process.env.SOCKET_IO_REDIS_ADAPTER === 'false') return;
-  const url =
-    process.env.REDIS_URL ||
-    (process.env.REDIS_HOST
-      ? `redis://${process.env.REDIS_HOST}:${process.env.REDIS_PORT || 6379}`
-      : null);
-  if (!url) return;
 
   try {
+    const { buildNodeRedisClientOptions, describeRedisConnectionMode } = require('@enterprise/shared/config/redisConnection');
     const { createClient } = require('redis');
     const { createAdapter } = require('@socket.io/redis-adapter');
-    const pubClient = createClient({ url });
+    const mode = describeRedisConnectionMode();
+    const clientOptions = buildNodeRedisClientOptions();
+    const pubClient = createClient(clientOptions);
     const subClient = pubClient.duplicate();
     await Promise.all([pubClient.connect(), subClient.connect()]);
     io.adapter(createAdapter(pubClient, subClient));
-    console.log('[socket-service] Socket.IO Redis adapter enabled');
+    redisAdapterActive = true;
+    console.log(`[socket-service] Socket.IO Redis adapter enabled (${mode})`);
   } catch (err) {
     console.warn('[socket-service] Redis adapter not available:', err.message);
   }
@@ -113,7 +136,7 @@ function startListen() {
     );
     const presenceToken = String(process.env.USER_SERVICE_INTERNAL_TOKEN || '').trim();
     console.log(
-      `[socket-service] Presence → user-service: USER_SERVICE_URL=${process.env.USER_SERVICE_URL || 'http://user-service:3004'} ` +
+      `[socket-service] Presence → user-service: USER_SERVICE_URL=${process.env.USER_SERVICE_URL} ` +
         `internal token ${presenceToken ? 'SET (len=' + presenceToken.length + ')' : 'MISSING (disconnect sẽ KHÔNG cập nhật offline trong DB)'}`
     );
   });

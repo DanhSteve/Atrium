@@ -1,4 +1,4 @@
-const { mongo } = require('/shared');
+const { mongo } = require('@enterprise/shared');
 const { mongoose } = mongo;
 
 const notificationSchema = new mongoose.Schema(
@@ -59,6 +59,8 @@ const notificationSchema = new mongoose.Schema(
 
 notificationSchema.index({ userId: 1, isRead: 1 });
 notificationSchema.index({ userId: 1, createdAt: -1 });
+notificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index({ userId: 1, 'data.organizationId': 1, createdAt: -1 });
 notificationSchema.index({ type: 1 });
 
 const Notification = mongoose.model('Notification', notificationSchema);

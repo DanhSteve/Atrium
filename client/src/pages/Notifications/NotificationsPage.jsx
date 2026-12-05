@@ -1,16 +1,53 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import ThreeFrameLayout from '../../components/Layout/ThreeFrameLayout';
-import { ConfirmDialog, GlassCard, GradientButton, NotificationBellBadge } from '../../components/Shared';
+import { ConfirmDialog } from '../../components/Shared';
 import { useSocket } from '../../context/SocketContext';
-import { useTheme } from '../../context/ThemeContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { appShellBg } from '../../theme/shellTheme';
-import api from '../../services/api';
-import { NOTIFICATIONS_REFRESH_EVENT } from '../../services/notificationSync';
 import { useAppStrings } from '../../locales/appStrings';
-import { PageSearchToolbar, SearchFilterChips } from '../../features/search';
+import api from '../../services/api';
+import NotificationsFigmaView from '../../components/Notifications/NotificationsFigmaView';
+import { useNotificationInboxShortcuts } from '../../hooks/useNotificationInboxShortcuts';
+import {
+  NOTIFICATIONS_REFRESH_EVENT,
+  markVoiceRoomJoinRequestNotificationsResolved,
+} from '../../services/notificationSync';
+import {
+  useNotificationBadge,
+  useNotificationsInfinite,
+  useOrganizationsMy,
+} from '../../hooks/queries';
+import { queryKeys } from '../../lib/queryKeys';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
+import { findOrgBySlug, orgRecordId } from '../../utils/orgListUtils';
+import {
+  buildCollaborateDocumentsPath,
+  buildCollaborateTasksPath,
+  buildCommunicateChannelsPath,
+  buildProjectsPickerPath,
+} from '../../utils/suitePathUtils';
+import {
+  isVoiceRoomInviteNotification,
+  resolveVoiceRoomInvitePath,
+  resolveNotificationAppPath,
+} from '../../utils/notificationNavigation';
+import { isP0Notification, mapNotificationUiType } from '../../utils/notificationP0Policy';
+
+function getNotificationTimeGroup(createdAt) {
+  if (!createdAt) return 'earlier';
+  const target = new Date(createdAt);
+  if (!Number.isFinite(target.getTime())) return 'earlier';
+  const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const t0 = startOf(target);
+  const now = new Date();
+  const today0 = startOf(now);
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (t0 === today0) return 'today';
+  if (t0 === startOf(yesterday)) return 'yesterday';
+  return 'earlier';
+}
 
 function parseNotificationDataField(raw) {
   if (!raw) return {};
@@ -31,17 +68,74 @@ function rawNotificationHasOrgScope(item) {
 }
 
 const ORG_NOTIFICATIONS_PATH = '/notifications/organization';
+const COLLABORATE_NOTIFICATIONS_PATH = '/collaborate/notifications';
 
-function NotificationsPage() {
+function unwrapApiBody(res) {
+  const body = res?.data;
+  if (body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'data')) {
+    return body.data;
+  }
+  return body ?? null;
+}
+
+function resolveNotificationOrgId(notif, { organizations = [], organizationIdFilter = '' } = {}) {
+  const data = notif?.data && typeof notif.data === 'object' ? notif.data : {};
+  const direct = String(
+    notif?.organizationId ||
+      data?.organizationId ||
+      data?.workspaceId ||
+      ''
+  ).trim();
+  if (direct) return direct;
+
+  const slug = String(notif?.organizationSlug || data?.organizationSlug || data?.workspaceSlug || '').trim();
+  if (slug) {
+    const matched = findOrgBySlug(organizations, slug);
+    const id = orgRecordId(matched);
+    if (id) return String(id);
+  }
+
+  return String(organizationIdFilter || '').trim();
+}
+
+function getNotifActionKind(notif) {
+  if (!notif || notif.read || notif.data?.resolved) return 'none';
+  if (notif.data?.kind === 'voice_room_join_request') return 'voice_join';
+  if (isVoiceRoomInviteNotification(notif)) return 'voice_invite';
+  return 'navigate';
+}
+
+/**
+ * Inbox thông báo — một UI (NotificationsFigmaView).
+ * @param {object} [props]
+ * @param {boolean} [props.orgScope] — scope organization (route company hoặc embed workspace)
+ * @param {string} [props.organizationIdOverride] — orgId từ workspace panel (ưu tiên hơn URL)
+ * @param {boolean} [props.fetchEnabled=true] — tắt fetch khi panel chưa sẵn sàng
+ * @param {string} [props.pageTitle] — title header (mặc định i18n)
+ * @param {boolean} [props.embedded=false] — nhúng trong OrganizationMainPanel
+ */
+function NotificationsPage({
+  orgScope = false,
+  organizationIdOverride = '',
+  fetchEnabled = true,
+  pageTitle = '',
+  embedded = false,
+} = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { isDarkMode } = useTheme();
   const { t } = useAppStrings();
   const { activeWorkspace } = useWorkspace();
-  const isOrgNotificationsPage = location.pathname.startsWith(ORG_NOTIFICATIONS_PATH);
+  const isOrgNotificationsPage =
+    orgScope ||
+    embedded ||
+    location.pathname.startsWith(COLLABORATE_NOTIFICATIONS_PATH) ||
+    location.pathname.startsWith(ORG_NOTIFICATIONS_PATH) ||
+    location.pathname.startsWith('/company/notifications');
   const notificationScope = isOrgNotificationsPage ? 'organization' : 'personal';
   const organizationIdFilter = useMemo(() => {
+    const fromProp = String(organizationIdOverride || '').trim();
+    if (fromProp) return fromProp;
     const fromQuery = String(searchParams.get('organizationId') || searchParams.get('orgId') || '').trim();
     if (fromQuery) return fromQuery;
     if (!isOrgNotificationsPage) return '';
@@ -52,12 +146,15 @@ function NotificationsPage() {
       ''
     );
   }, [
+    organizationIdOverride,
     searchParams,
     isOrgNotificationsPage,
     activeWorkspace?._id,
     activeWorkspace?.id,
     activeWorkspace?.organizationId,
   ]);
+
+  const orgsQuery = useOrganizationsMy();
 
   /** URL cũ ?scope=organization → trang org riêng */
   useEffect(() => {
@@ -66,14 +163,49 @@ function NotificationsPage() {
     const params = new URLSearchParams(searchParams);
     params.delete('scope');
     const qs = params.toString();
-    navigate(`${ORG_NOTIFICATIONS_PATH}${qs ? `?${qs}` : ''}`, { replace: true });
+    navigate(`${COLLABORATE_NOTIFICATIONS_PATH}${qs ? `?${qs}` : ''}`, { replace: true });
   }, [location.pathname, navigate, searchParams]);
-  const [filter, setFilter] = useState('all');
+
+  const [primaryFilter, setPrimaryFilter] = useState('needsAction');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [selectedId, setSelectedId] = useState(null);
+  const [bulkMode, setBulkMode] = useState(false);
+  const [checkedIds, setCheckedIds] = useState(() => new Set());
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState(null);
   const [notifSearch, setNotifSearch] = useState('');
   const [notifications, setNotifications] = useState([]);
-  const [notificationsLoading, setNotificationsLoading] = useState(true);
-  const [deleteNotifConfirmId, setDeleteNotifConfirmId] = useState(null);
+  const [actingNotifId, setActingNotifId] = useState('');
+  const [markingAll, setMarkingAll] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [markingReadId, setMarkingReadId] = useState('');
+  const [bulkMarking, setBulkMarking] = useState(false);
   const { on, off } = useSocket();
+  const queryClient = useQueryClient();
+
+  const notifInfiniteQuery = useNotificationsInfinite({
+    scope: notificationScope,
+    organizationId: organizationIdFilter,
+    enabled: fetchEnabled && (!isOrgNotificationsPage || Boolean(organizationIdFilter)),
+  });
+
+  const { unreadCount: orgBadgeUnread } = useNotificationBadge({
+    scope: 'organization',
+    organizationId: organizationIdFilter,
+    enabled: isOrgNotificationsPage && Boolean(organizationIdFilter) && fetchEnabled,
+  });
+
+  useEffect(() => {
+    if (!isOrgNotificationsPage || !organizationIdFilter) return;
+    if (!Number.isFinite(orgBadgeUnread)) return;
+    queryClient.setQueryData(
+      queryKeys.notifications.badge('organization', organizationIdFilter),
+      { unreadCount: Math.max(0, orgBadgeUnread) },
+      { updatedAt: Date.now() }
+    );
+  }, [isOrgNotificationsPage, organizationIdFilter, orgBadgeUnread, queryClient]);
+
+  const notificationsLoading = notifInfiniteQuery.isLoading;
 
   const getRelativeTime = (input) => {
     if (!input) return t('time.justNow');
@@ -114,9 +246,12 @@ function NotificationsPage() {
     if (r === 'file' || r === 'document') return t('notifications.actionFile');
     if (r === 'friend' || r === 'friend_request' || r === 'friend_accepted') return t('notifications.actionFriend');
     if (r === 'org_join_application') return t('notifications.actionJoinApp');
-    if (r === 'system') return t('notifications.actionDetail');
+    if (r === 'system') {
+      // task due reminders use type=system + data.kind
+      return mappedType === 'deadline' ? t('notifications.actionUpdate') : t('notifications.actionDetail');
+    }
     const m = String(mappedType || '');
-    if (m === 'task') return t('notifications.actionTask');
+    if (m === 'task' || m === 'deadline') return t('notifications.actionTask');
     if (m === 'mention') return t('notifications.actionChat');
     if (m === 'friend') return t('notifications.actionFriend');
     return t('notifications.actionDetail');
@@ -126,18 +261,8 @@ function NotificationsPage() {
     const data = parseNotificationData(item);
     const id = item?._id || item?.id;
     const rawType = String(item?.type || 'system');
-    const type =
-      rawType === 'friend_request' || rawType === 'friend_accepted'
-        ? 'friend'
-        : rawType === 'task_assigned' || rawType === 'task_completed'
-          ? 'task'
-          : rawType === 'document'
-            ? 'file'
-            : rawType === 'message'
-              ? 'mention'
-              : rawType === 'org_join_application'
-                ? 'system'
-                : rawType;
+    const kind = String(data?.kind || '').trim();
+    const type = mapNotificationUiType(rawType, kind);
     const orgLabel =
       data?.workspaceName ||
       data?.organizationName ||
@@ -157,61 +282,57 @@ function NotificationsPage() {
       data?.organizationId ||
       item?.workspaceId ||
       item?.organizationId ||
+      organizationIdFilter ||
       '';
+    const actionUrl = String(item?.actionUrl || '').trim();
     return {
       id,
       type,
       rawType,
-      icon: iconByType[rawType] || iconByType[type] || '🔔',
+      icon: iconByType[type] || iconByType[rawType] || '🔔',
       title: item?.title || t('notifications.defaultTitle'),
       message: item?.content || item?.message || '',
       time: getRelativeTime(item?.createdAt),
       read: Boolean(item?.isRead),
       priority: data?.priority || 'low',
       action: getActionLabel(rawType, type),
+      actionUrl,
+      data,
       organizationLabel: orgLabel,
       organizationName: orgLabel,
       organizationSlug: orgSlug,
       organizationId: orgId,
-      /** Chuông + badge đỏ giống sidebar (chủ yếu lời mời kết bạn) */
-      useBellCard: rawType === 'friend_request' || type === 'friend',
+      createdAt: item?.createdAt || null,
+      timeGroup: getNotificationTimeGroup(item?.createdAt),
+      useBellCard: false,
     };
   };
 
-  const loadNotifications = useCallback(async () => {
-    setNotificationsLoading(true);
-    try {
-      const response = await api.get('/notifications', {
-        params: {
-          limit: 100,
-          scope: notificationScope,
-          ...(notificationScope === 'organization' && organizationIdFilter
-            ? { organizationId: organizationIdFilter }
-            : {}),
-        },
-      });
-      const payload = response?.data || response;
-      const data = payload?.data || payload;
-      const list = Array.isArray(data?.notifications) ? data.notifications : [];
-      setNotifications(list.map(toViewNotification));
-    } catch (error) {
-      const msg = error?.response?.data?.message || t('notifications.loadFail');
-      toast.error(msg);
-    } finally {
-      setNotificationsLoading(false);
-    }
-  }, [organizationIdFilter, notificationScope, t]);
+  useEffect(() => {
+    const pages = notifInfiniteQuery.data?.pages || [];
+    const list = pages.flatMap((p) => (Array.isArray(p?.notifications) ? p.notifications : []));
+    setNotifications(list.map(toViewNotification));
+  }, [notifInfiniteQuery.data]);
 
   useEffect(() => {
-    loadNotifications();
-  }, [loadNotifications]);
+    if (!notifInfiniteQuery.isError) return;
+    if (notifications.length === 0) return;
+    const err = notifInfiniteQuery.error;
+    const msg = resolveApiErrorMessage(err, { t, fallback: t('notifications.loadFail') });
+    toast.error(msg);
+  }, [notifInfiniteQuery.isError, notifInfiniteQuery.error, notifications.length, t]);
 
-  /** Đồng bộ sau accept/reject kết bạn (cùng tab hoặc sau markFriendNotificationsResolved) */
+  const reloadNotifications = useCallback(() => {
+    queryClient.invalidateQueries({
+      queryKey: queryKeys.notifications.infinite(notificationScope, organizationIdFilter),
+    });
+  }, [queryClient, notificationScope, organizationIdFilter]);
+
   useEffect(() => {
-    const onRefresh = () => loadNotifications();
+    const onRefresh = () => reloadNotifications();
     window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, onRefresh);
     return () => window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, onRefresh);
-  }, [loadNotifications]);
+  }, [reloadNotifications]);
 
   useEffect(() => {
     if (!on || !off) return;
@@ -253,7 +374,20 @@ function NotificationsPage() {
       setNotifications((prev) => prev.map((n) => (String(n.id) === String(targetId) ? { ...n, read: true } : n)));
     };
 
-    const handleReadAll = () => {
+    const handleReadAll = (payload) => {
+      const eventScope = String(payload?.scope || '').trim().toLowerCase();
+      const eventOrg = String(payload?.organizationId || '').trim();
+      if (eventScope === 'organization' || eventScope === 'personal') {
+        if (eventScope !== notificationScope) return;
+        if (
+          eventScope === 'organization' &&
+          organizationIdFilter &&
+          eventOrg &&
+          eventOrg !== organizationIdFilter
+        ) {
+          return;
+        }
+      }
       setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     };
 
@@ -261,7 +395,11 @@ function NotificationsPage() {
       const ids = new Set((payload?.notificationIds || []).map(String));
       if (ids.size === 0) return;
       setNotifications((prev) =>
-        prev.map((n) => (ids.has(String(n.id)) ? { ...n, read: true } : n))
+        prev.map((n) =>
+          ids.has(String(n.id))
+            ? { ...n, read: true, data: { ...(n.data || {}), resolved: true } }
+            : n
+        )
       );
     };
 
@@ -271,13 +409,27 @@ function NotificationsPage() {
       setNotifications((prev) => prev.filter((n) => String(n.id) !== String(targetId)));
     };
 
-    const handleDeletedReadAll = () => {
+    const handleDeletedReadAll = (payload) => {
+      const eventScope = String(payload?.scope || '').trim().toLowerCase();
+      const eventOrg = String(payload?.organizationId || '').trim();
+      if (eventScope === 'organization' || eventScope === 'personal') {
+        if (eventScope !== notificationScope) return;
+        if (
+          eventScope === 'organization' &&
+          organizationIdFilter &&
+          eventOrg &&
+          eventOrg !== organizationIdFilter
+        ) {
+          return;
+        }
+      }
       setNotifications((prev) => prev.filter((n) => !n.read));
     };
 
     on('notification:new', handleNotificationNew);
     on('notification:bulk_new', handleNotificationBulk);
     on('notification:read', handleRead);
+    on('notification:read_many', handleReadMany);
     on('notification:read_all', handleReadAll);
     on('notification:deleted', handleDeleted);
     on('notification:deleted_read_all', handleDeletedReadAll);
@@ -293,37 +445,177 @@ function NotificationsPage() {
     };
   }, [on, off, notificationScope, organizationIdFilter]);
 
-  const handleMarkAsRead = async (id) => {
-    if (!id) return;
+  const markNotifResolvedLocal = useCallback((notifId, patchData = {}) => {
+    if (!notifId) return;
+    setNotifications((prev) =>
+      prev.map((n) =>
+        String(n.id) === String(notifId)
+          ? {
+              ...n,
+              read: true,
+              data: { ...(n.data || {}), resolved: true, ...patchData },
+            }
+          : n
+      )
+    );
+  }, []);
+
+  const resolveVoiceJoinRequestId = async (notif) => {
+    const roomId = String(notif?.data?.roomId || '').trim();
+    let requestId = String(notif?.data?.requestId || '').trim();
+    if (requestId || !roomId) return { roomId, requestId };
+    const requestUserId = String(notif?.data?.requestUserId || '').trim();
     try {
-      await api.patch(`/notifications/${id}/read`);
-      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-      toast.success(t('notifications.markRead'));
-    } catch (error) {
-      toast.error(error?.response?.data?.message || t('notifications.markReadErr'));
+      const res = await api.get(`/voice/rooms/${encodeURIComponent(roomId)}/join-requests`, {
+        skipGlobalErrorHandling: true,
+      });
+      const rows = unwrapApiBody(res);
+      const list = Array.isArray(rows) ? rows : [];
+      const match = requestUserId
+        ? list.find((r) => String(r.userId) === requestUserId)
+        : list[0];
+      requestId = match?.id ? String(match.id) : '';
+    } catch {
+      requestId = '';
+    }
+    return { roomId, requestId };
+  };
+
+  const handleApproveVoiceJoin = async (notif) => {
+    if (!notif?.id || actingNotifId) return;
+    setActingNotifId(notif.id);
+    try {
+      const { roomId, requestId } = await resolveVoiceJoinRequestId(notif);
+      if (!roomId || !requestId) {
+        toast.error(t('notifications.toastVoiceApproveFail'));
+        return;
+      }
+      await api.post(
+        `/voice/rooms/${encodeURIComponent(roomId)}/join-requests/${encodeURIComponent(requestId)}/approve`,
+        {},
+        { skipGlobalErrorHandling: true }
+      );
+      await markVoiceRoomJoinRequestNotificationsResolved({
+        roomId,
+        requestId,
+        requestUserId: notif.data?.requestUserId,
+      });
+      markNotifResolvedLocal(notif.id);
+      toast.success(t('notifications.toastVoiceApproved'));
+    } catch (err) {
+      toast.error(resolveApiErrorMessage(err, { t, fallback: t('notifications.toastVoiceApproveFail') }));
+    } finally {
+      setActingNotifId('');
     }
   };
 
-  const handleMarkAllAsRead = async () => {
+  const handleMarkAsRead = async (id, { silent = false } = {}) => {
+    if (!id) return;
+    if (!silent && markingReadId) return;
+    if (!silent) setMarkingReadId(id);
     try {
-      await api.patch('/notifications/read-all');
+      await api.patch(`/notifications/${id}/read`);
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+      if (!silent) toast.success(t('notifications.markRead'));
+    } catch (error) {
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('notifications.markReadErr') }));
+    } finally {
+      if (!silent) setMarkingReadId('');
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (markingAll) return;
+    setMarkingAll(true);
+    try {
+      const body =
+        notificationScope === 'organization'
+          ? {
+              scope: 'organization',
+              organizationId: String(organizationIdFilter || '').trim(),
+            }
+          : { scope: 'personal' };
+      if (body.scope === 'organization' && !body.organizationId) {
+        toast.error(t('notifications.markAllErr'));
+        return;
+      }
+      await api.patch('/notifications/read-all', body, { skipGlobalErrorHandling: true });
       setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.notifications.infinite(notificationScope, organizationIdFilter),
+      });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.notifications.badge(notificationScope, organizationIdFilter),
+      });
       toast.success(t('notifications.markAllRead'));
     } catch (error) {
-      toast.error(error?.response?.data?.message || t('notifications.markAllErr'));
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('notifications.markAllErr') }));
+    } finally {
+      setMarkingAll(false);
     }
   };
 
   const confirmDeleteNotification = async () => {
-    const id = deleteNotifConfirmId;
-    if (!id) return;
+    const ids = Array.isArray(pendingDeleteIds) ? pendingDeleteIds.filter(Boolean) : [];
+    if (!ids.length || deleting) return;
+    setDeleting(true);
+    let deleted = 0;
     try {
-      await api.delete(`/notifications/${id}`);
-      setNotifications((prev) => prev.filter((n) => n.id !== id));
-      toast.success(t('notifications.deleted'));
+      for (const id of ids) {
+        await api.delete(`/notifications/${id}`);
+        deleted += 1;
+      }
+      const idSet = new Set(ids.map(String));
+      setNotifications((prev) => prev.filter((n) => !idSet.has(String(n.id))));
+      setSelectedId((prev) => (prev != null && idSet.has(String(prev)) ? null : prev));
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(String(id)));
+        return next;
+      });
+      toast.success(
+        ids.length > 1
+          ? t('notifications.bulkDeleteDone', { n: deleted })
+          : t('notifications.deleted')
+      );
     } catch (error) {
-      toast.error(error?.response?.data?.message || t('notifications.deleteErr'));
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('notifications.deleteErr') }));
+    } finally {
+      setDeleting(false);
+      setPendingDeleteIds(null);
     }
+  };
+
+  const handleSelectNotification = (notif) => {
+    if (!notif?.id) return;
+    if (bulkMode) {
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        const key = String(notif.id);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+      setSelectedId(notif.id);
+      return;
+    }
+    setSelectedId(notif.id);
+    if (!notif.read) {
+      handleMarkAsRead(notif.id, { silent: true });
+    }
+  };
+
+  const handleToggleCheck = (notif) => {
+    if (!notif?.id) return;
+    setBulkMode(true);
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      const key = String(notif.id);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    setSelectedId(notif.id);
   };
 
   const handleOpenNotification = (notif) => {
@@ -334,57 +626,118 @@ function NotificationsPage() {
       handleMarkAsRead(notif.id);
     }
 
-    const targetWorkspacePath = notif.organizationSlug
-      ? `/w/${encodeURIComponent(notif.organizationSlug)}`
-      : notif.organizationId
-        ? `/workspaces?orgId=${encodeURIComponent(notif.organizationId)}`
-        : null;
+    const orgId = resolveNotificationOrgId(notif, {
+      organizations: orgsQuery.data || [],
+      organizationIdFilter,
+    });
+    const targetWorkspacePath = orgId ? buildCommunicateChannelsPath(orgId) : null;
+
+    if (notif.rawType === 'message') {
+      const senderId = String(
+        notif.data?.senderId || notif.data?.friendId || ''
+      ).trim();
+      const fromAction = (() => {
+        const url = String(notif.actionUrl || '');
+        const m = url.match(/[?&]openDmUserId=([^&]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      })();
+      const peerId = senderId || fromAction;
+      if (peerId) {
+        navigate(`/communicate/chat/friends?openDmUserId=${encodeURIComponent(peerId)}`);
+      } else {
+        navigate('/communicate/chat/friends');
+      }
+      toast(t('notifications.toastOpenFriendChat'), { icon: '💬' });
+      return;
+    }
+
+    if (
+      isVoiceRoomInviteNotification(notif) ||
+      notif.data?.kind === 'voice_room_join_request'
+    ) {
+      if (isVoiceRoomInviteNotification(notif)) {
+        const invitePath = resolveVoiceRoomInvitePath(notif);
+        navigate(invitePath || '/communicate/voice');
+        toast(t('notifications.toastOpenVoiceRoom'), { icon: '🎙️' });
+        return;
+      }
+      const voiceUrl = String(notif.actionUrl || '').trim();
+      if (voiceUrl.startsWith('/communicate/voice')) {
+        navigate(voiceUrl);
+      } else if (voiceUrl.startsWith('/voice')) {
+        navigate(voiceUrl.replace(/^\/voice/, '/communicate/voice'));
+      } else if (notif.data?.roomId) {
+        navigate(`/communicate/voice/${encodeURIComponent(notif.data.roomId)}`);
+      } else {
+        navigate('/communicate/voice');
+      }
+      toast(t('notifications.toastOpenVoiceRoom'), { icon: '🎙️' });
+      return;
+    }
+
+    const appPath = resolveNotificationAppPath(notif);
+    if (appPath) {
+      navigate(appPath);
+      if (notif.type === 'file') {
+        toast(t('notifications.toastOpenDocs'), { icon: '📁' });
+      } else if (notif.type === 'task' || notif.type === 'deadline') {
+        toast(t('notifications.toastOpenTasks'), { icon: '✅' });
+      } else if (notif.type === 'mention') {
+        toast(t('notifications.toastOpenOrgChat'), { icon: '💬' });
+      } else {
+        toast(t('notifications.toastOpenDetail'), { icon: 'ℹ️' });
+      }
+      return;
+    }
 
     switch (notif.type) {
       case 'mention':
-        navigate(targetWorkspacePath || '/chat/organization');
+        navigate(targetWorkspacePath || '/communicate/channels');
         toast(t('notifications.toastOpenOrgChat'), { icon: '💬' });
         break;
-      case 'friend':
-        navigate('/chat/friends?tab=requests');
-        toast(t('notifications.toastOpenFriendReq'), { icon: '👥' });
-        break;
       case 'meeting':
-        navigate('/calendar');
+        navigate('/me/calendar');
         toast(t('notifications.toastOpenCalendar'), { icon: '📅' });
         break;
       case 'system':
-        navigate(targetWorkspacePath || '/settings');
+        navigate(targetWorkspacePath || '/me/settings');
         toast(t('notifications.toastOpenSettings'), { icon: '⚙️' });
         break;
       case 'task':
-      case 'deadline':
-        navigate(notif.organizationSlug ? `${targetWorkspacePath}?tab=tasks` : '/tasks');
-        toast(t('notifications.toastOpenTasks'), { icon: '✅' });
+      case 'deadline': {
+        const dueUrl = String(notif.actionUrl || notif.data?.actionUrl || '').trim();
+        if (dueUrl.startsWith('/')) {
+          navigate(dueUrl);
+        } else {
+          navigate(
+            orgId ? buildCollaborateTasksPath(orgId) : buildProjectsPickerPath('')
+          );
+        }
+        toast(t('notifications.toastOpenTasks'), { icon: notif.type === 'deadline' ? '⏰' : '✅' });
         break;
+      }
       case 'file':
         navigate(
-          notif.organizationId
-            ? `/documents?organizationId=${encodeURIComponent(notif.organizationId)}`
-            : '/documents'
+          orgId ? buildCollaborateDocumentsPath(orgId) : '/collaborate/documents'
         );
         toast(t('notifications.toastOpenDocs'), { icon: '📁' });
         break;
       default:
-        navigate(targetWorkspacePath || '/dashboard');
+        navigate(targetWorkspacePath || '/me/dashboard');
         toast(t('notifications.toastOpenDetail'), { icon: 'ℹ️' });
     }
   };
 
   const filteredNotifications = useMemo(() => {
-    let list =
-      filter === 'all'
-        ? notifications
-        : filter === 'unread'
-          ? notifications.filter((n) => !n.read)
-          : filter === 'friend'
-            ? notifications.filter((n) => n.type === 'friend')
-            : notifications.filter((n) => n.type === filter);
+    let list = notifications;
+    if (primaryFilter === 'unread') {
+      list = list.filter((n) => !n.read);
+    } else if (primaryFilter === 'needsAction') {
+      list = list.filter((n) => isP0Notification(n));
+    }
+    if (typeFilter !== 'all') {
+      list = list.filter((n) => n.type === typeFilter);
+    }
     if (notificationScope === 'organization' && organizationIdFilter) {
       list = list.filter((n) => String(n.organizationId || '').trim() === organizationIdFilter);
     }
@@ -394,239 +747,293 @@ function NotificationsPage() {
       const hay = `${n.title || ''} ${n.message || ''} ${n.action || ''} ${n.type || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [notifications, filter, notifSearch, organizationIdFilter, notificationScope]);
+  }, [
+    notifications,
+    primaryFilter,
+    typeFilter,
+    notifSearch,
+    organizationIdFilter,
+    notificationScope,
+  ]);
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = notifications.filter((n) => !n.read).length;
+  const needsActionCount = useMemo(
+    () => notifications.filter((n) => isP0Notification(n) && !n.read).length,
+    [notifications]
+  );
 
-  const notifFilterOptions = useMemo(() => {
-    const base = [
-      { id: 'all', label: t('notifications.filterAll'), icon: '📋' },
-      { id: 'unread', label: t('notifications.filterUnread'), icon: '⭐' },
-      { id: 'task', label: t('notifications.filterTasks'), icon: '✅' },
-      { id: 'mention', label: t('common.mentions'), icon: '💬' },
-      { id: 'deadline', label: t('notifications.filterDeadline'), icon: '⏰' },
-      { id: 'meeting', label: t('notifications.filterMeetings'), icon: '📅' },
-    ];
-    if (!isOrgNotificationsPage) {
-      base.push({ id: 'friend', label: t('notifications.filterFriend'), icon: '🔔' });
+  const primaryFilterOptions = useMemo(
+    () => [
+      { id: 'needsAction', label: t('notifications.filterNeedsAction') },
+      { id: 'all', label: t('notifications.filterAll') },
+      { id: 'unread', label: t('notifications.filterUnread') },
+    ],
+    [t]
+  );
+
+  const typeFilterOptions = useMemo(
+    () => [
+      { id: 'all', label: t('notifications.filterTypeAll') },
+      { id: 'mention', label: t('notifications.filterMentions') },
+      { id: 'meeting', label: t('notifications.filterMeetings') },
+      { id: 'task', label: t('notifications.filterTasks') },
+      { id: 'deadline', label: t('notifications.filterDeadline') },
+    ],
+    [t]
+  );
+
+  const emptyHint = useMemo(() => {
+    if (primaryFilter === 'needsAction' && typeFilter === 'all' && !notifSearch.trim()) {
+      return t('notifications.emptyHintNeedsAction');
     }
-    return base;
-  }, [t, isOrgNotificationsPage]);
+    if (primaryFilter !== 'all' || typeFilter !== 'all' || notifSearch.trim()) {
+      return t('notifications.emptyHintFilter');
+    }
+    return t('notifications.emptyHintAllRead');
+  }, [primaryFilter, typeFilter, notifSearch, t]);
 
-  const shell = `${appShellBg(isDarkMode)} ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`;
-  const gc = isDarkMode ? 'border border-slate-800 bg-slate-900/60' : 'border border-slate-200 bg-white shadow-sm';
-  const btnGhost = isDarkMode
-    ? 'border border-slate-800 bg-[#040f2a] font-semibold text-sm hover:bg-slate-800/70'
-    : 'border border-slate-200 bg-white font-semibold text-sm text-slate-800 hover:bg-slate-50';
+  const groupedNotifications = useMemo(() => {
+    const labels = {
+      today: t('notifications.groupToday'),
+      yesterday: t('notifications.groupYesterday'),
+      earlier: t('notifications.groupEarlier'),
+    };
+    return ['today', 'yesterday', 'earlier']
+      .map((key) => ({
+        key,
+        label: labels[key],
+        items: filteredNotifications.filter((n) => (n.timeGroup || 'earlier') === key),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [filteredNotifications, t]);
+
+  const selectedNotification = useMemo(
+    () => filteredNotifications.find((n) => String(n.id) === String(selectedId)) || null,
+    [filteredNotifications, selectedId]
+  );
+
+  const visibleIds = useMemo(
+    () => filteredNotifications.map((n) => String(n.id)),
+    [filteredNotifications]
+  );
+
+  useEffect(() => {
+    if (selectedId == null) return;
+    if (!filteredNotifications.some((n) => String(n.id) === String(selectedId))) {
+      setSelectedId(null);
+    }
+  }, [filteredNotifications, selectedId]);
+
+  useEffect(() => {
+    setCheckedIds((prev) => {
+      if (!prev.size) return prev;
+      const allowed = new Set(visibleIds);
+      const next = new Set([...prev].filter((id) => allowed.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleIds]);
+
+  const moveSelection = useCallback(
+    (delta) => {
+      if (!visibleIds.length) return;
+      const current = selectedId != null ? visibleIds.indexOf(String(selectedId)) : -1;
+      let nextIndex = current + delta;
+      if (current < 0) nextIndex = delta > 0 ? 0 : visibleIds.length - 1;
+      if (nextIndex < 0) nextIndex = 0;
+      if (nextIndex >= visibleIds.length) nextIndex = visibleIds.length - 1;
+      setSelectedId(visibleIds[nextIndex]);
+    },
+    [visibleIds, selectedId]
+  );
+
+  const handleBulkSelectAll = useCallback(() => {
+    setBulkMode(true);
+    setCheckedIds(new Set(visibleIds));
+  }, [visibleIds]);
+
+  const handleBulkClear = useCallback(() => {
+    setCheckedIds(new Set());
+  }, []);
+
+  const handleBulkMarkRead = useCallback(async () => {
+    const ids = [...checkedIds];
+    if (!ids.length || bulkMarking) return;
+    setBulkMarking(true);
+    let ok = 0;
+    try {
+      for (const id of ids) {
+        await api.patch(`/notifications/${id}/read`);
+        ok += 1;
+      }
+      const idSet = new Set(ids.map(String));
+      setNotifications((prev) =>
+        prev.map((n) => (idSet.has(String(n.id)) ? { ...n, read: true } : n))
+      );
+      toast.success(t('notifications.bulkMarkReadDone', { n: ok }));
+    } catch (error) {
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('notifications.markReadErr') }));
+    } finally {
+      setBulkMarking(false);
+    }
+  }, [bulkMarking, checkedIds, t]);
+
+  const handleShortcutMarkRead = useCallback(() => {
+    if (bulkMode && checkedIds.size > 0) {
+      handleBulkMarkRead();
+      return;
+    }
+    if (selectedId != null) handleMarkAsRead(selectedId);
+  }, [bulkMode, checkedIds, selectedId, handleBulkMarkRead]);
+
+  const handleShortcutDelete = useCallback(() => {
+    if (bulkMode && checkedIds.size > 0) {
+      setPendingDeleteIds([...checkedIds]);
+      return;
+    }
+    if (selectedId != null) setPendingDeleteIds([selectedId]);
+  }, [bulkMode, checkedIds, selectedId]);
+
+  const handleShortcutOpen = useCallback(() => {
+    if (bulkMode) return;
+    if (selectedNotification) handleOpenNotification(selectedNotification);
+  }, [bulkMode, selectedNotification]);
+
+  const handleShortcutEscape = useCallback(() => {
+    if (shortcutHelpOpen) {
+      setShortcutHelpOpen(false);
+      return;
+    }
+    if (bulkMode) {
+      setBulkMode(false);
+      setCheckedIds(new Set());
+      return;
+    }
+    setSelectedId(null);
+  }, [shortcutHelpOpen, bulkMode]);
+
+  const handleShortcutToggleCheck = useCallback(() => {
+    if (selectedId == null && visibleIds[0]) {
+      const first = filteredNotifications.find((n) => String(n.id) === visibleIds[0]);
+      if (first) handleToggleCheck(first);
+      return;
+    }
+    const current = filteredNotifications.find((n) => String(n.id) === String(selectedId));
+    if (current) handleToggleCheck(current);
+  }, [selectedId, visibleIds, filteredNotifications]);
+
+  useNotificationInboxShortcuts({
+    enabled: true,
+    itemIds: visibleIds,
+    selectedId,
+    bulkMode,
+    dialogOpen: pendingDeleteIds != null,
+    onMove: moveSelection,
+    onOpen: handleShortcutOpen,
+    onMarkRead: handleShortcutMarkRead,
+    onDelete: handleShortcutDelete,
+    onEscape: handleShortcutEscape,
+    onToggleCheck: handleShortcutToggleCheck,
+    onToggleHelp: () => setShortcutHelpOpen((v) => !v),
+  });
+
+  const pendingDeleteCount = Array.isArray(pendingDeleteIds) ? pendingDeleteIds.length : 0;
+  const inboxTitle =
+    pageTitle ||
+    (isOrgNotificationsPage ? t('notifications.titleOrganization') : t('notifications.defaultTitle'));
+  const inboxEmptyMessage = isOrgNotificationsPage
+    ? t('notifications.emptyOrg')
+    : t('notifications.emptyNew');
+  const inboxLoadError =
+    fetchEnabled && notifInfiniteQuery.isError && notifications.length === 0;
+  const inboxLoadErrorMessage = resolveApiErrorMessage(notifInfiniteQuery.error, {
+    t,
+    fallback: t('notifications.loadFail'),
+  });
 
   return (
     <>
-      <ThreeFrameLayout
-        center={
-          <div className={`p-5 lg:p-6 min-h-full ${shell}`}>
-        {/* Header */}
-        <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <h1 className={`mb-1 text-3xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-              {isOrgNotificationsPage
-                ? t('notifications.titleOrganization')
-                : t('notifications.title')}
-            </h1>
-            <p className={`text-sm ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>
-              {isOrgNotificationsPage
-                ? t('notifications.scopeOrganizationHint')
-                : t('notifications.scopePersonalHint')}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap gap-3">
-            <button 
-              onClick={() => navigate('/settings?tab=notifications')}
-              className={`rounded-xl px-4 py-2 transition-all ${btnGhost}`}
-            >
-              {t('notifications.btnNotifSettings')}
-            </button>
-            <button 
-              onClick={handleMarkAllAsRead}
-              className={`rounded-xl px-4 py-2 transition-all ${btnGhost}`}
-            >
-              {t('notifications.btnMarkAll')}
-            </button>
-          </div>
-        </div>
-
-        <PageSearchToolbar
-          className="-mx-5 mb-6 lg:-mx-6"
-          value={notifSearch}
-          onChange={setNotifSearch}
-          placeholder={t('notifications.searchPlaceholder')}
-          isDarkMode={isDarkMode}
-          id="notifications-search"
-          aria-label={t('searchUi.searchAria')}
-        >
-          <SearchFilterChips
-            aria-label={t('notifications.filtersAria')}
-            options={notifFilterOptions}
-            value={filter}
-            onChange={setFilter}
-            isDarkMode={isDarkMode}
-          />
-        </PageSearchToolbar>
-
-        {/* Stats */}
-        <div className="grid grid-cols-4 gap-4 mb-6">
-          <GlassCard hover className={gc}>
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-600 to-teal-600 text-2xl">
-                🔔
-              </div>
-              <div>
-                <div className={`text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{notifications.length}</div>
-                <div className={`text-xs ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>{t('notifications.statTotal')}</div>
-              </div>
-            </div>
-          </GlassCard>
-          <GlassCard hover className={gc}>
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-red-500 to-orange-500 text-2xl">
-                ⭐
-              </div>
-              <div>
-                <div className={`text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{unreadCount}</div>
-                <div className={`text-xs ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>{t('notifications.statUnread')}</div>
-              </div>
-            </div>
-          </GlassCard>
-          <GlassCard hover className={gc}>
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-cyan-500 text-2xl">
-                ✅
-              </div>
-              <div>
-                <div className={`text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{notifications.filter(n => n.type === 'task').length}</div>
-                <div className={`text-xs ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>{t('notifications.statTasks')}</div>
-              </div>
-            </div>
-          </GlassCard>
-          <GlassCard hover className={gc}>
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-green-500 to-emerald-500 text-2xl">
-                💬
-              </div>
-              <div>
-                <div className={`text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{notifications.filter(n => n.type === 'mention').length}</div>
-                <div className={`text-xs ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>{t('common.mentions')}</div>
-              </div>
-            </div>
-          </GlassCard>
-        </div>
-
-        {/* Notifications List */}
-        <div className="space-y-3">
-          {notificationsLoading && (
-            <p className={`text-center text-sm ${isDarkMode ? 'text-gray-500' : 'text-slate-500'}`}>{t('notifications.loading')}</p>
-          )}
-          {!notificationsLoading &&
-            filteredNotifications.map((notif, idx) => (
-            <GlassCard key={notif.id} hover className={`animate-slideUp ${gc} ${!notif.read ? (isDarkMode ? 'border-l-4 border-cyan-500' : 'border-l-4 border-cyan-600') : ''}`} style={{animationDelay: `${idx * 0.05}s`}}>
-              <div className="flex items-start gap-4">
-                {notif.useBellCard && notif.type === 'friend' ? (
-                  <div className="flex-shrink-0 pt-0.5">
-                    <NotificationBellBadge
-                      count={notif.read ? 0 : 1}
-                      sizeClass="h-12 w-12"
-                      isDark={isDarkMode}
-                    />
-                  </div>
-                ) : (
-                <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${
-                  notif.priority === 'high' ? 'from-red-500 to-orange-500' :
-                  notif.priority === 'medium' ? 'from-blue-500 to-cyan-500' :
-                  'from-green-500 to-emerald-500'
-                } flex items-center justify-center text-2xl flex-shrink-0`}>
-                  {notif.icon}
-                </div>
-                )}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <h3 className="font-bold text-white">{notif.title}</h3>
-                    {!notif.read && (
-                      <span className="rounded-full bg-cyan-600 px-2 py-0.5 text-xs font-bold text-white">{t('common.newBadge')}</span>
-                    )}
-                    {notif.priority === 'high' && (
-                      <span className="px-2 py-0.5 rounded-full bg-red-600 text-xs font-bold">{t('common.importantBadge')}</span>
-                    )}
-                  </div>
-                  <p className="text-gray-300 text-sm mb-2">{notif.message}</p>
-                  <div className="flex items-center gap-3 text-xs text-gray-500">
-                    <span>🕐 {notif.time}</span>
-                    <span>•</span>
-                    <span className="capitalize">{notif.type}</span>
-                    {notif.organizationName ? (
-                      <>
-                        <span>•</span>
-                        <span className="rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-cyan-300">
-                          {notif.organizationName}
-                        </span>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="flex flex-col gap-2">
-                  {notif.useBellCard && notif.type === 'friend' ? (
-                    <GradientButton
-                      variant="friend"
-                      className="!px-5 !py-2.5 !rounded-xl text-sm font-bold whitespace-nowrap shadow-lg"
-                      onClick={() => handleOpenNotification(notif)}
-                    >
-                      {t('notifications.addFriend')}
-                    </GradientButton>
-                  ) : (
-                  <button 
-                    onClick={() => handleOpenNotification(notif)}
-                    className="bg-[#040f2a] border border-slate-800 px-4 py-2 rounded-lg hover:bg-slate-800/70 transition-all text-sm font-semibold whitespace-nowrap"
-                  >
-                    {notif.action}
-                  </button>
-                  )}
-                  {!notif.read && (
-                    <button 
-                      onClick={() => handleMarkAsRead(notif.id)}
-                      className="bg-[#040f2a] border border-slate-800 px-4 py-2 rounded-lg hover:bg-slate-800/70 transition-all text-xs text-gray-400 hover:text-white"
-                    >
-                      {t('notifications.markOneRead')}
-                    </button>
-                  )}
-                  <button 
-                    onClick={() => setDeleteNotifConfirmId(notif.id)}
-                    className="bg-[#040f2a] border border-slate-800 px-4 py-2 rounded-lg hover:bg-slate-800/70 transition-all text-xs text-red-400 hover:text-red-300"
-                  >
-                    {t('notifications.deleteBtn')}
-                  </button>
-                </div>
-              </div>
-            </GlassCard>
-          ))}
-        </div>
-
-        {!notificationsLoading && filteredNotifications.length === 0 && (
-          <div className="text-center py-20">
-            <div className="text-6xl mb-4">🎉</div>
-            <p className="text-xl text-gray-400">{t('notifications.empty')}</p>
-          </div>
-        )}
-          </div>
+      <NotificationsFigmaView
+        title={
+          isOrgNotificationsPage
+            ? t('notifications.titleOrganization')
+            : t('notifications.title')
         }
+        unreadCount={unreadCount}
+        needsActionCount={needsActionCount}
+        search={notifSearch}
+        onSearchChange={setNotifSearch}
+        searchPlaceholder={t('notifications.searchPlaceholder')}
+        primaryFilter={primaryFilter}
+        onPrimaryFilterChange={setPrimaryFilter}
+        primaryFilterOptions={primaryFilterOptions}
+        typeFilter={typeFilter}
+        onTypeFilterChange={setTypeFilter}
+        typeFilterOptions={typeFilterOptions}
+        groups={groupedNotifications}
+        selectedId={selectedId}
+        selectedNotification={selectedNotification}
+        bulkMode={bulkMode}
+        checkedIds={checkedIds}
+        checkedCount={checkedIds.size}
+        shortcutHelpOpen={shortcutHelpOpen}
+        loading={!fetchEnabled || notificationsLoading}
+        loadError={inboxLoadError}
+        loadErrorMessage={inboxLoadErrorMessage}
+        onRetryLoad={() => void notifInfiniteQuery.refetch()}
+        retryLoadDisabled={notifInfiniteQuery.isFetching}
+        emptyMessage={inboxEmptyMessage}
+        emptyHint={emptyHint}
+        getActionKind={getNotifActionKind}
+        actingNotifId={actingNotifId}
+        markingAll={markingAll}
+        bulkActing={bulkMarking || deleting}
+        markingReadId={markingReadId}
+        onSelectNotification={handleSelectNotification}
+        onOpenNotification={handleOpenNotification}
+        onMarkReadNotification={handleMarkAsRead}
+        onClearSelection={() => setSelectedId(null)}
+        onDeleteNotification={(notif) => setPendingDeleteIds([notif.id])}
+        onJoinVoice={handleOpenNotification}
+        onMarkAllRead={handleMarkAllRead}
+        onToggleBulkMode={() => {
+          setBulkMode((v) => {
+            if (v) setCheckedIds(new Set());
+            return !v;
+          });
+        }}
+        onToggleCheck={handleToggleCheck}
+        onBulkSelectAll={handleBulkSelectAll}
+        onBulkClear={handleBulkClear}
+        onBulkMarkRead={handleBulkMarkRead}
+        onBulkDelete={() => {
+          if (checkedIds.size) setPendingDeleteIds([...checkedIds]);
+        }}
+        onToggleShortcutHelp={() => setShortcutHelpOpen((v) => !v)}
+        markAllReadLabel={t('notifications.markAllReadShort')}
+        actionLabels={{
+          accept: t('notifications.actionAccept'),
+          reject: t('notifications.actionReject'),
+          joinVoice: t('notifications.actionJoin'),
+          delete: t('notifications.deleteBtn'),
+          open: t('notifications.actionOpen'),
+          markRead: t('notifications.markOneRead'),
+          checkItem: t('notifications.bulkCheckItem'),
+        }}
       />
 
-    <ConfirmDialog
-      isOpen={deleteNotifConfirmId != null}
-      onClose={() => setDeleteNotifConfirmId(null)}
-      onConfirm={confirmDeleteNotification}
-      title={t('notifications.confirmDeleteTitle')}
-      message={t('notifications.confirmDeleteMsg')}
-      confirmText={t('common.delete')}
-      cancelText={t('nav.cancel')}
-    />
+      <ConfirmDialog
+        isOpen={pendingDeleteIds != null}
+        onClose={() => setPendingDeleteIds(null)}
+        onConfirm={confirmDeleteNotification}
+        title={t('notifications.confirmDeleteTitle')}
+        message={
+          pendingDeleteCount > 1
+            ? t('notifications.bulkDeleteConfirm', { n: pendingDeleteCount })
+            : t('notifications.confirmDeleteMsg')
+        }
+        confirmText={t('common.delete')}
+        cancelText={t('nav.cancel')}
+      />
     </>
   );
 }

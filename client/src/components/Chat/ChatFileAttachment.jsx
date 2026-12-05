@@ -1,22 +1,314 @@
-import friendService from '../../services/friendService';
+import { useEffect, useState } from 'react';
+import {
+  Code,
+  Download,
+  FileArchive,
+  FileText,
+  Film,
+  FolderDown,
+  Image as ImageIcon,
+  Music,
+  Paperclip,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
+import apiClient from '../../services/api/apiClient';
+import {
+  ensureTypedBlob,
+  resolveAttachmentContentType,
+  shouldOpenAttachmentInline,
+  shouldViewAttachmentAsEscapedText,
+  triggerBlobDownload,
+} from '../../features/projects/board/taskBoardAttachmentDisplay';
 import { useTheme } from '../../context/ThemeContext';
+import { useAppStrings } from '../../locales/appStrings';
+import { resolveAttachmentReadUrl } from '../../utils/orgChatMessageUtils';
 import ChatMessageText from './ChatMessageText';
+import FriendCallLogMessage from './FriendCallLogMessage';
 
-/**
- * Hiá»ƒn thá»‹ tin nháº¯n file/hÃ¬nh: tháº» tá»‡p thay vÃ¬ chuá»—i URL Firebase dÃ i.
- */
+const MOTION_BTN = 'motion-safe:transition-colors motion-reduce:transition-none';
+
+/** Hien thi tin nhan file/hinh: the tep thay vi chuoi URL Firebase dai. */
+
+function isStorageObjectPath(value) {
+  const s = String(value || '').trim();
+  if (!s || /^https?:\/\//i.test(s)) return false;
+  return /^(temp|tasks|chat|dm)\//.test(s.replace(/^\/+/, ''));
+}
+
+function resolveStoragePathFromFileMeta(fileMeta) {
+  const sp = String(fileMeta?.storagePath || '').trim();
+  return isStorageObjectPath(sp) ? sp : '';
+}
+
+async function fetchStorageObjectBlob(storagePath) {
+  // #region agent log
+  fetch('http://127.0.0.1:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'bbb8bb'},body:JSON.stringify({sessionId:'bbb8bb',runId:'post-fix',hypothesisId:'F',location:'ChatFileAttachment.jsx:fetchStorageObjectBlob',message:'fetch storage object',data:{storagePath:String(storagePath||'').slice(0,120)},timestamp:Date.now()})}).catch(()=>{});
+  // #endregion
+  try {
+    const payload = await apiClient.get('/messages/storage/object', {
+      params: { storagePath },
+      responseType: 'blob',
+      // 404 orphan temp/* (Firebase SA chết) — UI fallback card, không spam toast.
+      skipGlobalErrorHandling: true,
+      skipNotFoundToast: true,
+    });
+    if (payload instanceof Blob) return payload;
+    if (payload?.data instanceof Blob) return payload.data;
+    throw new Error('Invalid storage object response');
+  } catch (err) {
+    // #region agent log
+    fetch('http://127.0.0.1:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'bbb8bb'},body:JSON.stringify({sessionId:'bbb8bb',runId:'post-fix',hypothesisId:'F',location:'ChatFileAttachment.jsx:fetchStorageObjectBlobFail',message:'fetch storage object fail',data:{storagePath:String(storagePath||'').slice(0,120),status:err?.status||err?.response?.status||null,errorCode:err?.errorCode||err?.response?.data?.errorCode||null},timestamp:Date.now()})}).catch(()=>{});
+    // #endregion
+    throw err;
+  }
+}
+
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** Tab trình duyệt không luôn tôn trọng charset trên blob:text — bọc HTML + meta utf-8. */
+async function blobForInlineTextView(fileBlob, fileName) {
+  const text = await fileBlob.text();
+  const html = `<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><title>${escapeHtml(fileName)}</title><style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:1rem;line-height:1.5;white-space:pre-wrap;word-break:break-word;}</style></head><body>${escapeHtml(text)}</body></html>`;
+  return new Blob([html], { type: 'text/html;charset=utf-8' });
+}
+
+async function prepareStorageObjectBlob(storagePath, fileName, mimeType) {
+  const contentType = resolveAttachmentContentType({ mimeType, name: fileName }, storagePath);
+  const payload = await fetchStorageObjectBlob(storagePath);
+  return ensureTypedBlob(payload, contentType);
+}
+
+async function openStorageObject(storagePath, fileName, mimeType) {
+  let fileBlob = await prepareStorageObjectBlob(storagePath, fileName, mimeType);
+  const contentType = resolveAttachmentContentType({ mimeType, name: fileName }, storagePath);
+  const baseMime = contentType.split(';')[0].trim().toLowerCase();
+
+  const viewAsEscapedText = shouldViewAttachmentAsEscapedText(contentType);
+  if (viewAsEscapedText || shouldOpenAttachmentInline(contentType)) {
+    if (viewAsEscapedText || baseMime.startsWith('text/')) {
+      fileBlob = await blobForInlineTextView(fileBlob, fileName);
+    }
+    const blobUrl = URL.createObjectURL(fileBlob);
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    return;
+  }
+
+  triggerBlobDownload(fileBlob, safeDownloadFileName(fileName));
+}
+
+async function downloadStorageObject(storagePath, fileName, mimeType) {
+  let fileBlob = await prepareStorageObjectBlob(storagePath, fileName, mimeType);
+  const contentType = resolveAttachmentContentType({ mimeType, name: fileName }, storagePath);
+  const baseMime = contentType.split(';')[0].trim().toLowerCase();
+
+  if (baseMime.startsWith('text/') || baseMime === 'application/json') {
+    const buf = await fileBlob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const hasBom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+    if (!hasBom) {
+      const withBom = new Uint8Array(bytes.length + 3);
+      withBom.set([0xef, 0xbb, 0xbf], 0);
+      withBom.set(bytes, 3);
+      fileBlob = new Blob([withBom], { type: contentType });
+    }
+  }
+
+  triggerBlobDownload(fileBlob, safeDownloadFileName(fileName));
+}
+
+function ChatStoragePathFileCard({ fileMeta, compact = false }) {
+  const { t } = useAppStrings();
+  const storagePath = resolveStoragePathFromFileMeta(fileMeta);
+  const name = resolveDisplayFileName(fileMeta, storagePath);
+  const sizeLabel = formatFileSize(fileMeta?.byteSize);
+  const mime = fileMeta?.mimeType || '';
+  const [busy, setBusy] = useState(false);
+
+  const runAction = async (action) => {
+    if (!storagePath || busy) return;
+    setBusy(true);
+    try {
+      if (action === 'open') {
+        await openStorageObject(storagePath, name, mime);
+      } else {
+        await downloadStorageObject(storagePath, name, mime);
+      }
+    } catch {
+      toast.error(t('organizations.sendMessageFail'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (compact) {
+    return (
+      <div className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg border border-border bg-surface p-2 text-left">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => runAction('open')}
+          className="flex min-w-0 w-full items-center gap-2 text-left transition hover:opacity-95 disabled:opacity-60"
+        >
+          <span
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-primary to-primary-hover text-primary-foreground"
+            aria-hidden
+          >
+            <FileTypeIcon name={name} mime={mime} className="h-4 w-4" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold text-foreground">{name}</span>
+            <span className="mt-0.5 block text-[10px] leading-tight text-muted-foreground">
+              {sizeLabel}
+              <span className="mx-1 text-muted-foreground/60">·</span>
+              <span className="text-success">{t('friendChat.clickToOpen')}</span>
+            </span>
+          </span>
+        </button>
+        <div className="flex gap-1 border-t border-border pt-1.5">
+          <button
+            type="button"
+            title={t('friendChat.downloadFile')}
+            disabled={busy}
+            onClick={() => runAction('download')}
+            className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-border bg-muted text-[10px] text-foreground hover:bg-muted/80 disabled:opacity-60 ${MOTION_BTN}`}
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden />
+            {t('friendChat.downloadFileShort')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-w-0 items-stretch gap-3 rounded-xl border border-border bg-surface p-3 text-left">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => runAction('open')}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left transition hover:opacity-95 disabled:opacity-60"
+      >
+        <span
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary-hover text-primary-foreground"
+          aria-hidden
+        >
+          <FileTypeIcon name={name} mime={mime} className="h-6 w-6" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold text-foreground">{name}</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            {sizeLabel}
+            <span className="mx-1 text-muted-foreground/60">·</span>
+            <span className="text-success">{t('friendChat.clickToOpen')}</span>
+          </span>
+        </span>
+      </button>
+      <div className="flex shrink-0 flex-col gap-1.5 border-l border-border pl-2">
+        <button
+          type="button"
+          title={t('friendChat.downloadFile')}
+          disabled={busy}
+          onClick={() => runAction('download')}
+          className={`flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-muted text-foreground hover:bg-muted/80 disabled:opacity-60 ${MOTION_BTN}`}
+        >
+          <Download className="h-4 w-4" strokeWidth={2} aria-hidden />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ChatStoragePathImagePreview({ fileMeta, compact, onImageClick, messageId, t }) {
+  const storagePath = resolveStoragePathFromFileMeta(fileMeta);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+  const name = resolveDisplayFileName(fileMeta, storagePath) || t('friendChat.imageAlt');
+  const mime = fileMeta?.mimeType || 'image/jpeg';
+
+  useEffect(() => {
+    if (!storagePath) return undefined;
+    let revoked = false;
+    let objectUrl = '';
+    fetchStorageObjectBlob(storagePath)
+      .then((blob) => {
+        if (revoked) return;
+        const typed = blob.type ? blob : new Blob([blob], { type: mime });
+        objectUrl = URL.createObjectURL(typed);
+        setPreviewUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!revoked) setFailed(true);
+      });
+    return () => {
+      revoked = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [storagePath, mime]);
+
+  if (failed || !storagePath) {
+    return <ChatStoragePathFileCard fileMeta={fileMeta} compact={compact} />;
+  }
+
+  if (!previewUrl) {
+    return (
+      <div
+        className={`animate-pulse rounded-xl bg-muted ${compact ? 'h-28 w-40' : 'h-40 w-56'}`}
+        aria-hidden
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => {
+          if (onImageClick) {
+            onImageClick(previewUrl, messageId);
+          } else {
+            window.open(previewUrl, '_blank', 'noopener,noreferrer');
+          }
+        }}
+        className="block overflow-hidden rounded-xl focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        <img
+          src={previewUrl}
+          alt={name}
+          className={`max-w-full rounded-xl object-contain ${compact ? 'max-h-36' : 'max-h-64'}`}
+        />
+      </button>
+      <div className="flex justify-end gap-1">
+        <button
+          type="button"
+          title={t('friendChat.downloadFile')}
+          onClick={() => downloadStorageObject(storagePath, name, mime)}
+          className={`inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2 py-1 text-xs text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
+        >
+          <Download className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />
+          {t('friendChat.downloadFileShort')}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function formatFileSize(bytes) {
   const n = Number(bytes);
-  if (!Number.isFinite(n) || n < 0) return 'â€”';
+  if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return `${Math.round(n)} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-/** TÃªn file an toÃ n cho thuá»™c tÃ­nh download (Windows/macOS). */
+/** Ten file an toan cho thuoc tinh download (Windows/macOS). */
 export function safeDownloadFileName(name) {
   const s = String(name || 'download').trim() || 'download';
   return s.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').slice(0, 200);
@@ -28,7 +320,6 @@ export function guessNameFromUrl(url) {
     const path = u.pathname.split('/').filter(Boolean);
     const last = path[path.length - 1] || 'file';
     let decoded = decodeURIComponent(last.replace(/\+/g, ' '));
-    // Bá» prefix UUID (path dáº¡ng .../uuid_tÃªn_gá»‘c.ext)
     decoded = decoded.replace(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_/i,
       ''
@@ -58,9 +349,7 @@ function guessNameFromStoragePath(storagePath) {
 function decodeFileNameCandidate(raw) {
   let out = String(raw || '').trim();
   if (!out) return '';
-  // Má»™t sá»‘ payload cÃ³ kiá»ƒu query-string: space lÃ  '+'
   out = out.replace(/\+/g, ' ');
-  // Decode tá»‘i Ä‘a 2 láº§n Ä‘á»ƒ xá»­ lÃ½ trÆ°á»ng há»£p double-encoded.
   for (let i = 0; i < 2; i++) {
     if (!/%[0-9a-f]{2}/i.test(out)) break;
     try {
@@ -74,28 +363,27 @@ function decodeFileNameCandidate(raw) {
 
 function resolveDisplayFileName(fileMeta, url) {
   const fromMeta = decodeFileNameCandidate(fileMeta?.originalName);
-  if (fromMeta) {
-    return fromMeta;
-  }
+  if (fromMeta) return fromMeta;
 
   const fromStoragePath = decodeFileNameCandidate(guessNameFromStoragePath(fileMeta?.storagePath));
-  if (fromStoragePath) {
-    return fromStoragePath;
-  }
+  if (fromStoragePath) return fromStoragePath;
 
   return guessNameFromUrl(url);
 }
 
-function iconForFile(name, mime) {
+function FileTypeIcon({ name, mime, className = 'h-5 w-5' }) {
   const m = String(mime || '').toLowerCase();
-  const ext = (name.split('.').pop() || '').toLowerCase();
-  if (m.startsWith('image/')) return 'ðŸ–¼ï¸';
-  if (m.startsWith('video/')) return 'ðŸŽ¬';
-  if (m.startsWith('audio/')) return 'ðŸŽµ';
-  if (m.includes('pdf')) return 'ðŸ“•';
-  if (['zip', 'rar', '7z', 'gz'].includes(ext)) return 'ðŸ“¦';
-  if (['php', 'js', 'ts', 'jsx', 'tsx', 'py', 'java', 'go', 'rs'].includes(ext)) return 'ðŸ“„';
-  return 'ðŸ“Ž';
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+  const props = { className, strokeWidth: 1.75, 'aria-hidden': true };
+  if (m.startsWith('image/')) return <ImageIcon {...props} />;
+  if (m.startsWith('video/')) return <Film {...props} />;
+  if (m.startsWith('audio/')) return <Music {...props} />;
+  if (m.includes('pdf')) return <FileText {...props} />;
+  if (['zip', 'rar', '7z', 'gz'].includes(ext)) return <FileArchive {...props} />;
+  if (['php', 'js', 'ts', 'jsx', 'tsx', 'py', 'java', 'go', 'rs'].includes(ext)) {
+    return <Code {...props} />;
+  }
+  return <Paperclip {...props} />;
 }
 
 async function fetchBlob(url) {
@@ -140,14 +428,11 @@ export async function saveFileWithPicker(url, filename) {
   }
 }
 
-/**
- * Tháº» tá»‡p: tÃªn, dung lÆ°á»£ng, má»Ÿ / lÆ°u / táº£i.
- */
 export function ChatFileCard({ url, fileMeta, className = '', compact = false }) {
+  const { t } = useAppStrings();
   const name = resolveDisplayFileName(fileMeta, url);
   const sizeLabel = formatFileSize(fileMeta?.byteSize);
   const mime = fileMeta?.mimeType || '';
-  const icon = iconForFile(name, mime);
 
   const openFile = (e) => {
     e?.preventDefault?.();
@@ -157,7 +442,7 @@ export function ChatFileCard({ url, fileMeta, className = '', compact = false })
   if (compact) {
     return (
       <div
-        className={`flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] p-2 text-left ${className}`}
+        className={`flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg border border-border bg-surface p-2 text-left ${className}`}
       >
         <button
           type="button"
@@ -165,42 +450,44 @@ export function ChatFileCard({ url, fileMeta, className = '', compact = false })
           className="flex min-w-0 w-full items-center gap-2 text-left transition hover:opacity-95"
         >
           <span
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-sky-600/80 to-indigo-700/90 text-base"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-primary to-primary-hover text-primary-foreground"
             aria-hidden
           >
-            {icon}
+            <FileTypeIcon name={name} mime={mime} className="h-4 w-4" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-semibold text-white">{name}</span>
-            <span className="mt-0.5 block text-[10px] leading-tight text-[#8e9297]">
+            <span className="block truncate text-xs font-semibold text-foreground">{name}</span>
+            <span className="mt-0.5 block text-[10px] leading-tight text-muted-foreground">
               {sizeLabel}
-              <span className="mx-1 text-[#4e5257]">·</span>
-              <span className="text-emerald-400/90">Nhấn để mở</span>
+              <span className="mx-1 text-muted-foreground/60">·</span>
+              <span className="text-success">{t('friendChat.clickToOpen')}</span>
             </span>
           </span>
         </button>
-        <div className="flex gap-1 border-t border-white/[0.08] pt-1.5">
+        <div className="flex gap-1 border-t border-border pt-1.5">
           <button
             type="button"
-            title="Lưu tệp"
+            title={t('friendChat.saveFile')}
             onClick={(e) => {
               e.stopPropagation();
               saveFileWithPicker(url, name);
             }}
-            className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] text-[10px] text-white/90 transition hover:bg-white/[0.08]"
+            className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-border bg-muted text-[10px] text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
           >
-            📁 Lưu
+            <FolderDown className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden />
+            {t('friendChat.saveFileShort')}
           </button>
           <button
             type="button"
-            title="Tải xuống"
+            title={t('friendChat.downloadFile')}
             onClick={(e) => {
               e.stopPropagation();
               downloadToDisk(url, name);
             }}
-            className="flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] text-[10px] text-white/90 transition hover:bg-white/[0.08]"
+            className={`flex h-7 flex-1 items-center justify-center gap-1 rounded-md border border-border bg-muted text-[10px] text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
           >
-            ⬇️ Tải
+            <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden />
+            {t('friendChat.downloadFileShort')}
           </button>
         </div>
       </div>
@@ -209,7 +496,7 @@ export function ChatFileCard({ url, fileMeta, className = '', compact = false })
 
   return (
     <div
-      className={`flex min-w-0 items-stretch gap-3 rounded-xl border border-white/[0.12] bg-[#141821] p-3 text-left ${className}`}
+      className={`flex min-w-0 items-stretch gap-3 rounded-xl border border-border bg-surface p-3 text-left ${className}`}
     >
       <button
         type="button"
@@ -217,42 +504,42 @@ export function ChatFileCard({ url, fileMeta, className = '', compact = false })
         className="flex min-w-0 flex-1 items-center gap-3 text-left transition hover:opacity-95"
       >
         <span
-          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-600/80 to-indigo-700/90 text-xl"
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary-hover text-primary-foreground"
           aria-hidden
         >
-          {icon}
+          <FileTypeIcon name={name} mime={mime} className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-semibold text-white">{name}</span>
-          <span className="mt-0.5 block text-xs text-[#8e9297]">
+          <span className="block truncate font-semibold text-foreground">{name}</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">
             {sizeLabel}
-            <span className="mx-1.5 text-[#4e5257]">Â·</span>
-            <span className="text-emerald-400/90">Nháº¥n Ä‘á»ƒ má»Ÿ</span>
+            <span className="mx-1.5 text-muted-foreground/60">·</span>
+            <span className="text-success">{t('friendChat.clickToOpen')}</span>
           </span>
         </span>
       </button>
-      <div className="flex shrink-0 flex-col gap-1.5 border-l border-white/[0.08] pl-2">
+      <div className="flex shrink-0 flex-col gap-1.5 border-l border-border pl-2">
         <button
           type="button"
-          title="LÆ°u tá»‡p (chá»n thÆ° má»¥c náº¿u trÃ¬nh duyá»‡t há»— trá»£)"
+          title={t('friendChat.saveFile')}
           onClick={(e) => {
             e.stopPropagation();
             saveFileWithPicker(url, name);
           }}
-          className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-base text-white/90 transition hover:bg-white/[0.08]"
+          className={`flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-muted text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
         >
-          ðŸ“
+          <FolderDown className="h-4 w-4" strokeWidth={2} aria-hidden />
         </button>
         <button
           type="button"
-          title="Táº£i xuá»‘ng"
+          title={t('friendChat.downloadFile')}
           onClick={(e) => {
             e.stopPropagation();
             downloadToDisk(url, name);
           }}
-          className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-base text-white/90 transition hover:bg-white/[0.08]"
+          className={`flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-muted text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
         >
-          â¬‡ï¸
+          <Download className="h-4 w-4" strokeWidth={2} aria-hidden />
         </button>
       </div>
     </div>
@@ -272,20 +559,32 @@ function isStorageUrl(s) {
   );
 }
 
-/**
- * Nội dung bubble: text / ảnh / file — không render URL thô cho file đính kèm.
- * @param {'org'|'friend'|null} mentionVariant — tô màu @mention
- */
 export function ChatMessageAttachmentBody({
   message,
   compact = false,
   mentionVariant = null,
   mentionLabels = [],
+  mentionContacts = [],
+  onImageClick,
+  currentUserId = null,
+  onFriendCallBack = null,
 }) {
   const { isDarkMode } = useTheme();
+  const { t } = useAppStrings();
   const content = message?.content;
+  const readUrl = resolveAttachmentReadUrl(message);
   const fm = message?.fileMeta;
   const mt = message?.messageType || 'text';
+
+  if (mt === 'call_log') {
+    return (
+      <FriendCallLogMessage
+        message={message}
+        currentUserId={currentUserId}
+        onCallBack={onFriendCallBack}
+      />
+    );
+  }
 
   if (mt === 'business_card') {
     let card = {};
@@ -299,11 +598,12 @@ export function ChatMessageAttachmentBody({
     const phone = String(card.phone || '').trim() || '-';
     const email = String(card.email || '').trim() || '-';
     const goToFriendChat = () => {
+      const greeting = t('chat.attachment.composeGreeting', { name: fullName });
       const target = targetUserId
-        ? `?openDmUserId=${encodeURIComponent(targetUserId)}&composeText=${encodeURIComponent(`Xin chao ${fullName}`)}`
+        ? `?openDmUserId=${encodeURIComponent(targetUserId)}&composeText=${encodeURIComponent(greeting)}`
         : '';
       const inWorkspace = typeof window !== 'undefined' && /^\/w\//.test(window.location.pathname);
-      const url = `/chat/friends${target}`;
+      const url = `/communicate/chat/friends${target}`;
       if (inWorkspace) {
         window.open(url, '_blank', 'noopener,noreferrer');
         return;
@@ -312,66 +612,69 @@ export function ChatMessageAttachmentBody({
     };
     return (
       <div
-        className={`rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-3 ${compact ? 'min-w-0 max-w-full' : 'min-w-[220px]'}`}
+        className={`rounded-xl border border-primary/25 bg-primary/10 p-3 ${compact ? 'min-w-0 max-w-full' : 'min-w-[220px]'}`}
       >
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 text-sm font-bold text-white">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-primary-hover text-sm font-bold text-primary-foreground">
             {String(fullName).slice(0, 1).toUpperCase()}
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold uppercase tracking-wide text-cyan-100/70">Danh thiếp</div>
-            <div className="truncate text-sm font-semibold text-white">Tên: {fullName}</div>
-            <div className="truncate text-xs text-cyan-100/75">SĐT: {phone}</div>
-            <div className="truncate text-xs text-cyan-100/75">Email: {email}</div>
+            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('friendChat.contactCardLabel')}
+            </div>
+            <div className="truncate text-sm font-semibold text-foreground">
+              {t('friendChat.contactName', { name: fullName })}
+            </div>
+            <div className="truncate text-xs text-muted-foreground">{t('friendChat.contactPhone', { phone })}</div>
+            <div className="truncate text-xs text-muted-foreground">
+              {t('chat.attachment.emailLabel')} {email}
+            </div>
           </div>
         </div>
         <div className="mt-3 flex gap-2">
           <button
             type="button"
-            disabled={!targetUserId}
-            onClick={async () => {
-              if (!targetUserId) return;
-              try {
-                await friendService.sendRequest(targetUserId);
-                toast.success('Da gui loi moi ket ban');
-              } catch {
-                toast.error('Khong the gui loi moi ket ban');
-              }
-            }}
-            className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
-          >
-            Kết bạn
-          </button>
-          <button
-            type="button"
             onClick={goToFriendChat}
-            className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/10"
+            className={`rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted ${MOTION_BTN}`}
           >
-            Nhắn tin
+            {t('friendChat.profileMessage')}
           </button>
         </div>
       </div>
     );
   }
 
+  if (mt === 'image' && resolveStoragePathFromFileMeta(fm)) {
+    return (
+      <ChatStoragePathImagePreview
+        fileMeta={fm}
+        compact={compact}
+        onImageClick={onImageClick}
+        messageId={message?._id || message?.id}
+        t={t}
+      />
+    );
+  }
 
-  if (mt === 'image' && isHttpUrl(content)) {
-    const alt = resolveDisplayFileName(fm, content) || 'HÃ¬nh áº£nh';
+  if (mt === 'image' && isHttpUrl(readUrl)) {
+    const alt = resolveDisplayFileName(fm, readUrl) || t('friendChat.imageAlt');
+    const fileName =
+      resolveDisplayFileName(fm, readUrl) || guessNameFromUrl(readUrl) || 'image.jpg';
     return (
       <div className="space-y-2">
         <button
           type="button"
           onClick={() => {
             if (onImageClick) {
-              onImageClick(content, message?._id || message?.id);
+              onImageClick(readUrl, message?._id || message?.id);
             } else {
-              window.open(content, '_blank', 'noopener,noreferrer');
+              window.open(readUrl, '_blank', 'noopener,noreferrer');
             }
           }}
-          className="block overflow-hidden rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/60"
+          className="block overflow-hidden rounded-xl focus:outline-none focus:ring-2 focus:ring-ring"
         >
           <img
-            src={content}
+            src={readUrl}
             alt={alt}
             className={`max-w-full rounded-xl object-contain ${compact ? 'max-h-36' : 'max-h-64'}`}
           />
@@ -379,45 +682,58 @@ export function ChatMessageAttachmentBody({
         <div className="flex justify-end gap-1">
           <button
             type="button"
-            title="LÆ°u áº£nh"
-            onClick={() =>
-              saveFileWithPicker(
-                content,
-                resolveDisplayFileName(fm, content) || guessNameFromUrl(content) || 'image.jpg'
-              )
-            }
-            className="rounded-lg border border-white/[0.1] bg-white/[0.06] px-2 py-1 text-xs text-white/90 hover:bg-white/[0.1]"
+            title={t('friendChat.saveFile')}
+            onClick={() => saveFileWithPicker(readUrl, fileName)}
+            className={`inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2 py-1 text-xs text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
           >
-            ðŸ“ LÆ°u
+            <FolderDown className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />
+            {t('friendChat.saveFileShort')}
           </button>
           <button
             type="button"
-            title="Táº£i xuá»‘ng"
-            onClick={() =>
-              downloadToDisk(
-                content,
-                resolveDisplayFileName(fm, content) || guessNameFromUrl(content) || 'image.jpg'
-              )
-            }
-            className="rounded-lg border border-white/[0.1] bg-white/[0.06] px-2 py-1 text-xs text-white/90 hover:bg-white/[0.1]"
+            title={t('friendChat.downloadFile')}
+            onClick={() => downloadToDisk(readUrl, fileName)}
+            className={`inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2 py-1 text-xs text-foreground hover:bg-muted/80 ${MOTION_BTN}`}
           >
-            â¬‡ï¸ Táº£i
+            <Download className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />
+            {t('friendChat.downloadFileShort')}
           </button>
         </div>
       </div>
     );
   }
 
-  if (mt === 'file' && isHttpUrl(content)) {
-    return <ChatFileCard url={content.trim()} fileMeta={fm} compact={compact} />;
+  if (mt === 'file' && resolveStoragePathFromFileMeta(fm)) {
+    return <ChatStoragePathFileCard fileMeta={fm} compact={compact} />;
   }
 
-  if (isStorageUrl(content) && fm && mt !== 'image') {
-    return <ChatFileCard url={content.trim()} fileMeta={fm} compact={compact} />;
+  if (mt === 'file' && isHttpUrl(readUrl)) {
+    return <ChatFileCard url={readUrl.trim()} fileMeta={fm} compact={compact} />;
   }
 
-  if (isStorageUrl(content) && !fm) {
-    return <ChatFileCard url={content.trim()} fileMeta={null} compact={compact} />;
+  if (isStorageUrl(readUrl) && fm && mt !== 'image') {
+    return <ChatFileCard url={readUrl.trim()} fileMeta={fm} compact={compact} />;
+  }
+
+  if (isStorageUrl(readUrl) && !fm) {
+    return <ChatFileCard url={readUrl.trim()} fileMeta={null} compact={compact} />;
+  }
+
+  // Tin file/ảnh sau F5: API có thể trả messageType=file + fileMeta nhưng content chỉ là tên file
+  // (MinIO không gắn signed URL). Vẫn hiện thẻ đính kèm thay vì text thuần.
+  if ((mt === 'file' || mt === 'image') && fm) {
+    if (mt === 'image') {
+      return (
+        <ChatStoragePathImagePreview
+          fileMeta={fm}
+          compact={compact}
+          onImageClick={onImageClick}
+          messageId={message?._id || message?.id}
+          t={t}
+        />
+      );
+    }
+    return <ChatStoragePathFileCard fileMeta={fm} compact={compact} />;
   }
 
   return (
@@ -425,6 +741,7 @@ export function ChatMessageAttachmentBody({
       text={content}
       mentionVariant={mentionVariant}
       mentionLabels={mentionLabels}
+      mentionContacts={mentionContacts}
       isDarkMode={isDarkMode}
       className="whitespace-pre-wrap break-words leading-relaxed text-inherit"
     />

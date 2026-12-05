@@ -1,5 +1,8 @@
 const permissionService = require('../services/permission.service');
-const { logger } = require('/shared');
+const { logger } = require('@enterprise/shared');
+const { sendErrorFromCatch } = require('../middleware/sendServiceError');
+
+const sendError = sendErrorFromCatch;
 
 class PermissionController {
   // Kiểm tra quyền truy cập (cho API Gateway)
@@ -22,14 +25,7 @@ class PermissionController {
       });
     } catch (error) {
       logger.error('Check permission error:', error);
-      res.status(500).json({
-        success: false,
-        message: error.message,
-        data: {
-          allowed: false,
-          reason: 'Permission check failed',
-        },
-      });
+      return sendError(res, error, 500, 'Không thể kiểm tra quyền truy cập', 'PERMISSION_CHECK_FAILED');
     }
   }
 
@@ -37,18 +33,27 @@ class PermissionController {
   async getUserPermissions(req, res) {
     try {
       const { userId, serverId } = req.params;
-      const permissions = await permissionService.getUserPermissions(userId, serverId);
+      const result = await permissionService.getUserPermissions(userId, serverId);
+      const permissions = Array.isArray(result) ? result : result?.permissions || [];
+      const grantScopes =
+        !Array.isArray(result) &&
+        result?.grantScopes &&
+        typeof result.grantScopes === 'object' &&
+        !Array.isArray(result.grantScopes)
+          ? result.grantScopes
+          : {};
+      // data giữ mảng legacy {resource, actions}. Mã quyền mới nằm ở grantScopes.
+      const masterGrants = Object.keys(grantScopes);
 
       res.json({
         success: true,
         data: permissions,
+        grantScopes,
+        masterGrants,
       });
     } catch (error) {
       logger.error('Get user permissions error:', error);
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendError(res, error, 500, 'Không thể tải quyền người dùng', 'PERMISSION_GET_FAILED');
     }
   }
 
@@ -64,10 +69,7 @@ class PermissionController {
       });
     } catch (error) {
       logger.error('Get user role error:', error);
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendError(res, error, 500, 'Không thể tải vai trò người dùng', 'PERMISSION_ROLE_FAILED');
     }
   }
 }

@@ -1,12 +1,92 @@
 const UserAuth = require('../models/UserAuth');
-const { validateRegistrationDateOfBirth } = require('../utils/dateOfBirth');
-const { hashPassword, comparePassword, validatePasswordStrength } = require('../utils/password');
-const { generateAccessToken, generateRefreshToken, verifyRefreshToken } = require('../config/jwt');
-const { getRedisClient } = require('/shared');
-const emailService = require('../utils/email');
-const crypto = require('crypto');
-const { mongoose } = require('/shared/config/mongo');
 const axios = require('axios');
+const { validateRegistrationDateOfBirth } = require('../utils/dateOfBirth');
+const {
+  hashPassword,
+  comparePassword,
+  validatePasswordStrength,
+  generateTemporaryPassword,
+} = require('../utils/password');
+const { generateAccessToken, generateOpaqueRefreshToken } = require('../config/jwt');
+const { bumpTokenVersion, accessTokenPayload } = require('../utils/tokenVersion');
+const { cacheTokenVersion } = require('@enterprise/shared/utils/tokenVersionAuth');
+const {
+  hashRefreshToken,
+  refreshTokenMatches,
+  previousRefreshTokenMatches,
+} = require('../utils/refreshTokenHash');
+const {
+  previousRefreshGraceMs,
+  previousRefreshStillValid,
+} = require('../utils/refreshTokenGrace');
+const {
+  refreshTokenExpiresAtFromNow,
+  refreshTokenRedisTtlSeconds,
+} = require('../utils/jwtDuration');
+const { getRedisClient, logger } = require('@enterprise/shared');
+const emailService = require('../utils/email');
+const { bootstrapUserProfile } = require('../utils/bootstrapUserProfile');
+const { writeDateOfBirthFields } = require('@enterprise/shared/utils/dateOfBirthPii');
+const crypto = require('crypto');
+const { mongoose } = require('@enterprise/shared/config/mongo');
+const { hashOneTimeToken, oneTimeTokenQuery, readTokenInput } = require('../utils/oneTimeToken');
+const { maskEmailForLog } = require('../utils/authInputSafety');
+const {
+  findUserAuthByEmail,
+  hydrateAuthEmailDoc,
+  writeEmailFields,
+  normalizeEmail,
+} = require('../utils/authEmailPii');
+
+function createServiceError(message, statusCode = 400, errorCode = 'AUTH_VALIDATION') {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.errorCode = errorCode;
+  return err;
+}
+
+function createRefreshInvalidError(reason) {
+  const normalized = String(reason || 'invalid').trim() || 'invalid';
+  // Mismatch: race rotate — mã riêng để FE/BE không xóa cookie/marker còn hợp lệ.
+  const errorCode =
+    normalized === 'mismatch' ? 'AUTH_REFRESH_MISMATCH' : 'AUTH_REFRESH_INVALID';
+  const err = createServiceError(
+    'Phiên đăng nhập không hợp lệ hoặc đã hết hạn',
+    401,
+    errorCode
+  );
+  err.refreshFailureReason = normalized;
+  return err;
+}
+const MAX_LOGIN_PASSWORD_LENGTH = 256;
+const FORGOT_PASSWORD_MESSAGE = 'Nếu email tồn tại, liên kết đặt lại mật khẩu đã được gửi.';
+const RESEND_VERIFICATION_MESSAGE = 'Nếu email tồn tại và chưa xác thực, liên kết xác thực đã được gửi.';
+
+function invalidCredentialsError() {
+  return createServiceError('Email hoặc mật khẩu không đúng', 401, 'AUTH_INVALID_CREDENTIALS');
+}
+
+/** Client luôn thấy cùng mã — lý do thật gắn internalErrorCode cho log. */
+function opaqueLoginFailure(internalErrorCode) {
+  const err = invalidCredentialsError();
+  Object.defineProperty(err, 'internalErrorCode', {
+    value: String(internalErrorCode || 'AUTH_INVALID_CREDENTIALS'),
+    enumerable: false,
+  });
+  return err;
+}
+
+let dummyHashPromise = null;
+/** Hash giả sinh lười — không hardcode, không tốn bcrypt lúc khởi động. */
+function getDummyHash() {
+  if (!dummyHashPromise) {
+    dummyHashPromise = hashPassword(crypto.randomBytes(24).toString('hex')).catch((err) => {
+      dummyHashPromise = null;
+      throw err;
+    });
+  }
+  return dummyHashPromise;
+}
 
 async function ensureMongoReady(scope = 'AUTH') {
   const readyState = mongoose.connection.readyState;
@@ -17,46 +97,159 @@ async function ensureMongoReady(scope = 'AUTH') {
   );
   if (readyState === 1) return;
   // Không reconnect trong request để tránh reset connection pool cạnh tranh với background reconnect.
-  throw new Error('Database temporarily unavailable. Please retry.');
+  throw createServiceError('Hệ thống đang bận. Vui lòng thử lại sau.', 503, 'AUTH_DB_UNAVAILABLE');
+}
+
+async function syncUserProfileEmail(userId, email) {
+  const internalToken = String(process.env.USER_SERVICE_INTERNAL_TOKEN || '').trim();
+  const userServiceUrl = String(process.env.USER_SERVICE_URL || '').trim().replace(/\/+$/, '');
+  if (!internalToken || !userServiceUrl || !userId || !email) return;
+  await axios.patch(
+    `${userServiceUrl}/api/users/internal/email`,
+    { userId: String(userId), email: String(email).trim().toLowerCase() },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'x-internal-token': internalToken,
+      },
+      timeout: Number(process.env.USER_BOOTSTRAP_TIMEOUT_MS || 15000),
+    }
+  );
 }
 
 class AuthService {
+  normalizeSystemRole(role) {
+    const raw = String(role || '').trim().toLowerCase();
+    return raw === 'admin' ? 'admin' : 'employee';
+  }
+
+  /** Cấp access + refresh token mới (login, đổi mật khẩu). Bump tv — vô hiệu session/tab cũ. */
+  async issueSessionTokens(userAuth, plainEmail) {
+    await bumpTokenVersion(userAuth);
+    const payload = accessTokenPayload(userAuth, plainEmail);
+    await cacheTokenVersion(userAuth.userId, payload.tv);
+
+    const accessToken = generateAccessToken(payload);
+    const refreshToken = generateOpaqueRefreshToken();
+
+    userAuth.refreshToken = hashRefreshToken(refreshToken);
+    userAuth.refreshTokenExpiresAt = refreshTokenExpiresAtFromNow();
+    userAuth.previousRefreshToken = null;
+    userAuth.previousRefreshTokenExpiresAt = null;
+    await userAuth.save();
+
+    const redis = getRedisClient();
+    // #region agent log
+    fetch('http://host.docker.internal:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'67bd6d'},body:JSON.stringify({sessionId:'67bd6d',runId:'pre-fix',hypothesisId:'A',location:'auth.service.js:issueSessionTokens',message:'before redis.setex',data:{hasRedisClient:Boolean(redis),redisStatus:redis?.status||null,userIdPresent:Boolean(userAuth?.userId)},timestamp:Date.now()})}).catch(()=>{});
+    // #endregion
+    if (redis && userAuth.userId) {
+      try {
+        await redis.setex(
+          `refresh_token:${userAuth.userId}`,
+          refreshTokenRedisTtlSeconds(),
+          hashRefreshToken(refreshToken)
+        );
+        // #region agent log
+        fetch('http://host.docker.internal:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'67bd6d'},body:JSON.stringify({sessionId:'67bd6d',runId:'pre-fix',hypothesisId:'A',location:'auth.service.js:issueSessionTokens',message:'redis.setex ok',data:{redisStatus:redis?.status||null},timestamp:Date.now()})}).catch(()=>{});
+        // #endregion
+      } catch (redisErr) {
+        // #region agent log
+        fetch('http://host.docker.internal:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'67bd6d'},body:JSON.stringify({sessionId:'67bd6d',runId:'pre-fix',hypothesisId:'A',location:'auth.service.js:issueSessionTokens',message:'redis.setex threw',data:{errName:redisErr?.name||null,errCode:redisErr?.code||null,errMsg:String(redisErr?.message||redisErr).slice(0,160),redisStatus:redis?.status||null},timestamp:Date.now()})}).catch(()=>{});
+        // #endregion
+        throw redisErr;
+      }
+    }
+
+    return {
+      accessToken,
+      refreshToken,
+      user: {
+        id: userAuth.userId,
+        email: plainEmail,
+        systemRole: this.normalizeSystemRole(userAuth.systemRole),
+        mustChangePassword: Boolean(userAuth.mustChangePassword),
+      },
+    };
+  }
+
+  /** Rotate refresh token — không bump tv. Giữ hash cũ trong grace để race không wipe session. */
+  async rotateRefreshTokens(userAuth, plainEmail) {
+    const payload = accessTokenPayload(userAuth, plainEmail);
+    await cacheTokenVersion(userAuth.userId, payload.tv);
+
+    const accessToken = generateAccessToken(payload);
+    const refreshToken = generateOpaqueRefreshToken();
+
+    const previousHash = String(userAuth.refreshToken || '').trim() || null;
+    userAuth.previousRefreshToken = previousHash;
+    userAuth.previousRefreshTokenExpiresAt = previousHash
+      ? new Date(Date.now() + previousRefreshGraceMs())
+      : null;
+    userAuth.refreshToken = hashRefreshToken(refreshToken);
+    userAuth.refreshTokenExpiresAt = refreshTokenExpiresAtFromNow();
+    await userAuth.save();
+
+    const redis = getRedisClient();
+    if (redis && userAuth.userId) {
+      await redis.setex(
+        `refresh_token:${userAuth.userId}`,
+        refreshTokenRedisTtlSeconds(),
+        hashRefreshToken(refreshToken)
+      );
+    }
+
+    return { accessToken, refreshToken };
+  }
+
   // Đăng ký user mới
   async register(userData, frontendUrl) {
+    // Policy: tài khoản chỉ được cấp bởi admin hệ thống (internal provision).
+    // Không cho self-register trong mọi môi trường.
+    throw createServiceError(
+      'Đăng ký công khai đã tắt. Liên hệ quản trị hệ thống để cấp tài khoản.',
+      403,
+      'AUTH_REGISTER_DISABLED'
+    );
+    /*
+     * Giữ lại implementation cũ phía dưới để dễ rollback nếu policy thay đổi trong tương lai.
+     * eslint-disable-next-line no-unreachable
+     */
     try {
       const { email, password, firstName, lastName, dateOfBirth } = userData;
+      const normalizedEmail = normalizeEmail(email);
 
       // Validate required fields
-      if (!email || !password) {
-        throw new Error('Email and password are required');
+      if (!normalizedEmail || !password) {
+        throw createServiceError('Email và mật khẩu là bắt buộc.', 400, 'VALIDATION_REQUIRED');
       }
 
       if (!firstName || !lastName) {
-        throw new Error('First name and last name are required');
+        throw createServiceError('Họ và tên là bắt buộc.', 400, 'VALIDATION_REQUIRED');
       }
 
       const dobCheck = validateRegistrationDateOfBirth(dateOfBirth);
       if (!dobCheck.ok) {
-        throw new Error(dobCheck.message);
+        throw createServiceError(dobCheck.message, 400, 'AUTH_VALIDATION');
       }
 
       // Kiểm tra trạng thái kết nối theo fail-fast, không reconnect trong request.
       await ensureMongoReady('REGISTER');
 
       // Kiểm tra email đã tồn tại chưa
-      console.log('[AuthService] Checking if email exists:', email);
+      console.log('[AuthService] Checking if email exists:', maskEmailForLog(normalizedEmail));
       try {
-        const existingUser = await UserAuth.findOne({ email })
-          .maxTimeMS(15000) // 15 seconds timeout
-          .lean(); // Use lean() for faster query
+        const existingUser = await findUserAuthByEmail(normalizedEmail, {
+          maxTimeMS: 15000,
+          lean: true,
+        });
         
         if (existingUser) {
           console.log('[AuthService] Email already exists');
-          throw new Error('Email already exists');
+          throw createServiceError('Email đã được sử dụng', 400, 'AUTH_EMAIL_EXISTS');
         }
         console.log('[AuthService] ✅ Email is available');
       } catch (error) {
-        if (error.message === 'Email already exists') {
+        if (error.errorCode === 'AUTH_EMAIL_EXISTS') {
           throw error;
         }
         console.error('[AuthService] ❌ Error checking email:', error.message);
@@ -65,15 +258,19 @@ class AuthService {
         
         // Nếu là connection error, throw với message rõ ràng hơn
         if (error.name === 'MongoServerError' || error.message.includes('buffering') || error.message.includes('timeout')) {
-          throw new Error(`Database connection error: ${error.message}. Please try again.`);
+          throw createServiceError('Hệ thống đang bận. Vui lòng thử lại sau.', 503, 'AUTH_DB_UNAVAILABLE');
         }
-        throw new Error(`Database query failed: ${error.message}`);
+        throw createServiceError('Không thể xử lý đăng ký lúc này. Vui lòng thử lại.', 500, 'AUTH_INTERNAL_ERROR');
       }
 
       // Validate password strength
       const passwordValidation = validatePasswordStrength(password);
       if (!passwordValidation.isValid) {
-        throw new Error(passwordValidation.errors.join(', '));
+        throw createServiceError(
+          passwordValidation.errors.join(', '),
+          400,
+          passwordValidation.errorCode
+        );
       }
 
       // Hash password
@@ -86,12 +283,13 @@ class AuthService {
       // Tạo user auth (chưa có userId, chưa active)
       // userId sẽ được tạo sau khi verify email thành công
       const userAuth = new UserAuth({
-        email,
+        ...writeEmailFields(normalizedEmail),
+        ...writeDateOfBirthFields(dobCheck.date),
         password: hashedPassword,
         firstName,
         lastName,
-        dateOfBirth: dobCheck.date,
-        emailVerificationToken,
+        systemRole: 'employee',
+        emailVerificationToken: hashOneTimeToken(emailVerificationToken),
         emailVerificationExpiresAt,
         isEmailVerified: false,
         isActive: false, // Chỉ active sau khi verify email
@@ -103,16 +301,20 @@ class AuthService {
       // Để tránh timeout, không await email sending
       console.log('[AuthService] 🔍 Checking email service availability...');
       console.log('[AuthService] emailService.isAvailable():', emailService.isAvailable());
-      console.log('[AuthService] EMAIL_USER:', process.env.EMAIL_USER ? 'SET (' + process.env.EMAIL_USER + ')' : 'NOT SET');
+      console.log('[AuthService] EMAIL_USER:', process.env.EMAIL_USER ? 'SET' : 'NOT SET');
       console.log('[AuthService] EMAIL_PASSWORD:', process.env.EMAIL_PASSWORD ? 'SET' : 'NOT SET');
       
       if (emailService.isAvailable()) {
-        console.log('[AuthService] 📧 Email service is available, scheduling verification email to:', email);
+        console.log('[AuthService] 📧 Email service is available, scheduling verification email to:', maskEmailForLog(normalizedEmail));
         console.log('[AuthService] Verification token: REDACTED');
         console.log('[AuthService] Email will be sent in background to avoid timeout');
         
         // Gửi email trong background - không await
-        const emailPromise = emailService.sendVerificationEmail(email, emailVerificationToken, frontendUrl);
+        const emailPromise = emailService.sendVerificationEmail(
+          normalizedEmail,
+          emailVerificationToken,
+          frontendUrl
+        );
         console.log('[AuthService] Email promise created, waiting for result...');
         
         emailPromise
@@ -120,27 +322,16 @@ class AuthService {
             console.log('[AuthService] 📬 Email promise resolved');
             console.log('[AuthService] Result:', result ? 'Has result' : 'Null result');
             if (result && result.messageId) {
-              console.log('[AuthService] ✅ Verification email sent successfully to:', email);
+              console.log('[AuthService] ✅ Verification email sent successfully to:', maskEmailForLog(normalizedEmail));
               console.log('[AuthService] Email messageId:', result.messageId);
-              console.log('[AuthService] Email response:', result.response);
             } else {
               console.warn('[AuthService] ❌ Email service returned null');
-              console.warn('[AuthService] Result type:', typeof result);
-              console.warn('[AuthService] Result value:', result);
               console.warn('[AuthService] Check email service configuration and logs above');
             }
           })
           .catch((error) => {
             console.error('[AuthService] ❌ Email promise rejected (error occurred)');
-            console.error('[AuthService] Error type:', typeof error);
-            console.error('[AuthService] Error message:', error.message || error);
-            console.error('[AuthService] Error code:', error.code);
-            console.error('[AuthService] Error command:', error.command);
-            console.error('[AuthService] Error response:', error.response);
-            console.error('[AuthService] Error responseCode:', error.responseCode);
-            if (error.stack) {
-              console.error('[AuthService] Error stack:', error.stack);
-            }
+            console.error('[AuthService] Error code:', error?.code, error?.responseCode);
             
             // Nếu là lỗi authentication
             if (error.code === 'EAUTH' || error.responseCode === 535) {
@@ -166,7 +357,7 @@ class AuthService {
         emailScheduled: emailService.isAvailable(), // Email đã được lên lịch gửi (không chờ kết quả)
       };
     } catch (error) {
-      throw new Error(`Error registering user: ${error.message}`);
+      throw error;
     }
   }
 
@@ -174,37 +365,71 @@ class AuthService {
   async login(email, password) {
     try {
       // Kiểm tra trạng thái kết nối theo fail-fast, không reconnect trong request.
+      if (typeof password !== 'string' || !password || password.length > MAX_LOGIN_PASSWORD_LENGTH) {
+        throw invalidCredentialsError();
+      }
+
       await ensureMongoReady('LOGIN');
 
-      const userAuth = await UserAuth.findOne({ email })
-        .maxTimeMS(15000)
-        .lean(false);
+      const userAuth =
+        typeof email === 'string' ? await findUserAuthByEmail(email, { maxTimeMS: 15000 }) : null;
 
       if (!userAuth) {
-        throw new Error('Invalid email or password');
+        // bcrypt giả để email lạ tốn thời gian như email có thật (chống dò qua thời gian phản hồi).
+        await comparePassword(password, await getDummyHash());
+        throw invalidCredentialsError();
       }
 
-      // Kiểm tra email đã được verify chưa
-      if (!userAuth.isEmailVerified) {
-        throw new Error('Please verify your email before logging in');
-      }
-
-      // Kiểm tra account có active không
-      if (!userAuth.isActive) {
-        throw new Error('Account is not active. Please verify your email first.');
-      }
-
-      // Kiểm tra account có bị lock không
+      // Lockout trước MK (vẫn dò qua timing) — client không thấy mã riêng.
       if (userAuth.isLocked) {
-        throw new Error('Account is temporarily locked due to too many failed login attempts');
+        const lockedErr = opaqueLoginFailure('AUTH_ACCOUNT_LOCKED');
+        Object.defineProperty(lockedErr, 'attemptedUserId', {
+          value: userAuth.userId ? String(userAuth.userId) : null,
+          enumerable: false,
+        });
+        throw lockedErr;
       }
 
-      // Kiểm tra password
       const isPasswordValid = await comparePassword(password, userAuth.password);
       if (!isPasswordValid) {
         await userAuth.incLoginAttempts();
-        throw new Error('Invalid email or password');
+        const err = opaqueLoginFailure('AUTH_INVALID_CREDENTIALS');
+        Object.defineProperty(err, 'attemptedUserId', {
+          value: userAuth.userId ? String(userAuth.userId) : null,
+          enumerable: false,
+        });
+        throw err;
       }
+
+      // Excel/HR pending: chưa đặt mk qua mail / chưa admin activate
+      if (!userAuth.isEmailVerified && !userAuth.isActive) {
+        const err = opaqueLoginFailure('AUTH_PENDING_ACTIVATION');
+        Object.defineProperty(err, 'attemptedUserId', {
+          value: userAuth.userId ? String(userAuth.userId) : null,
+          enumerable: false,
+        });
+        throw err;
+      }
+
+      if (!userAuth.isEmailVerified) {
+        const err = opaqueLoginFailure('AUTH_EMAIL_NOT_VERIFIED');
+        Object.defineProperty(err, 'attemptedUserId', {
+          value: userAuth.userId ? String(userAuth.userId) : null,
+          enumerable: false,
+        });
+        throw err;
+      }
+
+      if (!userAuth.isActive) {
+        const err = opaqueLoginFailure('AUTH_ACCOUNT_INACTIVE');
+        Object.defineProperty(err, 'attemptedUserId', {
+          value: userAuth.userId ? String(userAuth.userId) : null,
+          enumerable: false,
+        });
+        throw err;
+      }
+
+      const plainEmail = await hydrateAuthEmailDoc(userAuth);
 
       // Reset login attempts
       await userAuth.resetLoginAttempts();
@@ -213,69 +438,67 @@ class AuthService {
       userAuth.lastLoginAt = new Date();
       await userAuth.save();
 
-      // Tạo tokens
-      const payload = {
-        id: userAuth.userId.toString(),
-        email: userAuth.email,
-      };
+      // Đảm bảo UserProfile tồn tại (phòng bootstrap verify email lỗi trước đó)
+      void bootstrapUserProfile(userAuth, userAuth.userId);
 
-      const accessToken = generateAccessToken(payload);
-      const refreshToken = generateRefreshToken(payload);
-
-      // Lưu refresh token vào database
-      userAuth.refreshToken = refreshToken;
-      userAuth.refreshTokenExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
-      await userAuth.save();
-
-      // Cache refresh token trong Redis
-      const redis = getRedisClient();
-      if (redis) {
-        const cacheKey = `refresh_token:${userAuth.userId}`;
-        await redis.setex(cacheKey, 30 * 24 * 60 * 60, refreshToken); // 30 days
-      }
-
-      return {
-        accessToken,
-        refreshToken,
-        user: {
-          id: userAuth.userId,
-          email: userAuth.email,
-        },
-      };
+      // #region agent log
+      fetch('http://host.docker.internal:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'67bd6d'},body:JSON.stringify({sessionId:'67bd6d',runId:'pre-fix',hypothesisId:'B',location:'auth.service.js:login',message:'credentials ok → issueSessionTokens',data:{userIdPresent:Boolean(userAuth?.userId),isActive:Boolean(userAuth?.isActive),isEmailVerified:Boolean(userAuth?.isEmailVerified),isLocked:Boolean(userAuth?.isLocked)},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
+      return await this.issueSessionTokens(userAuth, plainEmail);
     } catch (error) {
-      throw new Error(`Error logging in: ${error.message}`);
+      // #region agent log
+      fetch('http://host.docker.internal:7781/ingest/25418548-5637-4f11-a834-1c7c198bc9cb',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'67bd6d'},body:JSON.stringify({sessionId:'67bd6d',runId:'pre-fix',hypothesisId:'C',location:'auth.service.js:login:catch',message:'login threw',data:{errName:error?.name||null,errCode:error?.code||error?.errorCode||null,internalErrorCode:error?.internalErrorCode||null,statusCode:error?.statusCode||null,errMsg:String(error?.message||error).slice(0,160)},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
+      throw error;
     }
   }
 
-  // Refresh access token
-  async refreshToken(refreshToken) {
+  // Refresh access token (+ rotate refresh token)
+  async refreshToken(refreshTokenRaw) {
     try {
-      // Verify refresh token
-      const decoded = verifyRefreshToken(refreshToken);
-
-      // Kiểm tra refresh token trong database
-      const userAuth = await UserAuth.findOne({
-        userId: decoded.id,
-        refreshToken,
-      });
-
-      if (!userAuth || userAuth.refreshTokenExpiresAt < new Date()) {
-        throw new Error('Invalid or expired refresh token');
+      const raw = String(refreshTokenRaw || '').trim();
+      if (!raw) {
+        throw createRefreshInvalidError('missing');
       }
 
-      // Tạo access token mới
-      const payload = {
-        id: userAuth.userId.toString(),
-        email: userAuth.email,
-      };
+      const hashed = hashRefreshToken(raw);
+      // Ưu tiên lookup theo hash đã lưu, fallback legacy plaintext nếu có dữ liệu cũ.
+      let userAuth = await UserAuth.findOne({ refreshToken: hashed }).maxTimeMS(5000);
+      if (!userAuth) {
+        userAuth = await UserAuth.findOne({ refreshToken: raw }).maxTimeMS(5000);
+      }
+      // Race: request song song vẫn cầm token vừa bị rotate — chấp nhận trong grace.
+      if (!userAuth) {
+        userAuth = await UserAuth.findOne({
+          previousRefreshToken: hashed,
+          previousRefreshTokenExpiresAt: { $gt: new Date() },
+        }).maxTimeMS(5000);
+      }
 
-      const accessToken = generateAccessToken(payload);
+      if (!userAuth) {
+        throw createRefreshInvalidError('not_found');
+      }
 
-      return {
-        accessToken,
-      };
+      if (userAuth.refreshTokenExpiresAt < new Date()) {
+        throw createRefreshInvalidError('expired');
+      }
+
+      const matchesCurrent = refreshTokenMatches(userAuth, raw);
+      const matchesPrevious =
+        !matchesCurrent &&
+        previousRefreshStillValid(userAuth) &&
+        previousRefreshTokenMatches(userAuth, raw);
+
+      if (!matchesCurrent && !matchesPrevious) {
+        // Không clear cookie — có thể race với rotate thành công trên cùng browser.
+        throw createRefreshInvalidError('mismatch');
+      }
+
+      const plainEmail = await hydrateAuthEmailDoc(userAuth);
+
+      return await this.rotateRefreshTokens(userAuth, plainEmail);
     } catch (error) {
-      throw new Error(`Error refreshing token: ${error.message}`);
+      throw error;
     }
   }
 
@@ -289,6 +512,9 @@ class AuthService {
       if (userAuth) {
         userAuth.refreshToken = null;
         userAuth.refreshTokenExpiresAt = null;
+        userAuth.previousRefreshToken = null;
+        userAuth.previousRefreshTokenExpiresAt = null;
+        await bumpTokenVersion(userAuth);
         await userAuth.save();
       }
 
@@ -301,7 +527,7 @@ class AuthService {
 
       return true;
     } catch (error) {
-      throw new Error(`Error logging out: ${error.message}`);
+      throw error;
     }
   }
 
@@ -310,195 +536,403 @@ class AuthService {
     try {
       const userAuth = await UserAuth.findOne({ userId });
       if (!userAuth) {
-        throw new Error('User not found');
+        throw createServiceError('Không tìm thấy tài khoản.', 404, 'AUTH_USER_NOT_FOUND');
       }
 
       // Kiểm tra old password
       const isOldPasswordValid = await comparePassword(oldPassword, userAuth.password);
       if (!isOldPasswordValid) {
-        throw new Error('Old password is incorrect');
+        throw createServiceError('Mật khẩu hiện tại không đúng.', 400, 'AUTH_OLD_PASSWORD_INCORRECT');
       }
 
       // Validate new password strength
       const passwordValidation = validatePasswordStrength(newPassword);
       if (!passwordValidation.isValid) {
-        throw new Error(passwordValidation.errors.join(', '));
+        throw createServiceError(
+          passwordValidation.errors.join(', '),
+          400,
+          passwordValidation.errorCode
+        );
       }
 
       // Hash new password
       const hashedPassword = await hashPassword(newPassword);
 
-      // Cập nhật password
+      // Cập nhật password, thu hồi session cũ rồi cấp JWT mới (bump tv trong issueSessionTokens)
       userAuth.password = hashedPassword;
+      userAuth.mustChangePassword = false;
       await userAuth.save();
 
-      return true;
+      const plainEmail = await hydrateAuthEmailDoc(userAuth);
+      return await this.issueSessionTokens(userAuth, plainEmail);
     } catch (error) {
-      throw new Error(`Error changing password: ${error.message}`);
+      throw error;
     }
   }
 
   // Quên mật khẩu - tạo reset token
   async forgotPassword(email, frontendUrl) {
     try {
-      const userAuth = await UserAuth.findOne({ email });
-      if (!userAuth) {
-        // Không báo lỗi để tránh email enumeration
-        return {
-          message: 'If email exists, password reset link has been sent',
-          emailScheduled: false,
-        };
-      }
+      // Response luôn giống nhau (email lạ / có thật / SMTP lỗi) — chống dò tài khoản.
+      const response = { message: FORGOT_PASSWORD_MESSAGE };
+      const normalizedEmail = typeof email === 'string' ? normalizeEmail(email) : '';
+      if (!normalizedEmail) return response;
 
-      // Tạo reset token
+      const userAuth = await findUserAuthByEmail(normalizedEmail);
+      if (!userAuth) return response;
+
       const passwordResetToken = crypto.randomBytes(32).toString('hex');
-      const passwordResetExpiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-
-      userAuth.passwordResetToken = passwordResetToken;
-      userAuth.passwordResetExpiresAt = passwordResetExpiresAt;
+      userAuth.passwordResetToken = hashOneTimeToken(passwordResetToken);
+      userAuth.passwordResetExpiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
       await userAuth.save();
 
-      let emailScheduled = false;
       if (emailService.isAvailable()) {
-        const emailResult = await emailService.sendPasswordResetEmail(email, passwordResetToken, frontendUrl);
-        emailScheduled = !!emailResult;
-      }
-
-      const response = {
-        message: 'If email exists, password reset link has been sent',
-        emailScheduled,
-      };
-
-      // Dev fallback: trả token để test local khi SMTP chưa cấu hình
-      if (!emailScheduled && process.env.NODE_ENV !== 'production') {
-        const baseNormalized = String(
-          (frontendUrl && String(frontendUrl).trim()) ||
-            process.env.FRONTEND_URL ||
-            'http://localhost:5173'
-        ).replace(/\/+$/, '');
-        response.resetToken = passwordResetToken;
-        response.resetUrl = `${baseNormalized}/reset-password?token=${passwordResetToken}`;
+        await emailService.sendPasswordResetEmail(normalizedEmail, passwordResetToken, frontendUrl);
       }
 
       return response;
     } catch (error) {
-      throw new Error(`Error processing forgot password: ${error.message}`);
+      throw error;
     }
   }
 
   // Gửi lại email xác thực
   async resendVerificationEmail(email, frontendUrl) {
     try {
-      const normalizedEmail = String(email || '').trim().toLowerCase();
+      const normalizedEmail = typeof email === 'string' ? normalizeEmail(email) : '';
       if (!normalizedEmail) {
-        throw new Error('Email is required');
+        throw createServiceError('Email là bắt buộc.', 400, 'VALIDATION_REQUIRED');
       }
 
-      const userAuth = await UserAuth.findOne({ email: normalizedEmail });
-
-      if (!userAuth) {
-        // Không trả lỗi để tránh email enumeration
-        return {
-          message: 'If email exists, verification link has been sent',
-          emailScheduled: false,
-        };
-      }
-
-      if (userAuth.isEmailVerified) {
-        return {
-          message: 'Email is already verified',
-          emailScheduled: false,
-          alreadyVerified: true,
-        };
-      }
+      // Response luôn giống nhau (email lạ / đã xác thực / đã gửi) — chống dò tài khoản.
+      const response = { message: RESEND_VERIFICATION_MESSAGE };
+      const userAuth = await findUserAuthByEmail(normalizedEmail);
+      if (!userAuth || userAuth.isEmailVerified) return response;
 
       const emailVerificationToken = crypto.randomBytes(32).toString('hex');
-      const emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-
-      userAuth.emailVerificationToken = emailVerificationToken;
-      userAuth.emailVerificationExpiresAt = emailVerificationExpiresAt;
+      userAuth.emailVerificationToken = hashOneTimeToken(emailVerificationToken);
+      userAuth.emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
       await userAuth.save();
 
-      let emailScheduled = false;
       if (emailService.isAvailable()) {
-        const emailResult = await emailService.sendVerificationEmail(
-          userAuth.email,
-          emailVerificationToken,
-          frontendUrl
-        );
-        emailScheduled = !!emailResult;
-      }
-
-      const response = {
-        message: 'If email exists, verification link has been sent',
-        emailScheduled,
-      };
-
-      // Dev fallback: trả token để test local khi SMTP chưa cấu hình
-      if (!emailScheduled && process.env.NODE_ENV !== 'production') {
-        const baseNormalized = String(
-          (frontendUrl && String(frontendUrl).trim()) ||
-            process.env.FRONTEND_URL ||
-            'http://localhost:5173'
-        ).replace(/\/+$/, '');
-        response.verificationToken = emailVerificationToken;
-        response.verificationUrl = `${baseNormalized}/verify-email?token=${emailVerificationToken}`;
+        const plainEmail = await hydrateAuthEmailDoc(userAuth);
+        await emailService.sendVerificationEmail(plainEmail, emailVerificationToken, frontendUrl);
       }
 
       return response;
     } catch (error) {
-      throw new Error(`Error resending verification email: ${error.message}`);
+      throw error;
     }
+  }
+
+  async requestEmailChange(userId, newEmail, frontendUrl) {
+    const uid = String(userId || '').trim();
+    if (!uid) {
+      throw createServiceError('Unauthorized', 401, 'AUTH_UNAUTHORIZED');
+    }
+    const normalizedEmail = normalizeEmail(newEmail);
+    if (!normalizedEmail) {
+      throw createServiceError('Email is required', 400, 'AUTH_EMAIL_REQUIRED');
+    }
+
+    const userAuth = await UserAuth.findOne({ userId: uid });
+    if (!userAuth) {
+      throw createServiceError('User not found', 404, 'AUTH_USER_NOT_FOUND');
+    }
+
+    const currentEmail = await hydrateAuthEmailDoc(userAuth);
+    if (normalizeEmail(currentEmail) === normalizedEmail) {
+      throw createServiceError('Email mới trùng email hiện tại', 400, 'AUTH_EMAIL_SAME_AS_CURRENT');
+    }
+
+    const existing = await findUserAuthByEmail(normalizedEmail, { maxTimeMS: 15000, lean: true });
+    if (existing && String(existing.userId || '') !== String(uid)) {
+      throw createServiceError('Email đã được sử dụng', 400, 'AUTH_EMAIL_EXISTS');
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    userAuth.pendingEmail = normalizedEmail;
+    userAuth.emailChangeToken = hashOneTimeToken(token);
+    userAuth.emailChangeExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await userAuth.save();
+
+    let emailScheduled = false;
+    if (emailService.isAvailable()) {
+      const info = await emailService.sendEmailChangeVerificationEmail(normalizedEmail, token, frontendUrl);
+      emailScheduled = Boolean(info);
+    }
+    if (!emailScheduled) {
+      logger.warn('Email change verification not scheduled', { tokenLength: token.length });
+    }
+    return {
+      message: 'Nếu email hợp lệ, link xác thực đã được gửi.',
+      emailScheduled,
+    };
+  }
+
+  async verifyEmailChange(token) {
+    const verificationToken = readTokenInput(token);
+    if (!verificationToken) {
+      throw createServiceError('Verification token is required', 400, 'AUTH_EMAIL_CHANGE_TOKEN_REQUIRED');
+    }
+    const userAuth = await UserAuth.findOne({
+      emailChangeToken: oneTimeTokenQuery(verificationToken),
+      emailChangeExpiresAt: { $gt: new Date() },
+    });
+    if (!userAuth) {
+      throw createServiceError('Invalid or expired verification token', 400, 'AUTH_EMAIL_CHANGE_TOKEN_INVALID');
+    }
+
+    const nextEmail = normalizeEmail(userAuth.pendingEmail);
+    if (!nextEmail) {
+      throw createServiceError('Yêu cầu đổi email không hợp lệ', 400, 'AUTH_EMAIL_CHANGE_INVALID');
+    }
+
+    const existing = await findUserAuthByEmail(nextEmail, { maxTimeMS: 15000, lean: true });
+    if (existing && String(existing._id) !== String(userAuth._id)) {
+      throw createServiceError('Email đã được sử dụng', 400, 'AUTH_EMAIL_EXISTS');
+    }
+
+    Object.assign(userAuth, writeEmailFields(nextEmail));
+    userAuth.pendingEmail = null;
+    userAuth.pendingEmailBlindIndex = null;
+    userAuth.emailChangeToken = null;
+    userAuth.emailChangeExpiresAt = null;
+    await userAuth.save();
+
+    try {
+      await syncUserProfileEmail(userAuth.userId, nextEmail);
+    } catch (e) {
+      console.warn('[AuthService] verifyEmailChange: failed to sync user-profile email:', e?.message || e);
+    }
+
+    return {
+      userId: String(userAuth.userId || ''),
+      email: nextEmail,
+    };
   }
 
   // Reset mật khẩu
   async resetPassword(resetToken, newPassword) {
     try {
+      const token = readTokenInput(resetToken);
+      if (!token) {
+        throw createServiceError('Mã xác thực không hợp lệ.', 400, 'AUTH_INVALID_TOKEN');
+      }
       const userAuth = await UserAuth.findOne({
-        passwordResetToken: resetToken,
+        passwordResetToken: oneTimeTokenQuery(token),
         passwordResetExpiresAt: { $gt: new Date() },
       });
 
       if (!userAuth) {
-        throw new Error('Invalid or expired reset token');
+        throw createServiceError(
+          'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.',
+          400,
+          'AUTH_RESET_TOKEN_INVALID'
+        );
       }
 
       // Validate new password strength
       const passwordValidation = validatePasswordStrength(newPassword);
       if (!passwordValidation.isValid) {
-        throw new Error(passwordValidation.errors.join(', '));
+        throw createServiceError(
+          passwordValidation.errors.join(', '),
+          400,
+          passwordValidation.errorCode
+        );
       }
 
       // Hash new password
       const hashedPassword = await hashPassword(newPassword);
 
-      // Cập nhật password và xóa reset token
+      // Cập nhật password, xóa reset token và vô hiệu session cũ
+      // HR Excel pending: đặt mk qua mail = chứng minh mailbox → kích hoạt tài khoản (hướng A).
       userAuth.password = hashedPassword;
       userAuth.passwordResetToken = null;
       userAuth.passwordResetExpiresAt = null;
+      userAuth.refreshToken = null;
+      userAuth.refreshTokenExpiresAt = null;
+      userAuth.mustChangePassword = false;
+      userAuth.isActive = true;
+      userAuth.isEmailVerified = true;
+      await bumpTokenVersion(userAuth);
       await userAuth.save();
+
+      const redis = getRedisClient();
+      if (redis && userAuth.userId) {
+        await redis.del(`refresh_token:${userAuth.userId}`);
+      }
 
       return true;
     } catch (error) {
-      throw new Error(`Error resetting password: ${error.message}`);
+      throw error;
     }
+  }
+
+  /**
+   * IT/HR provision.
+   * - readyForLogin=true (seed/invite accept): active + verified ngay.
+   * - readyForLogin=false (Excel HR): pending — chưa login đến khi đặt mk qua mail hoặc admin activate.
+   */
+  async provisionUserByAdmin({
+    email,
+    firstName,
+    lastName,
+    password,
+    systemRole,
+    resetPassword = false,
+    readyForLogin = false,
+  }) {
+    const normalizedEmail = normalizeEmail(email);
+    if (!normalizedEmail) {
+      throw createServiceError('Email là bắt buộc', 400, 'VALIDATION_REQUIRED');
+    }
+    const fn = String(firstName || '').trim() || 'Nhân';
+    const ln = String(lastName || '').trim() || 'Viên';
+
+    const normalizedSystemRole = this.normalizeSystemRole(systemRole);
+
+    await ensureMongoReady('PROVISION');
+
+    const providedPassword = String(password || '').trim();
+    const activateNow = Boolean(readyForLogin);
+
+    const existingUser = await findUserAuthByEmail(normalizedEmail, {
+      maxTimeMS: 15000,
+      lean: false,
+    });
+    if (existingUser?.userId) {
+      let touched = false;
+      if (resetPassword && providedPassword) {
+        const passwordValidation = validatePasswordStrength(providedPassword);
+        if (!passwordValidation.isValid) {
+          throw createServiceError(
+            passwordValidation.errors.join(', '),
+            400,
+            passwordValidation.errorCode
+          );
+        }
+        existingUser.password = await hashPassword(providedPassword);
+        existingUser.mustChangePassword = false;
+        touched = true;
+      }
+      if (activateNow && normalizedSystemRole) {
+        existingUser.systemRole = normalizedSystemRole;
+        touched = true;
+      }
+      if (activateNow) {
+        existingUser.mustChangePassword = false;
+        existingUser.isActive = true;
+        existingUser.isEmailVerified = true;
+        touched = true;
+      }
+      if (touched) await existingUser.save();
+      // Re-import / compensate: auth còn mà profile mất → bootstrap lại trước khi org ghi fields.
+      await bootstrapUserProfile(existingUser, existingUser.userId);
+      // Luôn sync email profile (kể cả không touched) — sửa data bị ghi nhầm email admin.
+      try {
+        await syncUserProfileEmail(existingUser.userId, normalizedEmail);
+      } catch (syncErr) {
+        console.warn(
+          '[AuthService] syncUserProfileEmail (existing) failed:',
+          syncErr?.message || syncErr
+        );
+      }
+      const pendingActivation = !existingUser.isActive && !existingUser.isEmailVerified;
+      return {
+        userId: String(existingUser.userId),
+        email: normalizedEmail,
+        created: false,
+        systemRole: this.normalizeSystemRole(existingUser.systemRole),
+        mustChangePassword: Boolean(existingUser.mustChangePassword),
+        temporaryPassword: resetPassword && providedPassword ? providedPassword : undefined,
+        isActive: Boolean(existingUser.isActive),
+        isEmailVerified: Boolean(existingUser.isEmailVerified),
+        pendingActivation,
+      };
+    }
+    if (existingUser && !existingUser.userId) {
+      throw createServiceError('Email đang chờ xác thực', 409, 'AUTH_EMAIL_PENDING');
+    }
+
+    const tempPassword = providedPassword || generateTemporaryPassword(12);
+
+    const passwordValidation = validatePasswordStrength(tempPassword);
+    if (!passwordValidation.isValid) {
+      throw createServiceError(
+        passwordValidation.errors.join(', '),
+        400,
+        passwordValidation.errorCode
+      );
+    }
+
+    const hashedPassword = await hashPassword(tempPassword);
+    const userId = new mongoose.Types.ObjectId();
+    /** Seed/UAT: admin đã đặt mật khẩu + readyForLogin → không bắt đổi MK lần đầu. */
+    const mustChangePassword = !(providedPassword && activateNow);
+
+    const userAuth = new UserAuth({
+      userId,
+      ...writeEmailFields(normalizedEmail),
+      password: hashedPassword,
+      firstName: fn,
+      lastName: ln,
+      systemRole: normalizedSystemRole,
+      isEmailVerified: activateNow,
+      isActive: activateNow,
+      mustChangePassword: activateNow ? mustChangePassword : true,
+      emailVerificationToken: null,
+      emailVerificationExpiresAt: null,
+    });
+
+    await userAuth.save();
+    await bootstrapUserProfile(userAuth, userId);
+    try {
+      await syncUserProfileEmail(userId, normalizedEmail);
+    } catch (syncErr) {
+      console.warn(
+        '[AuthService] syncUserProfileEmail (created) failed:',
+        syncErr?.message || syncErr
+      );
+    }
+
+    return {
+      userId: userId.toString(),
+      email: normalizedEmail,
+      created: true,
+      systemRole: normalizedSystemRole,
+      // Không trả temp password khi pending Excel — NV đặt mk qua mail / admin activate.
+      temporaryPassword: activateNow ? tempPassword : undefined,
+      mustChangePassword: Boolean(userAuth.mustChangePassword),
+      isActive: Boolean(userAuth.isActive),
+      isEmailVerified: Boolean(userAuth.isEmailVerified),
+      pendingActivation: !activateNow,
+    };
   }
 
   // Xác thực email
   async verifyEmail(verificationToken) {
     try {
+      const token = readTokenInput(verificationToken);
+      if (!token) {
+        throw createServiceError('Mã xác thực không hợp lệ.', 400, 'AUTH_INVALID_TOKEN');
+      }
       const userAuth = await UserAuth.findOne({
-        emailVerificationToken: verificationToken,
+        emailVerificationToken: oneTimeTokenQuery(token),
         emailVerificationExpiresAt: { $gt: new Date() },
       });
 
       if (!userAuth) {
-        throw new Error('Invalid or expired verification token');
+        throw createServiceError(
+          'Liên kết xác thực không hợp lệ hoặc đã hết hạn.',
+          400,
+          'AUTH_VERIFY_TOKEN_INVALID'
+        );
       }
 
       // Kiểm tra đã verify chưa
       if (userAuth.isEmailVerified) {
-        throw new Error('Email already verified');
+        throw createServiceError('Email đã được xác thực.', 400, 'AUTH_EMAIL_ALREADY_VERIFIED');
       }
 
       // Tạo userId mới (ObjectId)
@@ -512,56 +946,23 @@ class AuthService {
       userAuth.emailVerificationExpiresAt = null;
       await userAuth.save();
 
-      // Tạo UserProfile trong user-service sau khi verify email thành công
-      try {
-        const userServiceUrl = process.env.USER_SERVICE_URL || 'http://user-service:3004';
-        
-        // username & displayName dựa trên tên thật; email dùng để phân biệt
-        const rawName = `${userAuth.firstName || ''} ${userAuth.lastName || ''}`.trim();
-        const username = rawName || userAuth.email.split('@')[0];
-        const displayName = rawName || username;
-
-        const internalToken = String(process.env.USER_SERVICE_INTERNAL_TOKEN || '').trim();
-        if (!internalToken) {
-          console.error(
-            'USER_SERVICE_INTERNAL_TOKEN not set; cannot bootstrap UserProfile. Set in root .env / auth-service env.'
-          );
-        } else {
-          const response = await axios.post(
-            `${userServiceUrl}/api/users/internal/bootstrap`,
-            {
-              userId: userId.toString(),
-              username,
-              email: userAuth.email,
-              displayName,
-              dateOfBirth: userAuth.dateOfBirth,
-            },
-            {
-              headers: {
-                'Content-Type': 'application/json',
-                'x-internal-token': internalToken,
-              },
-              timeout: 5000,
-            }
-          );
-
-          if (response) {
-            console.log('UserProfile created successfully:', response.data);
-          }
-        }
-      } catch (error) {
-        // Log lỗi nhưng không throw - user đã verify email thành công
-        // UserProfile có thể được tạo sau hoặc thủ công
-        console.error('Failed to create UserProfile:', error.message);
-        // Không throw error để không block email verification
+      // Tạo UserProfile trong user-service (HTTP nội bộ)
+      const bootstrap = await bootstrapUserProfile(userAuth, userId);
+      if (!bootstrap.ok) {
+        console.warn(
+          '[AuthService] verifyEmail: UserProfile bootstrap chưa thành công — user có thể đăng nhập lại để thử tạo profile.',
+          bootstrap.reason
+        );
       }
+
+      const plainEmail = await hydrateAuthEmailDoc(userAuth);
 
       return {
         userId: userId.toString(),
-        email: userAuth.email,
+        email: plainEmail,
       };
     } catch (error) {
-      throw new Error(`Error verifying email: ${error.message}`);
+      throw error;
     }
   }
 }

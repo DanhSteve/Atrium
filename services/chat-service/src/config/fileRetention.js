@@ -1,6 +1,9 @@
 /**
  * TTL message file trên Storage (ms) theo ngữ cảnh.
  * Có thể override bằng biến môi trường.
+ *
+ * Khác hot window UI (FE `VITE_FILE_HOT_DISPLAY_DAYS`, mặc định 90 ngày):
+ * ẩn khỏi danh sách nóng ≠ xóa object — soft-hide UI trước, purge theo TTL này.
  */
 function ttlMsForRetentionContext(context) {
   const meetingHours = Math.max(1, parseInt(process.env.FILE_RETENTION_MEETING_HOURS || '6', 10) || 6);
@@ -50,11 +53,29 @@ const ALLOWED_MIME_PREFIXES = (process.env.FILE_ALLOWED_MIME || DEFAULT_ALLOWED_
   .map((s) => s.trim())
   .filter(Boolean);
 
+/** MIME có thể chạy script khi mở inline trên origin app — luôn chặn, kể cả khi FILE_ALLOWED_MIME cho phép. */
+const DENIED_MIME_TYPES = Object.freeze([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/javascript',
+  'application/javascript',
+  'application/x-javascript',
+]);
+
+function baseMimeType(mimeType) {
+  return String(mimeType || '').split(';')[0].trim().toLowerCase();
+}
+
+function isMimeDenied(mimeType) {
+  return DENIED_MIME_TYPES.includes(baseMimeType(mimeType));
+}
+
 function isMimeAllowed(mimeType) {
-  const m = String(mimeType || '').toLowerCase();
+  const m = baseMimeType(mimeType);
   if (!m) return false;
-  /** Trình duyệt thường dùng khi không nhận diện được loại file. */
-  if (m === 'application/octet-stream') return true;
+  if (m === 'application/octet-stream') return false;
+  if (isMimeDenied(m)) return false;
   return ALLOWED_MIME_PREFIXES.some((prefix) =>
     prefix.endsWith('/') ? m.startsWith(prefix) : m.startsWith(prefix.toLowerCase())
   );
@@ -63,5 +84,8 @@ function isMimeAllowed(mimeType) {
 module.exports = {
   ttlMsForRetentionContext,
   MAX_UPLOAD_BYTES,
+  DENIED_MIME_TYPES,
+  baseMimeType,
+  isMimeDenied,
   isMimeAllowed,
 };

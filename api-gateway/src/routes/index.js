@@ -3,15 +3,7 @@ const router = express.Router();
 const authMiddleware = require('../middlewares/auth.middleware');
 const permissionMiddleware = require('../middlewares/permission.middleware');
 const proxyMiddleware = require('../middlewares/proxy.middleware');
-
-// Health check
-router.get('/health', (req, res) => {
-  res.json({
-    success: true,
-    message: 'API Gateway is running',
-    timestamp: new Date().toISOString(),
-  });
-});
+const { searchLimiter } = require('../middlewares/rateLimiters');
 
 router.get('/metrics', (req, res) => {
   res.json({
@@ -22,10 +14,9 @@ router.get('/metrics', (req, res) => {
   });
 });
 
-// GET /api/health/gateway-trust được đăng ký trong app.js (trước auth) — tránh 401 khi client chưa có JWT.
-
 // Apply authentication middleware cho tất cả routes (trừ public routes)
 router.use(authMiddleware);
+router.use(searchLimiter);
 
 // Apply permission middleware để kiểm tra quyền truy cập
 router.use(permissionMiddleware);

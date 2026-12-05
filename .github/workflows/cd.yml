@@ -1,0 +1,544 @@
+# CD — Continuous Delivery / Deployment (Atrium)
+# Chuẩn: CI PASS (main publish + manifest) → Resolve Release → Promote
+# development/staging: gate Environment (ghi nhận). production: SSH roll
+# chỉ service lệch digest (roll-release.sh) khi ATRIUM_CD_PROD_ACTIVE != false.
+#
+# INVARIANT: CD không docker build / không push GHCR / không stack deploy full.
+# Artifact SoT = release-manifest.json từ CI (GitHub Release / artifact).
+
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: "Release id (e.g. R20261007-001). Empty = resolve from commit/sha"
+        required: false
+        default: ""
+      sha:
+        description: "Git SHA (fallback when release_id empty; empty = workflow_run head / main HEAD)"
+        required: false
+        default: ""
+      skip_artifact:
+        description: "DEPRECATED — CD never builds. Setting true is ignored (promote-only)."
+        type: boolean
+        default: false
+
+concurrency:
+  group: cd-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+  actions: read
+
+jobs:
+  cd-preflight:
+    name: "CD — preflight (CI PASS)"
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      should_run: ${{ steps.meta.outputs.should_run }}
+      release_id: ${{ steps.meta.outputs.release_id }}
+    steps:
+      - id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          INPUT_SHA: ${{ github.event.inputs.sha || '' }}
+          INPUT_RELEASE: ${{ github.event.inputs.release_id || '' }}
+          HEAD_SHA: ${{ github.sha }}
+          SKIP_ARTIFACT: ${{ github.event.inputs.skip_artifact || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "${SKIP_ARTIFACT}" == "true" ]]; then
+            echo "::warning::skip_artifact is deprecated — CD never builds images (promote-only)."
+          fi
+          if [[ "${EVENT}" == "workflow_dispatch" ]]; then
+            SHA="${INPUT_SHA:-$HEAD_SHA}"
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+            echo "release_id=${INPUT_RELEASE}" >> "$GITHUB_OUTPUT"
+            echo "Manual CD sha=${SHA} release_id=${INPUT_RELEASE:-"(resolve)"}"
+            exit 0
+          fi
+          if [[ "${EVENT}" == "workflow_run" && "${CONCLUSION}" == "success" ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "sha=${RUN_SHA}" >> "$GITHUB_OUTPUT"
+            echo "release_id=${INPUT_RELEASE}" >> "$GITHUB_OUTPUT"
+            echo "CI PASS → CD for sha=${RUN_SHA}"
+            exit 0
+          fi
+          echo "should_run=false" >> "$GITHUB_OUTPUT"
+          echo "sha=" >> "$GITHUB_OUTPUT"
+          echo "release_id=" >> "$GITHUB_OUTPUT"
+          echo "Skip CD (event=${EVENT} conclusion=${CONCLUSION})"
+
+  resolve-release:
+    name: "CD — resolve release manifest"
+    needs: cd-preflight
+    if: needs.cd-preflight.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.resolve.outputs.release_id }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      manifest_path: release-manifest.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cd-preflight.outputs.sha }}
+      - name: Download release-manifest
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ needs.cd-preflight.outputs.sha }}
+          INPUT_RELEASE: ${{ needs.cd-preflight.outputs.release_id }}
+          RUN_ID: ${{ github.event.workflow_run.id || '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p .release
+          FOUND=""
+
+          try_file() {
+            local f="$1"
+            [[ -f "$f" ]] || return 1
+            FOUND="$f"
+          }
+
+          if [[ -n "${INPUT_RELEASE}" ]]; then
+            TAG="atrium-${INPUT_RELEASE}"
+            echo "Trying release tag ${TAG}"
+            if gh release download "${TAG}" --pattern release-manifest.json --dir .release 2>/dev/null; then
+              try_file .release/release-manifest.json || true
+            else
+              echo "::warning::Release ${TAG} not found; will try artifact / latest"
+            fi
+          fi
+
+          if [[ -z "${FOUND}" && -n "${RUN_ID}" ]]; then
+            echo "Trying CI artifact release-manifest (run ${RUN_ID})"
+            if gh run download "${RUN_ID}" --name release-manifest --dir .release 2>/dev/null; then
+              try_file .release/release-manifest.json || true
+            fi
+          fi
+
+          if [[ -z "${FOUND}" ]]; then
+            echo "Searching atrium-R* releases for commit ${SHA}"
+            mapfile -t TAGS < <(gh release list --limit 40 --json tagName \
+              --jq '[.[] | .tagName] | map(select(startswith("atrium-R"))) | .[]')
+            FALLBACK=""
+            for TAG in "${TAGS[@]:-}"; do
+              rm -f .release/candidate.json
+              gh release download "${TAG}" --pattern release-manifest.json --dir .release 2>/dev/null || continue
+              [[ -f .release/release-manifest.json ]] || continue
+              mv .release/release-manifest.json .release/candidate.json
+              COMMIT="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(".release/candidate.json","utf8")).commit||"")')"
+              if [[ "${COMMIT}" == "${SHA}" ]]; then
+                mv .release/candidate.json .release/release-manifest.json
+                FOUND=".release/release-manifest.json"
+                break
+              fi
+              if [[ -z "${FALLBACK}" ]]; then
+                cp .release/candidate.json .release/fallback.json
+                FALLBACK=.release/fallback.json
+              fi
+            done
+            if [[ -z "${FOUND}" && -n "${FALLBACK}" ]]; then
+              echo "::warning::No exact SHA match; using newest atrium-R* manifest"
+              cp "${FALLBACK}" .release/release-manifest.json
+              FOUND=".release/release-manifest.json"
+            fi
+          fi
+
+          [[ -n "${FOUND}" && -f "${FOUND}" ]] || {
+            echo "::error::release-manifest.json not found for sha=${SHA} release_id=${INPUT_RELEASE:-empty}"
+            echo "CI main must publish the manifest (CD never rebuilds)."
+            exit 1
+          }
+
+          cp "${FOUND}" release-manifest.json
+          node <<'NODE'
+          const fs = require('fs');
+          const catalog = require('./.github/swarm-app-images.json');
+          const m = JSON.parse(fs.readFileSync('release-manifest.json', 'utf8'));
+          if (Object.keys(m.services || {}).length !== catalog.length) {
+            console.error('Manifest service count mismatch');
+            process.exit(1);
+          }
+          for (const row of catalog) {
+            const s = m.services[row.image];
+            if (!s?.digest?.includes('@sha256:')) {
+              console.error('Missing digest', row.image);
+              process.exit(1);
+            }
+          }
+          console.log('Manifest OK', m.releaseId, m.commit);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `release_id=${m.releaseId}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `sha=${m.commit}\n`);
+          for (const [k, v] of Object.entries(m.services)) {
+            console.log(k, v.digest);
+          }
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cd-release-manifest
+          path: release-manifest.json
+          retention-days: 30
+
+  artifact-ready:
+    name: "CD — artifact ready (no build)"
+    needs: [cd-preflight, resolve-release]
+    if: always() && needs.cd-preflight.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ needs.resolve-release.outputs.sha }}
+      release_id: ${{ needs.resolve-release.outputs.release_id }}
+    steps:
+      - name: Confirm promote-only
+        env:
+          RESOLVE: ${{ needs.resolve-release.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${RESOLVE}" != "success" ]]; then
+            echo "resolve-release failed — cannot promote without manifest"
+            exit 1
+          fi
+          echo "CD promote-only OK (no docker build)"
+          echo "release_id=${{ needs.resolve-release.outputs.release_id }}"
+          echo "sha=${{ needs.resolve-release.outputs.sha }}"
+
+  deploy-development:
+    name: "CD Deploy — development"
+    needs: [cd-preflight, artifact-ready]
+    if: needs.cd-preflight.outputs.should_run == 'true' && needs.artifact-ready.result == 'success'
+    runs-on: ${{ vars.ATRIUM_CD_DEV_ACTIVE == 'true' && fromJSON('["self-hosted","linux","atrium-swarm"]') || 'ubuntu-latest' }}
+    environment:
+      name: development
+      url: https://atrium.dev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: cd-release-manifest
+          path: .
+      - name: Validate manifest
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          node -e 'const m=require("./release-manifest.json"); console.log("release", m.releaseId, "commit", m.commit); console.log("services", Object.keys(m.services).length); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)} console.log("client", m.services.client.digest)'
+      - name: Gate — development (manual when flag off)
+        if: vars.ATRIUM_CD_DEV_ACTIVE != 'true'
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          cat <<EOF
+          === CD Deploy development ===
+          releaseId=${RELEASE_ID}
+          commit=${SHA}
+          SoT: release-manifest.json (digests) — không dùng :latest
+          deployed_auto=false
+
+          Roll tay trên máy Swarm:
+            bash .github/scripts/roll-release.sh --dry-run ./release-manifest.json
+            bash .github/scripts/roll-release.sh ./release-manifest.json
+
+          Bật auto: self-hosted label atrium-swarm + vars.ATRIUM_CD_DEV_ACTIVE=true
+          EOF
+          echo "delivery_gate=recorded deployed=false"
+      - name: Roll Swarm (digest diff)
+        if: vars.ATRIUM_CD_DEV_ACTIVE == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p prev-manifest
+          PREV_ARGS=()
+          CURRENT_TAG="atrium-${RELEASE_ID}"
+          PREV_TAG="$(gh release list --limit 40 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft==false) | .tagName] | map(select(startswith("atrium-R"))) | .[]' 2>/dev/null \
+            | grep -vxF "${CURRENT_TAG}" | head -n1 || true)"
+          if [[ -n "${PREV_TAG}" ]]; then
+            if gh release download "${PREV_TAG}" --pattern release-manifest.json --dir prev-manifest 2>/dev/null; then
+              PREV_ARGS+=(--prev prev-manifest/release-manifest.json)
+              echo "Previous release for diff: ${PREV_TAG}"
+            fi
+          else
+            echo "No previous atrium-R* release — roll all digests in current manifest"
+          fi
+          echo "=== Auto roll development releaseId=${RELEASE_ID} sha=${SHA} ==="
+          bash .github/scripts/roll-release.sh "${PREV_ARGS[@]}" ./release-manifest.json
+          echo "deployed_auto=true"
+
+  smoke-development:
+    name: "CD Smoke — development"
+    needs: [cd-preflight, deploy-development, artifact-ready]
+    if: needs.deploy-development.result == 'success'
+    runs-on: ${{ vars.ATRIUM_CD_DEV_ACTIVE == 'true' && fromJSON('["self-hosted","linux","atrium-swarm"]') || 'ubuntu-latest' }}
+    environment: development
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
+      - name: Smoke checklist (flag off)
+        if: vars.ATRIUM_CD_DEV_ACTIVE != 'true'
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          cat <<EOF
+          === Smoke development ===
+          releaseId=${RELEASE_ID} SHA=${SHA}
+          1) Security env: bước CI đã kiểm tra RBAC_TEST_UNLOCK
+          2) Mở https://atrium.dev trên máy Swarm (SPA web-client)
+          3) Kiểm tra /assets/* 200 sau promote FE
+          EOF
+      - name: Smoke Swarm (flag on)
+        if: vars.ATRIUM_CD_DEV_ACTIVE == 'true'
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+          SMOKE_ORIGIN: ${{ vars.ATRIUM_CD_DEV_SMOKE_ORIGIN || 'https://atrium.dev' }}
+          SMOKE_API_ORIGIN: ${{ vars.ATRIUM_CD_DEV_SMOKE_API_ORIGIN || 'https://api.atrium.dev' }}
+        run: |
+          set -euo pipefail
+          echo "=== Smoke development releaseId=${RELEASE_ID} ==="
+          docker service ls --format '{{.Name}} {{.Replicas}}' | grep -E '^atrium_' || true
+          for svc in atrium_api-gateway atrium_web-client atrium_auth-service; do
+            docker service ps --no-trunc "${svc}" 2>/dev/null | head -n 5 || true
+          done
+          curl -skf "${SMOKE_ORIGIN}/" >/dev/null
+          if ! curl -skf "${SMOKE_API_ORIGIN}/health" >/dev/null; then
+            echo "::warning::Gateway /health smoke failed (${SMOKE_API_ORIGIN}/health)"
+          fi
+          echo "smoke_ok"
+
+  deploy-staging:
+    name: "CD Deploy — staging"
+    needs: [cd-preflight, artifact-ready, smoke-development]
+    if: needs.smoke-development.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: cd-release-manifest
+          path: .
+      - name: Wave 1 gate — staging
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+          OWNER: ${{ github.repository_owner }}
+          CD_ACTIVE: ${{ vars.ATRIUM_CD_STAGING_ACTIVE || 'false' }}
+        run: |
+          set -euo pipefail
+          node -e 'const m=require("./release-manifest.json"); for (const [k,v] of Object.entries(m.services)) console.log(k, v.digest);'
+          cat <<EOF
+          === CD Deploy staging ===
+          releaseId=${RELEASE_ID} commit=${SHA}
+          Pin digests from manifest (không :latest)
+
+          Staging không auto-roll trong plan này.
+          Roll tay trên Swarm (chỉ service digest đổi):
+            bash .github/scripts/roll-release.sh --dry-run ./release-manifest.json
+            bash .github/scripts/roll-release.sh ./release-manifest.json
+
+          Rollback: roll lại release-manifest của releaseId trước
+          EOF
+          node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)}'
+          if [[ "${CD_ACTIVE}" == "true" ]]; then
+            echo "::error::ATRIUM_CD_STAGING_ACTIVE=true — staging auto-deploy chưa bật trong plan này."
+            exit 1
+          fi
+          echo "delivery_gate=recorded deployed=false"
+
+  smoke-staging:
+    name: "CD Smoke — staging"
+    needs: [cd-preflight, deploy-staging, artifact-ready]
+    if: needs.deploy-staging.result == 'success'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Smoke checklist staging
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          cat <<EOF
+          === Smoke staging ===
+          releaseId=${RELEASE_ID} SHA=${SHA}
+          - Security env đã chạy trong CI (RBAC_TEST_UNLOCK)
+          - Voice smoke: làm trên máy dev theo devops/swarm/voice-staging-smoke.md (file không có trên runner)
+          EOF
+
+  deploy-production:
+    name: "CD Deploy — production"
+    needs: [cd-preflight, smoke-staging, artifact-ready]
+    if: needs.smoke-staging.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    outputs:
+      deployed: ${{ steps.promote.outputs.deployed }}
+      rolled_services: ${{ steps.promote.outputs.rolled_services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: cd-release-manifest
+          path: .
+      - name: Resolve previous release-manifest
+        id: prev
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p .release
+          CURRENT_TAG="atrium-${RELEASE_ID}"
+          mapfile -t TAGS < <(gh release list --limit 40 --json tagName \
+            --jq '[.[] | .tagName] | map(select(startswith("atrium-R"))) | .[]')
+          PREV_TAG=""
+          FOUND_CURRENT="false"
+          for TAG in "${TAGS[@]:-}"; do
+            if [[ "${TAG}" == "${CURRENT_TAG}" ]]; then
+              FOUND_CURRENT="true"
+              continue
+            fi
+            if [[ "${FOUND_CURRENT}" == "true" ]]; then
+              PREV_TAG="${TAG}"
+              break
+            fi
+          done
+          if [[ -z "${PREV_TAG}" ]]; then
+            # Current not in list (manual resolve) — take newest that is not current.
+            for TAG in "${TAGS[@]:-}"; do
+              if [[ "${TAG}" != "${CURRENT_TAG}" ]]; then
+                PREV_TAG="${TAG}"
+                break
+              fi
+            done
+          fi
+          if [[ -z "${PREV_TAG}" ]]; then
+            echo "::error::No previous atrium-R* release-manifest (RULE-04). Refuse full-catalog roll."
+            exit 1
+          fi
+          echo "Downloading prev ${PREV_TAG}"
+          gh release download "${PREV_TAG}" --pattern release-manifest.json --dir .release
+          mv .release/release-manifest.json prev-release-manifest.json
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          node -e 'const m=require("./prev-release-manifest.json"); console.log("prev", m.releaseId, m.commit);'
+      - name: Promote production via SSH (changed digests only)
+        id: promote
+        env:
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+          CD_ACTIVE: ${{ vars.ATRIUM_CD_PROD_ACTIVE || 'true' }}
+          ATRIUM_SSH_HOST: ${{ secrets.ATRIUM_SSH_HOST }}
+          ATRIUM_SSH_USER: ${{ secrets.ATRIUM_SSH_USER }}
+          ATRIUM_SSH_PRIVATE_KEY: ${{ secrets.ATRIUM_SSH_PRIVATE_KEY }}
+          ATRIUM_SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
+          ATRIUM_SSH_PORT: ${{ vars.ATRIUM_SSH_PORT || '22' }}
+          ATRIUM_DEPLOY_PATH: ${{ vars.ATRIUM_DEPLOY_PATH || '/root/app/Atrium' }}
+        run: |
+          set -euo pipefail
+          node -e 'const m=require("./release-manifest.json"); if(!m.services?.client?.digest?.includes("@sha256:")){console.error("missing client digest"); process.exit(1)}; console.log(JSON.stringify({releaseId:m.releaseId,commit:m.commit,services:Object.keys(m.services).length},null,2));'
+          if [[ "${CD_ACTIVE}" == "false" ]]; then
+            echo "ATRIUM_CD_PROD_ACTIVE=false — skip SSH"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            echo "rolled_services=" >> "$GITHUB_OUTPUT"
+            echo "delivery_gate=recorded deployed=false"
+            exit 0
+          fi
+          chmod +x .github/scripts/cd-ssh-deploy.sh .github/scripts/roll-release.sh
+          bash .github/scripts/cd-ssh-deploy.sh \
+            --manifest ./release-manifest.json \
+            --prev ./prev-release-manifest.json
+          # Best-effort list of planned rolls (prev vs next) for smoke.
+          ROLLED="$(node -e '
+            const { spawnSync } = require("child_process");
+            const r = spawnSync("node", [".github/scripts/roll-release.mjs", "--next", "release-manifest.json", "--prev", "prev-release-manifest.json", "--json"], { encoding: "utf8" });
+            if (r.status !== 0) { process.exit(0); }
+            const p = JSON.parse(r.stdout || "{}");
+            process.stdout.write((p.updates || []).map((u) => u.fullName).join(","));
+          ')"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "rolled_services=${ROLLED}" >> "$GITHUB_OUTPUT"
+          echo "delivery_gate=recorded deployed=true rolled=${ROLLED}"
+
+  smoke-production:
+    name: "CD Smoke — production"
+    needs: [deploy-production, artifact-ready]
+    if: needs.deploy-production.result == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.artifact-ready.outputs.sha }}
+      - name: Smoke production (SSH when deployed)
+        env:
+          CD_ACTIVE: ${{ vars.ATRIUM_CD_PROD_ACTIVE || 'true' }}
+          DEPLOYED: ${{ needs.deploy-production.outputs.deployed }}
+          ROLLED: ${{ needs.deploy-production.outputs.rolled_services }}
+          RELEASE_ID: ${{ needs.artifact-ready.outputs.release_id }}
+          SHA: ${{ needs.artifact-ready.outputs.sha }}
+          ATRIUM_SSH_HOST: ${{ secrets.ATRIUM_SSH_HOST }}
+          ATRIUM_SSH_USER: ${{ secrets.ATRIUM_SSH_USER }}
+          ATRIUM_SSH_PRIVATE_KEY: ${{ secrets.ATRIUM_SSH_PRIVATE_KEY }}
+          ATRIUM_SSH_KNOWN_HOSTS: ${{ secrets.ATRIUM_SSH_KNOWN_HOSTS }}
+          ATRIUM_SSH_PORT: ${{ vars.ATRIUM_SSH_PORT || '22' }}
+          ATRIUM_DEPLOY_PATH: ${{ vars.ATRIUM_DEPLOY_PATH || '/root/app/Atrium' }}
+          # Khớp DOMAIN / FRONTEND_URL (.env). atrium.dev chỉ là host LAN local, VPS không resolve.
+          SMOKE_ORIGIN: ${{ vars.ATRIUM_CD_PROD_SMOKE_ORIGIN || 'https://atrium.io.vn' }}
+        run: |
+          set -euo pipefail
+          echo "=== Smoke production releaseId=${RELEASE_ID} SHA=${SHA} deployed=${DEPLOYED} ==="
+          if [[ "${CD_ACTIVE}" == "false" || "${DEPLOYED}" != "true" ]]; then
+            echo "Skip live smoke (deployed=${DEPLOYED} CD_ACTIVE=${CD_ACTIVE})"
+            exit 0
+          fi
+          TMPDIR_SSH="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR_SSH}"' EXIT
+          KEY_FILE="${TMPDIR_SSH}/id_deploy"
+          KNOWN_FILE="${TMPDIR_SSH}/known_hosts"
+          bash .github/scripts/lib/write-ssh-private-key.sh "${KEY_FILE}"
+          bash .github/scripts/lib/write-ssh-known-hosts.sh "${KNOWN_FILE}"
+          SSH_OPTS=(-i "${KEY_FILE}" -o "UserKnownHostsFile=${KNOWN_FILE}" -o "GlobalKnownHostsFile=/dev/null" -o "StrictHostKeyChecking=yes" -o "IdentitiesOnly=yes" -o "BatchMode=yes" -o "Port=${ATRIUM_SSH_PORT}" -o "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa")
+          if [[ -n "${ROLLED}" ]]; then
+            IFS=',' read -r -a SERVICES <<< "${ROLLED}"
+            for SVC in "${SERVICES[@]}"; do
+              [[ -n "${SVC}" ]] || continue
+              echo "Checking ${SVC}"
+              ssh "${SSH_OPTS[@]}" "${ATRIUM_SSH_USER}@${ATRIUM_SSH_HOST}" \
+                "docker service ps --no-trunc --filter desired-state=running '${SVC}' | head -n 5"
+            done
+          else
+            echo "No rolled services listed (digest unchanged or skip-only)."
+          fi
+          if [[ ",${ROLLED}," == *",atrium_web-client,"* ]]; then
+            CODE="$(ssh "${SSH_OPTS[@]}" "${ATRIUM_SSH_USER}@${ATRIUM_SSH_HOST}" \
+              "curl -fsS -o /dev/null -w '%{http_code}' '${SMOKE_ORIGIN}/' || true")"
+            echo "${SMOKE_ORIGIN} HTTP ${CODE}"
+            [[ "${CODE}" == "200" ]]
+          fi
+          echo "smoke_production=ok"

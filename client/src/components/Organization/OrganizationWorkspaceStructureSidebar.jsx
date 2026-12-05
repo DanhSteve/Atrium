@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Building2, ChevronDown, ChevronRight, Lock, Search, Users } from 'lucide-react';
+import { Building2, ChevronDown, ChevronRight, Lock, Search, Settings, Users } from 'lucide-react';
 import { displayDepartmentName, channelNameToDisplaySlug } from '../../utils/orgEntityDisplay';
 import {
   channelUnreadCount,
@@ -14,6 +14,7 @@ import {
   splitChatVoiceChannels,
 } from '../../utils/orgChannelScope';
 import OrganizationChannelListPanel from './OrganizationChannelListPanel';
+import { FIGMA_ORG_STRUCTURE_ROOT, FIGMA_ORG_STRUCTURE_SCROLL } from './figmaOrganizationClasses';
 
 function normalize(s) {
   return String(s || '')
@@ -22,11 +23,12 @@ function normalize(s) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+/** Prefer `department.teams` from the RBAC-filtered tree; do not override with the org's flat team list. */
 function teamsForDepartment(teams, departmentId, divisionDepartments) {
-  const fromProp = teams.filter((t) => String(t.department || '') === String(departmentId));
-  if (fromProp.length) return fromProp;
   const dept = (divisionDepartments || []).find((d) => String(d._id) === String(departmentId));
-  return Array.isArray(dept?.teams) ? dept.teams : [];
+  const fromStructure = Array.isArray(dept?.teams) ? dept.teams : [];
+  if (fromStructure.length) return fromStructure;
+  return teams.filter((t) => String(t.department || '') === String(departmentId));
 }
 
 /**
@@ -54,14 +56,32 @@ export default function OrganizationWorkspaceStructureSidebar({
   onSelectChannel,
   onCreateChannel,
   onOpenChannelSettings,
+  onOpenDivisionSettings,
+  onOpenDepartmentSettings,
+  onOpenTeamSettings,
   canManageWorkspaceStructure = false,
   canManageChannelRoleAccess = false,
   canSeeAllStructure = false,
+  canCreateTaskBoard = false,
+  onCreateTaskBoard,
+  departmentWorkspaceActive = false,
 }) {
   const [expandedDivisionId, setExpandedDivisionId] = useState(selectedDivisionId || '');
   const [expandedDeptIds, setExpandedDeptIds] = useState(() => new Set());
   const [expandedTeamIds, setExpandedTeamIds] = useState(() => new Set());
   const [structureQuery, setStructureQuery] = useState('');
+  const [teamMenu, setTeamMenu] = useState({
+    open: false,
+    x: 0,
+    y: 0,
+    team: null,
+  });
+  const [deptMenu, setDeptMenu] = useState({
+    open: false,
+    x: 0,
+    y: 0,
+    department: null,
+  });
   const selectedBranch = branches.find((b) => String(b._id) === String(selectedBranchId)) || null;
   const divisionList = Array.isArray(selectedBranch?.divisions) ? selectedBranch.divisions : [];
 
@@ -96,35 +116,59 @@ export default function OrganizationWorkspaceStructureSidebar({
     [getChannelPerm]
   );
 
+  const scopedTeamIdSet = useMemo(
+    () => new Set((membershipScope?.scopedTeamIds || []).map(String)),
+    [membershipScope?.scopedTeamIds]
+  );
+  const scopedDeptIdSet = useMemo(
+    () => new Set((membershipScope?.scopedDepartmentIds || []).map(String)),
+    [membershipScope?.scopedDepartmentIds]
+  );
+  const scopedDivIdSet = useMemo(
+    () => new Set((membershipScope?.scopedDivisionIds || []).map(String)),
+    [membershipScope?.scopedDivisionIds]
+  );
+
   const canAccessTeam = useCallback(
     (teamId) => {
       if (canSeeAllStructure) return true;
-      if (canTeamReadAnyChannel(teamId)) return true;
-      return false;
+      const id = String(teamId);
+      if (scopedTeamIdSet.has(id)) return true;
+      return canTeamReadAnyChannel(id);
     },
-    [canSeeAllStructure, canTeamReadAnyChannel]
+    [canSeeAllStructure, canTeamReadAnyChannel, scopedTeamIdSet]
   );
 
   const canAccessDepartment = useCallback(
     (departmentId, divisionDepartments) => {
       if (canSeeAllStructure) return true;
+      const id = String(departmentId);
+      if (scopedDeptIdSet.has(id)) return true;
       const deptTeams = teamsForDepartment(teams, departmentId, divisionDepartments);
       if (deptTeams.some((team) => canAccessTeam(team._id))) return true;
       const deptScope = channelsForDepartment(channels, departmentId).filter((ch) => !ch.team);
-      if (canReadScopeChannels(deptScope)) return true;
-      return false;
+      return canReadScopeChannels(deptScope);
     },
-    [canSeeAllStructure, teams, channels, canAccessTeam, canReadScopeChannels]
+    [canSeeAllStructure, scopedDeptIdSet, teams, channels, canAccessTeam, canReadScopeChannels]
   );
 
   const departmentVisibleInTree = useCallback(
-    (departmentId, _divisionId, deptTeams) => {
+    (departmentId, divisionId, deptTeams) => {
       if (canSeeAllStructure) return true;
+      if (scopedDeptIdSet.has(String(departmentId))) return true;
+      if (scopedDivIdSet.has(String(divisionId))) return true;
       if ((deptTeams || []).some((team) => canAccessTeam(team._id))) return true;
       const deptScope = channelsForDepartment(channels, departmentId).filter((ch) => !ch.team);
       return canReadScopeChannels(deptScope);
     },
-    [canSeeAllStructure, canAccessTeam, channels, canReadScopeChannels]
+    [
+      canSeeAllStructure,
+      scopedDeptIdSet,
+      scopedDivIdSet,
+      canAccessTeam,
+      channels,
+      canReadScopeChannels,
+    ]
   );
 
   useEffect(() => {
@@ -188,6 +232,17 @@ export default function OrganizationWorkspaceStructureSidebar({
     onSelectTeam?.(teamId);
   };
 
+  useEffect(() => {
+    if (!teamMenu.open) return undefined;
+    const close = () => setTeamMenu((prev) => ({ ...prev, open: false }));
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [teamMenu.open]);
+
   const filteredTree = useMemo(() => {
     return divisionList
       .map((division, divIdx) => {
@@ -216,17 +271,20 @@ export default function OrganizationWorkspaceStructureSidebar({
               .map((team) => {
                 const canReadTeam = canAccessTeam(team._id);
                 const teamChannels = channelsForTeam(channels, team._id);
-                const readableChannels = canReadTeam
+                const visibleChannels = canReadTeam
                   ? teamChannels.filter(
                       (ch) => getChannelPerm(ch._id).canSee || getChannelPerm(ch._id).canRead
                     )
                   : [];
-                const { chat, voice } = splitChatVoiceChannels(readableChannels);
-                const teamUnread = sumUnreadForChannels(readableChannels);
+                const { chat, voice } = splitChatVoiceChannels(visibleChannels);
+                const teamUnread = sumUnreadForChannels(
+                  visibleChannels.filter((ch) => getChannelPerm(ch._id).canRead)
+                );
                 const channelMatch = [...chat, ...voice].some((ch) =>
                   matchesQuery(ch.name, channelNameToDisplaySlug(ch.name, locale))
                 );
                 const teamMatch = matchesQuery(team.name) || channelMatch || !q;
+                if (!canReadTeam) return null;
                 if (!teamMatch && q) return null;
                 return { team, chat, voice, teamUnread, canReadTeam };
               })
@@ -308,7 +366,7 @@ export default function OrganizationWorkspaceStructureSidebar({
   const textBright = isDarkMode ? 'text-[#F3F4F6]' : 'text-slate-900';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className={FIGMA_ORG_STRUCTURE_ROOT}>
       <div className={`mb-2 text-[10px] font-bold uppercase tracking-wider ${textMuted}`}>
         <span>{t('orgPanel.branchHeading')}</span>
       </div>
@@ -351,7 +409,7 @@ export default function OrganizationWorkspaceStructureSidebar({
           className={`w-full rounded-lg border py-2 pl-8 pr-2 text-xs outline-none transition ${
             isDarkMode
               ? 'border-white/10 bg-[#171B24] text-[#F3F4F6] placeholder:text-[#6B7280] focus:border-[#4F6BED]/40'
-              : 'border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-400'
+              : 'border-slate-200 bg-white text-slate-900 placeholder:text-muted-foreground focus:border-indigo-400'
           }`}
         />
       </div>
@@ -363,7 +421,7 @@ export default function OrganizationWorkspaceStructureSidebar({
         <span>{t('orgPanel.organizationSection')}</span>
       </div>
 
-      <div className="scrollbar-overlay min-h-0 flex-1 overflow-y-auto border-l border-white/[0.04] pl-2 pr-0.5">
+      <div className={FIGMA_ORG_STRUCTURE_SCROLL}>
         {loadingDepartments ? (
           <div className={`mb-2 h-10 animate-pulse rounded-lg ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} />
         ) : null}
@@ -403,14 +461,22 @@ export default function OrganizationWorkspaceStructureSidebar({
                 <span className="min-w-0 flex-1 truncate text-[11px] font-bold uppercase tracking-wide">
                   {division.name}
                 </span>
-                {!isOpen && divisionUnread > 0 ? (
-                  <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${accent.badge}`}>
-                    {divisionUnread > 99 ? '99+' : divisionUnread}
-                  </span>
-                ) : (
-                  <span className={`shrink-0 text-[10px] tabular-nums ${textMuted}`}>{deptRows.length}</span>
-                )}
               </button>
+              {canManageWorkspaceStructure ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenDivisionSettings?.(division);
+                  }}
+                  className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 opacity-0 transition group-hover:opacity-100 ${
+                    isDarkMode ? 'hover:bg-white/10' : 'hover:bg-slate-200'
+                  }`}
+                  title={t('orgPanel.divisionPermissionSettingsTitle')}
+                >
+                  <Settings className="h-3 w-3" />
+                </button>
+              ) : null}
               </div>
 
               {isOpen ? (
@@ -429,6 +495,17 @@ export default function OrganizationWorkspaceStructureSidebar({
                         <div className="group relative">
                         <button
                           type="button"
+                          onContextMenu={(e) => {
+                            if (!canAccessDept || !canCreateTaskBoard) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDeptMenu({
+                              open: true,
+                              x: e.clientX,
+                              y: e.clientY,
+                              department,
+                            });
+                          }}
                           onClick={() =>
                             toggleDepartment(department._id, { notifyParent: canAccessDept })
                           }
@@ -451,18 +528,25 @@ export default function OrganizationWorkspaceStructureSidebar({
                             <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
                           )}
                           <span className="min-w-0 flex-1 truncate font-medium">{deptLabel}</span>
-                          {deptUnread > 0 ? (
-                            <span className="shrink-0 rounded-md bg-rose-500/90 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                              {deptUnread > 99 ? '99+' : deptUnread}
-                            </span>
-                          ) : !canAccessDept ? (
+                          {!canAccessDept ? (
                             <Lock className={`h-3 w-3 shrink-0 ${textMuted}`} aria-hidden />
-                          ) : (
-                            <span className={`shrink-0 text-[10px] tabular-nums ${textMuted}`}>
-                              {teamRows.length}
-                            </span>
-                          )}
+                          ) : null}
                         </button>
+                        {canManageWorkspaceStructure ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenDepartmentSettings?.(department);
+                            }}
+                            className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 opacity-0 transition group-hover:opacity-100 ${
+                              isDarkMode ? 'hover:bg-white/10' : 'hover:bg-slate-200'
+                            }`}
+                            title={t('orgPanel.departmentPermissionSettingsTitle')}
+                          >
+                            <Settings className="h-3 w-3" />
+                          </button>
+                        ) : null}
                         </div>
 
                         {deptOpen ? (
@@ -471,19 +555,30 @@ export default function OrganizationWorkspaceStructureSidebar({
                               const teamActive = String(selectedTeamId) === String(team._id);
 
                               return (
-                                <div key={team._id} className="mt-0.5">
+                                <div key={team._id} className="group relative mt-0.5">
                                   <button
                                     type="button"
                                     disabled={!canReadTeam}
+                                    onContextMenu={(e) => {
+                                      if (!canReadTeam || !canCreateTaskBoard) return;
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setTeamMenu({
+                                        open: true,
+                                        x: e.clientX,
+                                        y: e.clientY,
+                                        team,
+                                      });
+                                    }}
                                     onClick={() => {
                                       if (!canReadTeam) return;
                                       toggleTeam(team._id);
                                     }}
-                                    className={`flex w-full items-center gap-2 rounded-lg border-l-2 py-1.5 pl-2 pr-2 text-left text-sm transition ${
+                                    className={`flex w-full items-center gap-2 rounded-lg border-l-2 py-1.5 pl-2 pr-8 text-left text-sm transition ${
                                       !canReadTeam
                                         ? isDarkMode
                                           ? 'cursor-not-allowed border-transparent text-[#6B7280]'
-                                          : 'cursor-not-allowed border-transparent text-slate-400'
+                                          : 'cursor-not-allowed border-transparent text-muted-foreground'
                                         : teamActive
                                           ? isDarkMode
                                             ? 'border-[#4F6BED] bg-[#1D2330] text-[#F3F4F6]'
@@ -503,6 +598,21 @@ export default function OrganizationWorkspaceStructureSidebar({
                                       <Lock className={`h-3 w-3 shrink-0 ${textMuted}`} aria-hidden />
                                     ) : null}
                                   </button>
+                                  {canManageWorkspaceStructure ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenTeamSettings?.(team);
+                                      }}
+                                      className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 opacity-0 transition group-hover:opacity-100 ${
+                                        isDarkMode ? 'hover:bg-white/10' : 'hover:bg-slate-200'
+                                      }`}
+                                      title={t('orgPanel.teamPermissionSettingsTitle')}
+                                    >
+                                      <Settings className="h-3 w-3" />
+                                    </button>
+                                  ) : null}
                                 </div>
                               );
                             })}
@@ -532,7 +642,57 @@ export default function OrganizationWorkspaceStructureSidebar({
         onCreateChannel={onCreateChannel}
         onOpenChannelSettings={onOpenChannelSettings}
         canManageChannelRoleAccess={canManageChannelRoleAccess}
+        canManageWorkspaceStructure={canManageWorkspaceStructure}
+        departmentWorkspaceActive={departmentWorkspaceActive}
       />
+      {teamMenu.open && teamMenu.team ? (
+        <div
+          className={`fixed z-[1000] min-w-[180px] rounded-lg border p-1 shadow-xl ${
+            isDarkMode ? 'border-white/10 bg-[#171B24]' : 'border-slate-200 bg-white'
+          }`}
+          style={{ left: teamMenu.x, top: teamMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={`w-full rounded-md px-3 py-2 text-left text-sm ${
+              isDarkMode ? 'text-white hover:bg-white/10' : 'text-slate-800 hover:bg-slate-100'
+            }`}
+            onClick={() => {
+              onCreateTaskBoard?.({ ...teamMenu.team, scopeType: 'team' });
+              setTeamMenu((prev) => ({ ...prev, open: false }));
+            }}
+          >
+            {t('orgPanel.createTaskBoard')}
+          </button>
+        </div>
+      ) : null}
+      {deptMenu.open && deptMenu.department ? (
+        <div
+          className={`fixed z-[1000] min-w-[180px] rounded-lg border p-1 shadow-xl ${
+            isDarkMode ? 'border-white/10 bg-[#171B24]' : 'border-slate-200 bg-white'
+          }`}
+          style={{ left: deptMenu.x, top: deptMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={`w-full rounded-md px-3 py-2 text-left text-sm ${
+              isDarkMode ? 'text-white hover:bg-white/10' : 'text-slate-800 hover:bg-slate-100'
+            }`}
+            onClick={() => {
+              onCreateTaskBoard?.({
+                _id: deptMenu.department._id,
+                name: deptMenu.department.name,
+                scopeType: 'department',
+              });
+              setDeptMenu((prev) => ({ ...prev, open: false }));
+            }}
+          >
+            {t('orgPanel.createTaskBoard')}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

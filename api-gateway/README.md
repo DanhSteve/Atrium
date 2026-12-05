@@ -7,6 +7,11 @@ API Gateway là entry point duy nhất cho tất cả các microservices trong h
 1. **JWT Authentication**: Verify JWT token từ client và gắn `req.user`
 2. **Request Routing**: Route requests đến microservice phù hợp
 3. **Request Proxy**: Forward requests với user context
+4. **REST proxy** (không BFF aggregate): client gọi trực tiếp resource theo service
+   - `GET /api/users/me`, `GET /api/organizations/my`, `GET /api/notifications`
+   - `GET /api/reports/v1/dashboard/me` — dashboard summary (report-service)
+   - `GET /api/projects/:projectId/overview` — project-service
+   - `GET /api/organizations/:orgId/documents-overview` — organization-service (`view=summary|full`)
 
 ## Flow
 
@@ -40,13 +45,7 @@ Microservice (Chat, Task, ...)
 
 ## Cấu hình môi trường
 
-Tạo file `.env` từ `ENV.example`:
-
-```bash
-cp ENV.example .env
-```
-
-Cập nhật các giá trị trong file `.env`:
+Tạo file `.env` trực tiếp trong thư mục `api-gateway/` và cập nhật các giá trị:
 
 ```env
 # Server
@@ -87,9 +86,9 @@ Authorization: Bearer <token>
 - `/api/friends/*` → Friend Service (không cần serverId)
 - `/api/organizations/*` → Organization Service
 - `/api/roles/*`, `/api/permissions/*` → Role & Permission Service
-- `/api/messages/*`, `/api/chat/*` → Chat Service (cần serverId)
+- `/api/messages/*` → Chat Service (DM không cần serverId; org chat kèm organizationId)
 - `/api/voice/*`, `/api/meetings/*` → Voice Service (cần serverId)
-- `/api/tasks/*`, `/api/work/*` → Task Service (cần serverId)
+- `/api/tasks/*` → Task Service / project-service (cần serverId)
 - `/api/documents/*` → Document Service (cần serverId)
 - `/api/notifications/*` → Notification Service
 - `/socket.io/*` (HTTP polling + WS upgrade) → Socket Service (realtime qua gateway)

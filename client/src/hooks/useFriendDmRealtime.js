@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import { mergeDmSnippetMap } from '../utils/dmConversationList';
-import { mergeMessagesById, replaceOptimisticWithServer } from '../utils/dmChatHelpers';
+import { replaceOptimisticWithServer } from '../utils/dmChatHelpers';
 import dmMessageService from '../services/dmMessageService';
+import { resolveApiErrorMessage } from '../utils/resolveApiErrorMessage';
 
 const SEND_ACK_MS = 12000;
 
@@ -10,7 +11,6 @@ const SEND_ACK_MS = 12000;
  * Socket + mark-read + typing cho FriendChatPage.
  */
 export function useFriendDmRealtime({
-  landingDemo,
   on,
   off,
   emit,
@@ -22,7 +22,6 @@ export function useFriendDmRealtime({
   setPeerTyping,
   pendingSendsRef,
   t,
-  onDmSendRejected,
 }) {
   const typingStopTimerRef = useRef(null);
   const markReadInFlightRef = useRef(false);
@@ -47,7 +46,7 @@ export function useFriendDmRealtime({
   );
 
   const refreshUnread = useCallback(async () => {
-    if (landingDemo || !currentUserId) return;
+    if (!currentUserId) return;
     try {
       const resp = await dmMessageService.getUnreadByPeer();
       const data = dmMessageService.unwrap(resp);
@@ -55,11 +54,11 @@ export function useFriendDmRealtime({
     } catch {
       /* ignore */
     }
-  }, [landingDemo, currentUserId, setUnreadByPeer]);
+  }, [currentUserId, setUnreadByPeer]);
 
   const markConversationRead = useCallback(
     async (peerId) => {
-      if (landingDemo || !peerId || markReadInFlightRef.current) return;
+      if (!peerId || markReadInFlightRef.current) return;
       markReadInFlightRef.current = true;
       try {
         await dmMessageService.markConversationRead(peerId);
@@ -82,18 +81,18 @@ export function useFriendDmRealtime({
         markReadInFlightRef.current = false;
       }
     },
-    [landingDemo, myIdStr, setMessages, setUnreadByPeer]
+    [myIdStr, setMessages, setUnreadByPeer]
   );
 
   const emitTypingStart = useCallback(() => {
-    if (!selectedFriendId || landingDemo) return;
+    if (!selectedFriendId) return;
     emit('friend:typing_start', { receiverId: selectedFriendId });
-  }, [emit, landingDemo, selectedFriendId]);
+  }, [emit, selectedFriendId]);
 
   const emitTypingStop = useCallback(() => {
-    if (!selectedFriendId || landingDemo) return;
+    if (!selectedFriendId) return;
     emit('friend:typing_stop', { receiverId: selectedFriendId });
-  }, [emit, landingDemo, selectedFriendId]);
+  }, [emit, selectedFriendId]);
 
   const notifyTyping = useCallback(() => {
     emitTypingStart();
@@ -109,14 +108,13 @@ export function useFriendDmRealtime({
   }, [refreshUnread]);
 
   useEffect(() => {
-    if (landingDemo || !selectedFriendId) return undefined;
+    if (!selectedFriendId) return undefined;
     const peer = String(selectedFriendId);
     const timer = setTimeout(() => markConversationRead(peer), 400);
     return () => clearTimeout(timer);
-  }, [landingDemo, selectedFriendId, markConversationRead]);
+  }, [selectedFriendId, markConversationRead]);
 
   useEffect(() => {
-    if (landingDemo) return;
     if (!on || !off || !myIdStr) return;
 
     const bumpLastDm = (m) => {
@@ -153,11 +151,14 @@ export function useFriendDmRealtime({
 
       const pending = pendingSendsRef.current;
       let matchedTempId = null;
+      const serverContent = String(m.content || '');
+      const serverReply = String(m.replyToMessageId || '');
       for (const [tempId, meta] of pending.entries()) {
-        if (
-          String(meta.receiverId) === String(m.receiverId?._id || m.receiverId) &&
-          String(meta.content) === String(m.content || '')
-        ) {
+        const sameReceiver =
+          String(meta.receiverId) === String(m.receiverId?._id || m.receiverId);
+        const sameContent = String(meta.content) === serverContent;
+        const sameReply = String(meta.replyToMessageId || '') === serverReply;
+        if (sameReceiver && sameContent && sameReply) {
           matchedTempId = tempId;
           pending.delete(tempId);
           break;
@@ -180,18 +181,12 @@ export function useFriendDmRealtime({
           )
         );
       }
-      onDmSendRejected?.(errPayload);
     };
 
     const handleSocketError = (err) => {
       const code = err?.code;
-      let toastMsg = err?.message || t('friendChat.sendFail');
-      if (code === 'dm_blocked') {
-        toastMsg =
-          err?.blockerId && String(err.blockerId) !== myIdStr
-            ? t('friendChat.blockedByPeerBanner')
-            : t('friendChat.dmBlocked');
-      } else if (code === 'dm_not_friends') {
+      let toastMsg = resolveApiErrorMessage(err, { t, fallback: t('friendChat.sendFail') });
+      if (code === 'dm_not_friends') {
         toastMsg = t('friendChat.dmNotFriends');
       }
       toast.error(toastMsg);
@@ -208,33 +203,6 @@ export function useFriendDmRealtime({
         return;
       }
       handleSocketError(payload);
-    };
-
-    const handleFriendBlocked = (payload) => {
-      if (!payload || String(payload.blockedId) !== myIdStr) return;
-      if (
-        selectedFriendId &&
-        String(payload.blockerId) === String(selectedFriendId)
-      ) {
-        onDmSendRejected?.({
-          code: 'dm_blocked',
-          blockerId: payload.blockerId,
-          message: t('friendChat.blockedByPeerBanner'),
-        });
-      }
-    };
-
-    const handleFriendUnblocked = (payload) => {
-      if (!payload) return;
-      const peer =
-        String(payload.blockerId) === myIdStr
-          ? payload.blockedId
-          : String(payload.blockedId) === myIdStr
-            ? payload.blockerId
-            : null;
-      if (peer && selectedFriendId && String(peer) === String(selectedFriendId)) {
-        onDmSendRejected?.({ code: 'dm_unblocked', blockerId: null });
-      }
     };
 
     const handleMessagesRead = (payload) => {
@@ -284,8 +252,6 @@ export function useFriendDmRealtime({
     on('friend:new_message', handleNewMessage);
     on('friend:sent', handleSentMessage);
     on('friend:send_failed', handleSendFailed);
-    on('friend:blocked', handleFriendBlocked);
-    on('friend:unblocked', handleFriendUnblocked);
     on('error', handleSocketError);
     on('friend:messages_read', handleMessagesRead);
     on('friend:typing_start', handleTypingStart);
@@ -299,8 +265,6 @@ export function useFriendDmRealtime({
       off('friend:new_message', handleNewMessage);
       off('friend:sent', handleSentMessage);
       off('friend:send_failed', handleSendFailed);
-      off('friend:blocked', handleFriendBlocked);
-      off('friend:unblocked', handleFriendUnblocked);
       off('error', handleSocketError);
       off('friend:messages_read', handleMessagesRead);
       off('friend:typing_start', handleTypingStart);
@@ -310,9 +274,7 @@ export function useFriendDmRealtime({
       off('friend:message_recalled', handleMessageRecalled);
       off('friend:message_deleted', handleMessageDeleted);
     };
-  }, [
-    landingDemo,
-    on,
+  }, [on,
     off,
     myIdStr,
     selectedFriendId,
@@ -323,7 +285,6 @@ export function useFriendDmRealtime({
     pendingSendsRef,
     markConversationRead,
     refreshUnread,
-    onDmSendRejected,
     t,
   ]);
 

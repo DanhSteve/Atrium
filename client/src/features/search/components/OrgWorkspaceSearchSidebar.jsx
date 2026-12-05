@@ -12,11 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStrings } from '../../../locales/appStrings';
+import UserAvatar from '../../../components/Shared/UserAvatar';
 import { useDebouncedValue } from '../useDebouncedValue';
 import { PREFIX_TO_KEY, pushSearchHistory, serializeQueryState } from '../searchTypes';
 import { fetchOrgMessageSearch, formatOrgMessageSearchError } from '../orgChatSearchConfig';
 import { organizationAPI } from '../../../services/api/organizationAPI';
 import { enrichMembershipsForSearch } from '../enrichOrgMembers';
+import { filterMembersForTeam } from '../../../utils/filterTeamMembers';
 
 function unwrap(payload) {
   return payload?.data ?? payload;
@@ -45,14 +47,24 @@ function formatMessagePreview(message) {
 /** Panel tìm kiếm trong sidebar workspace tổ chức. */
 export default function OrgWorkspaceSearchSidebar({
   organizationId,
+  departmentId = '',
   serverId,
   channels = [],
   isDarkMode,
   onJumpToResult,
   onClose,
+  selectedTeamId = '',
+  teams = [],
 }) {
   const { t } = useAppStrings();
   const scopeKey = useMemo(() => `org-chat:${organizationId || 'none'}`, [organizationId]);
+  const selectedTeam = useMemo(
+    () =>
+      (Array.isArray(teams) ? teams : []).find(
+        (row) => String(row?._id || row?.id || '') === String(selectedTeamId || '')
+      ) || null,
+    [teams, selectedTeamId]
+  );
 
   const [menuMode, setMenuMode] = useState(null);
   const [inputValue, setInputValue] = useState('');
@@ -69,12 +81,16 @@ export default function OrgWorkspaceSearchSidebar({
     320
   );
 
+  const membersDeptId = String(departmentId || '').trim();
+
   useEffect(() => {
     if (!organizationId || (menuMode !== 'from' && menuMode !== 'mentions')) return;
     let cancelled = false;
     setLoadingMembers(true);
     organizationAPI
-      .getMembers(organizationId)
+      .getMembers(organizationId, {
+        ...(membersDeptId ? { departmentId: membersDeptId } : {}),
+      })
       .then(async (res) => {
         if (cancelled) return;
         const raw = unwrap(res);
@@ -91,7 +107,7 @@ export default function OrgWorkspaceSearchSidebar({
     return () => {
       cancelled = true;
     };
-  }, [organizationId, menuMode]);
+  }, [organizationId, membersDeptId, menuMode]);
 
   const runSearch = useCallback(async () => {
     if (!organizationId) return;
@@ -103,7 +119,6 @@ export default function OrgWorkspaceSearchSidebar({
     try {
       const data = await fetchOrgMessageSearch(tokens, inputValue, {
         organizationId,
-        page: 1,
         limit: 25,
         signal: ac.signal,
       });
@@ -163,11 +178,12 @@ export default function OrgWorkspaceSearchSidebar({
   const filteredMembers = useMemo(() => {
     const det = detectPrefix(inputValue);
     const q = (det?.key === 'from' || det?.key === 'mentions' ? det.rest : inputValue).trim().toLowerCase();
-    return memberRows.filter((m) => {
+    const scoped = filterMembersForTeam(memberRows, selectedTeamId, selectedTeam);
+    return scoped.filter((m) => {
       const name = `${m.displayName || ''} ${m.username || ''}`.toLowerCase();
       return !q || name.includes(q);
     });
-  }, [memberRows, inputValue]);
+  }, [memberRows, inputValue, selectedTeamId, selectedTeam]);
 
   const handleJump = (payload) => {
     onJumpToResult?.(payload);
@@ -373,17 +389,11 @@ export default function OrgWorkspaceSearchSidebar({
                           'from',
                           String(row.userId),
                           row.displayName,
-                          row.avatar && String(row.avatar).startsWith('http') ? row.avatar : null
+                          row.avatar || null
                         )
                       }
                     >
-                      <span className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-white/10 text-lg">
-                        {row.avatar && String(row.avatar).startsWith('http') ? (
-                          <img src={row.avatar} alt="" className="h-full w-full object-cover" />
-                        ) : (
-                          '👤'
-                        )}
-                      </span>
+                      <UserAvatar avatar={row.avatar} userId={row.userId} name={row.displayName} size="sm" />
                       <span>
                         <span className={`block font-medium ${titleCls}`}>{row.displayName}</span>
                         <span className={`text-xs ${muted}`}>{row.username || ''}</span>

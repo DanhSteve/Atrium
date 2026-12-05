@@ -1,10 +1,25 @@
 const { randomUUID } = require('crypto');
 const axios = require('axios');
-const { mongoose } = require('/shared/config/mongo');
+const { mongoose } = require('@enterprise/shared/config/mongo');
 const Message = require('../models/Message');
 const Conversation = require('../models/Conversation');
 const messageService = require('../services/message.service');
-const { emitRealtimeEvent, firebaseStorage } = require('/shared');
+const { emitRealtimeEvent } = require('../clients/realtime.client');
+const firebaseStorage = require('../utils/firebaseStorage');
+const objectStorage = require('../utils/objectStorage');
+const { uploadBuffer, isFirebaseBillingOrPermissionError } = require('../utils/storageUpload');
+const {
+  assertAllowedStoragePath,
+  openStorageObjectReadStream,
+  guessContentTypeFromFileName,
+  withUtf8ContentType,
+} = require('../utils/storageRead');
+const {
+  STORAGE_READ,
+  isStorageReadStrict,
+  decideStorageRead,
+  buildDownloadHeaders,
+} = require('../utils/storageAccess');
 const {
   attachSignedReadUrlsToMessages,
   attachSignedReadUrlToMessage,
@@ -14,12 +29,148 @@ const {
   MAX_UPLOAD_BYTES,
   isMimeAllowed,
 } = require('../config/fileRetention');
-const { publishTaskAiSyncEvent } = require('../messaging/taskAiSyncPublisher');
-const { buildTrustedGatewayHeaders } = require('/shared/middleware/gatewayTrust');
+const {
+  buildTrustedGatewayHeaders,
+  isTrustedGatewayForward,
+} = require('@enterprise/shared/middleware/gatewayTrust');
 const {
   fetchAccessibleChannelPermissionMatrix,
   assertCanWriteInOrgChannel,
+  assertCanReadInOrgChannel,
 } = require('../utils/orgChannelPermissions');
+const { resolveOrgChannelAccess } = require('../services/orgAccessReadModel');
+const { maybeNotifyDmReceived } = require('../utils/dmPushNotification');
+const { maybeNotifyCrossTeamContext } = require('../utils/crossTeamContextNotify');
+const { maybeNotifyProjectMentions } = require('../utils/projectMentionNotify');
+const { sendServiceError, sendErrorFromCatch } = require('../middleware/sendServiceError');
+const {
+  isContextCallEnabled,
+  isContextVisibleToRoom,
+  parseVisibility,
+  isProjectIntersectionVisibility,
+} = require('../utils/contextCallVisibility');
+const {
+  hasActiveProjectMembership,
+  listContextCallAudienceUserIds,
+} = require('../services/projectMembershipReadModel');
+const { parseMessageRefs } = require('../utils/messageRefs');
+const { requireObjectId, requireUserId } = require('../utils/validateInput');
+const { assertDmCanSend, dmErrorToJson } = require('../utils/verifyDmRelationship');
+
+function chatUnauthorized(res) {
+  return sendServiceError(res, 401, {
+    errorCode: 'AUTH_NO_TOKEN',
+    messageUser: 'Vui lòng đăng nhập lại.',
+    message: 'Unauthorized',
+  });
+}
+
+function chatMessageNotFound(res) {
+  return sendServiceError(res, 404, {
+    errorCode: 'MESSAGE_NOT_FOUND',
+    messageUser: 'Không tìm thấy tin nhắn.',
+    message: 'Message not found',
+  });
+}
+
+function chatForbidden(res, messageUser, errorCode = 'MESSAGE_FORBIDDEN') {
+  const msg = String(messageUser || 'Không đủ quyền đọc/sửa tin nhắn.').trim();
+  return sendServiceError(res, 403, {
+    errorCode,
+    messageUser: msg,
+    message: msg,
+  });
+}
+
+function chatCatchError(res, error, fallbackStatus = 500, fallbackMessage = 'Hệ thống tạm thời gặp sự cố.', fallbackCode = 'CHAT_INTERNAL_ERROR') {
+  if (String(error?.message || '') === 'Unauthorized') {
+    return chatForbidden(res, 'Không đủ quyền thực hiện thao tác này.');
+  }
+  return sendErrorFromCatch(res, error, fallbackStatus, fallbackMessage, fallbackCode);
+}
+
+function resolveParticipantId(value) {
+  if (value == null || value === '') return '';
+  if (typeof value === 'object' && value._id != null) return String(value._id).trim();
+  return String(value).trim();
+}
+
+async function assertCanAccessMessage(message, userId, req) {
+  const uid = String(userId || '').trim();
+  if (!uid || !message) {
+    const err = new Error('Unauthorized');
+    err.statusCode = 401;
+    throw err;
+  }
+  const senderId = resolveParticipantId(message.senderId);
+  const receiverId = resolveParticipantId(message.receiverId);
+  if (senderId === uid || receiverId === uid) {
+    if (
+      message.roomId &&
+      isContextCallEnabled() &&
+      !isContextVisibleToRoom() &&
+      isProjectIntersectionVisibility(message.visibility)
+    ) {
+      const ok = await hasActiveProjectMembership(
+        uid,
+        String(message.organizationId || ''),
+        message.visibility.projectId
+      );
+      if (!ok) {
+        const hide = new Error('Forbidden');
+        hide.statusCode = 403;
+        throw hide;
+      }
+    }
+    return true;
+  }
+  if (message.organizationId && message.roomId) {
+    const orgId = String(message.organizationId);
+    const { matrix } = await fetchAccessibleChannelPermissionMatrix(orgId, req);
+    const perms = matrix[String(message.roomId)] || {};
+    if (Boolean(perms.canRead)) {
+      if (
+        isContextCallEnabled() &&
+        !isContextVisibleToRoom() &&
+        isProjectIntersectionVisibility(message.visibility)
+      ) {
+        const ok = await hasActiveProjectMembership(
+          uid,
+          String(message.organizationId),
+          message.visibility.projectId
+        );
+        if (!ok) {
+          const hide = new Error('Forbidden');
+          hide.statusCode = 403;
+          throw hide;
+        }
+      }
+      return true;
+    }
+  }
+  const err = new Error('Forbidden');
+  err.statusCode = 403;
+  throw err;
+}
+
+/** Realtime DM: gửi cùng payload tới sender + receiver (phòng user:{id}). */
+async function emitDmToParticipants(eventName, message, extra = {}) {
+  if (!eventName || !message) return;
+  const senderId = resolveParticipantId(message.senderId);
+  const receiverId = resolveParticipantId(message.receiverId);
+  if (!senderId || !receiverId) return;
+
+  const payload =
+    extra && typeof extra === 'object' && Object.keys(extra).length > 0
+      ? { ...message, ...extra }
+      : message;
+
+  await emitRealtimeEvent({
+    event: eventName,
+    userIds: [senderId, receiverId],
+    payload,
+  });
+}
 
 /** Header gọi organization-service: tin cậy gateway (giống proxy) hoặc Bearer để /auth/me. */
 function headersForOrganizationForward(req) {
@@ -43,68 +194,23 @@ function headersForOrganizationForward(req) {
   return headers;
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Chỉ retry lỗi tạm (mạng / 5xx org); không retry 401/403/404. */
-function shouldRetryAccessibleChannelFetch(err, attempt, maxAttempts) {
-  if (attempt >= maxAttempts) return false;
-  const st = err.response?.status;
-  if (st === 401 || st === 403 || st === 404) return false;
-  if (st >= 500) return true;
-  if (!err.response) return true;
-  const c = err.code;
-  return (
-    c === 'ECONNREFUSED' ||
-    c === 'ENOTFOUND' ||
-    c === 'ETIMEDOUT' ||
-    c === 'ECONNRESET' ||
-    String(err.message || '').toLowerCase().includes('timeout')
-  );
-}
-
 async function fetchAccessibleChannelIds(orgId, req) {
-  const base = (process.env.ORGANIZATION_SERVICE_URL || 'http://organization-service:3013').replace(
-    /\/$/,
-    ''
-  );
-  const url = `${base}/api/organizations/${orgId}/accessible-channel-ids`;
-  const timeoutMs = Number(process.env.ORG_ACCESSIBLE_CHANNELS_TIMEOUT_MS || 12000);
-  const maxAttempts = Math.max(1, Math.min(5, Number(process.env.ORG_ACCESSIBLE_CHANNELS_RETRY_ATTEMPTS || 3)));
-  let lastErr;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      const { data } = await axios.get(url, {
-        headers: headersForOrganizationForward(req),
-        timeout: timeoutMs,
-      });
-      const ids = data?.data?.channelIds;
-      if (!Array.isArray(ids)) {
-        // eslint-disable-next-line no-console
-        console.warn('[fetchAccessibleChannelIds] response không có channelIds[], coi như rỗng', {
-          orgId,
-          attempt,
-        });
-        return [];
-      }
-      return ids.map(String);
-    } catch (e) {
-      lastErr = e;
-      if (shouldRetryAccessibleChannelFetch(e, attempt, maxAttempts)) {
-        // eslint-disable-next-line no-console
-        console.warn(
-          `[fetchAccessibleChannelIds] lần ${attempt}/${maxAttempts} lỗi, thử lại:`,
-          e.response?.status,
-          e.code
-        );
-        await sleep(350 * attempt);
-        continue;
-      }
-      throw e;
-    }
+  const access = await resolveOrgChannelAccess(orgId, req);
+  return access.channelIds;
+}
+
+/** ACL đã resolve ở org-service (documents-overview S2S) — tránh gọi lại accessible-channel-ids. */
+function parseTrustedAllowedRoomIds(q, req) {
+  if (!isTrustedGatewayForward(req)) return null;
+  if (String(req.headers['x-vh-org-documents-internal'] || '').trim() !== '1') {
+    return null;
   }
-  throw lastErr;
+  const raw = q.allowedRoomIds ?? q.channelIds;
+  if (raw == null || raw === '') return [];
+  return String(raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 class MessageController {
@@ -139,10 +245,7 @@ class MessageController {
         data: result,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -154,11 +257,51 @@ class MessageController {
       const { messageId } = req.params;
       const message = await messageService.getMessageById(messageId);
       if (!message) {
-        return res.status(404).json({ success: false, message: 'Message not found' });
+        return chatMessageNotFound(res);
       }
       return res.json({ success: true, data: message });
     } catch (error) {
-      res.status(500).json({ success: false, message: error.message });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
+    }
+  }
+
+  /**
+   * Nội bộ: ghi log cuộc gọi 1-1 đã kết thúc (voice-service).
+   */
+  async createCallLogInternal(req, res) {
+    try {
+      const { callerId, calleeId, media, durationSec } = req.body || {};
+      if (!callerId || !calleeId) {
+        return res.status(400).json({
+          success: false,
+          message: 'callerId and calleeId are required',
+        });
+      }
+
+      const message = await messageService.createCallLogMessage({
+        callerId,
+        calleeId,
+        media,
+        durationSec,
+      });
+      const data = (await attachSignedReadUrlToMessage(message)) || message;
+
+      await Promise.all([
+        emitRealtimeEvent({
+          event: 'friend:new_message',
+          userId: String(calleeId),
+          payload: data,
+        }),
+        emitRealtimeEvent({
+          event: 'friend:sent',
+          userId: String(callerId),
+          payload: data,
+        }),
+      ]);
+
+      return res.status(201).json({ success: true, data });
+    } catch (error) {
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -174,16 +317,16 @@ class MessageController {
       }
       const updated = await messageService.promoteFileForTask(messageId, taskId);
       if (!updated) {
-        return res.status(404).json({ success: false, message: 'Message not found' });
+        return chatMessageNotFound(res);
       }
       res.json({ success: true, data: updated });
     } catch (error) {
-      res.status(500).json({ success: false, message: error.message });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
   /**
-   * Nội bộ: tạo signed read URL từ storagePath (ai-task-worker, task-service, ...).
+   * Nội bộ: tạo signed read URL từ storagePath (S2S callers, ví dụ project-service).
    * Bảo vệ bằng header x-internal-token (CHAT_INTERNAL_TOKEN).
    */
   async getSignedReadUrlInternal(req, res) {
@@ -198,11 +341,19 @@ class MessageController {
       if (!storagePath) {
         return res.status(400).json({ success: false, message: 'storagePath is required' });
       }
+      const allowedPrefixes = ['temp/', 'tasks/', 'chat/', 'dm/'];
+      const normalizedPath = storagePath.replace(/^\/+/, '');
+      if (!allowedPrefixes.some((p) => normalizedPath.startsWith(p))) {
+        return chatForbidden(res, 'storagePath not allowed', 'MESSAGE_FORBIDDEN');
+      }
+      if (normalizedPath.includes('..')) {
+        return res.status(400).json({ success: false, message: 'Invalid storagePath' });
+      }
       const ttlMs = Number(req.query?.ttlMs || 10 * 60 * 1000);
-      const { url } = await firebaseStorage.getSignedReadUrl(storagePath, ttlMs);
+      const { url } = await firebaseStorage.getSignedReadUrl(normalizedPath, ttlMs);
       return res.json({ success: true, data: { url } });
     } catch (error) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -273,39 +424,274 @@ class MessageController {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
+    }
+  }
+
+  /** Upload file qua server (Admin SDK) — tránh browser PUT signed URL bị 403 CORS/GCS. */
+  async uploadStorageObject(req, res) {
+    try {
+      if (!firebaseStorage.isEnabled() && !objectStorage.isEnabled()) {
+        return res.status(503).json({
+          success: false,
+          message: 'File storage is not configured on server',
+          messageUser: 'Kho lưu trữ file chưa được cấu hình trên server.',
+        });
+      }
+
+      const userId = req.user?.id || req.user?._id;
+      const fileNameRaw =
+        req.headers['x-file-name'] || req.headers['x-filename'] || '';
+      let fileName = String(fileNameRaw || '').trim();
+      try {
+        fileName = decodeURIComponent(fileName);
+      } catch {
+        /* giữ nguyên nếu không encode */
+      }
+      const mimeType = String(
+        req.headers['x-mime-type'] || req.headers['content-type'] || ''
+      )
+        .split(';')[0]
+        .trim();
+      const retentionContext = String(req.headers['x-retention-context'] || 'org_room').trim();
+      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || []);
+      const size = body.length;
+
+      if (!fileName || !mimeType || size <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'X-File-Name, X-Mime-Type and non-empty body are required',
+        });
+      }
+
+      if (!['dm', 'org_room', 'meeting'].includes(retentionContext)) {
+        return res.status(400).json({
+          success: false,
+          message: 'retentionContext must be dm | org_room | meeting',
+        });
+      }
+
+      if (size > MAX_UPLOAD_BYTES) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid size (max ${MAX_UPLOAD_BYTES} bytes)`,
+        });
+      }
+
+      if (!isMimeAllowed(mimeType)) {
+        return res.status(400).json({
+          success: false,
+          message: 'MIME type not allowed',
+        });
+      }
+
+      const safe = firebaseStorage.sanitizeFileName(fileName);
+      const storagePath = `temp/${String(userId)}/${randomUUID()}_${safe}`;
+
+      const { storageBackend } = await uploadBuffer(storagePath, body, mimeType);
+
+      const fileExpiresAt = new Date(Date.now() + ttlMsForRetentionContext(retentionContext));
+
+      res.json({
+        success: true,
+        data: {
+          storagePath,
+          storageBackend,
+          bucket:
+            storageBackend === 'minio'
+              ? objectStorage.getBucket()
+              : process.env.FIREBASE_STORAGE_BUCKET,
+          fileExpiresAt: fileExpiresAt.toISOString(),
+          retentionContext,
+          mimeType,
+          size,
+        },
       });
+    } catch (error) {
+      if (isFirebaseBillingOrPermissionError(error) && !objectStorage.isEnabled()) {
+        return sendServiceError(res, 503, {
+          errorCode: 'CHAT_STORAGE_UNAVAILABLE',
+          messageUser:
+            'Kho lưu trữ Firebase tạm ngưng. Bật MinIO dev hoặc kích hoạt lại billing Firebase.',
+          message: error.message,
+        });
+      }
+      if (Number(error?.statusCode) === 503 && error?.messageUser) {
+        return sendServiceError(res, 503, {
+          errorCode: 'CHAT_STORAGE_UNAVAILABLE',
+          messageUser: error.messageUser,
+          message: error.message,
+        });
+      }
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
+    }
+  }
+
+  /** Tải object storage (MinIO/Firebase) qua same-origin — JWT + ACL tin nhắn. */
+  async downloadStorageObject(req, res) {
+    try {
+      const userId = requireUserId(res, req);
+      if (!userId) return;
+
+      const storagePath = String(req.query?.storagePath || '').trim();
+      if (!storagePath) {
+        return res.status(400).json({ success: false, message: 'storagePath is required' });
+      }
+
+      assertAllowedStoragePath(storagePath);
+
+      const linkedMessage = await Message.findOne({ 'fileMeta.storagePath': storagePath })
+        .select('senderId receiverId roomId organizationId visibility fileMeta')
+        .lean();
+
+      let canAccessLinked = false;
+      if (linkedMessage) {
+        try {
+          await assertCanAccessMessage(linkedMessage, userId, req);
+          canAccessLinked = true;
+        } catch (accessErr) {
+          if (Number(accessErr?.statusCode) === 403 || Number(accessErr?.statusCode) === 401) {
+            return chatForbidden(res, 'Không đủ quyền tải tệp này.');
+          }
+          throw accessErr;
+        }
+      }
+
+      const decision = decideStorageRead({
+        storagePath,
+        userId,
+        linkedMessage,
+        canAccessLinked,
+        strict: isStorageReadStrict(),
+      });
+      if (decision === STORAGE_READ.DENY) {
+        return chatForbidden(res, 'Không đủ quyền tải tệp này.');
+      }
+
+      const { stream, fileName } = await openStorageObjectReadStream(storagePath);
+      const safeName = firebaseStorage.sanitizeFileName(fileName);
+      const mimeBase =
+        String(req.query?.mimeType || '').split(';')[0].trim() ||
+        guessContentTypeFromFileName(fileName).split(';')[0].trim();
+      const contentType = withUtf8ContentType(mimeBase);
+      const headers = buildDownloadHeaders({
+        mimeType: mimeBase,
+        fileName: safeName,
+        contentType,
+      });
+      for (const [key, value] of Object.entries(headers)) {
+        res.setHeader(key, value);
+      }
+      stream.on('error', (err) => {
+        if (!res.headersSent) {
+          sendErrorFromCatch(res, err, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
+        } else {
+          res.end();
+        }
+      });
+      stream.pipe(res);
+    } catch (error) {
+      if (isFirebaseBillingOrPermissionError(error)) {
+        return sendServiceError(res, 503, {
+          errorCode: 'CHAT_STORAGE_UNAVAILABLE',
+          messageUser:
+            error.messageUser ||
+            'Kho lưu trữ tạm thời không đọc được file này. Thử tải lên lại hoặc kiểm tra MinIO/Firebase.',
+          message: error.message,
+        });
+      }
+      const status = Number(error?.statusCode) || 500;
+      if (status === 404) {
+        return sendServiceError(res, 404, {
+          errorCode: 'MESSAGE_NOT_FOUND',
+          messageUser: 'Không tìm thấy tệp đính kèm.',
+          message: error.message,
+        });
+      }
+      if (status === 503) {
+        return sendServiceError(res, 503, {
+          errorCode: error.errorCode || 'CHAT_STORAGE_UNAVAILABLE',
+          messageUser:
+            error.messageUser ||
+            'Kho lưu trữ tạm thời không khả dụng. Vui lòng thử lại sau.',
+          message: error.message,
+        });
+      }
+      if (status === 403) {
+        return chatForbidden(res, error.message, error.errorCode || 'MESSAGE_FORBIDDEN');
+      }
+      if (status === 400) {
+        return res.status(400).json({ success: false, message: error.message });
+      }
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
   // Tạo tin nhắn mới
   async createMessage(req, res) {
     try {
-      const { content, receiverId, roomId, messageType, organizationId, fileMeta, replyToMessageId } =
-        req.body;
+      const {
+        content,
+        receiverId,
+        roomId,
+        messageType,
+        organizationId,
+        fileMeta,
+        replyToMessageId,
+        visibility,
+        refs,
+        mentionedUserIds,
+      } = req.body;
       const senderId = req.user?.id || req.user?._id;
+      const parsedVisibility = isContextCallEnabled() ? parseVisibility(visibility) : null;
+      const parsedRefs = parseMessageRefs(refs);
+      if (parsedRefs.error) {
+        return res.status(400).json({
+          success: false,
+          message: parsedRefs.error,
+          code: 'CONTEXT_REF_INVALID',
+        });
+      }
+      const firstRef = parsedRefs.refs[0] || null;
+      const resolvedContent =
+        String(content || '').trim() ||
+        (firstRef ? String(firstRef.label || 'Context').trim() : '') ||
+        (parsedVisibility ? String(parsedVisibility.projectName || 'Context').trim() : '');
 
-      if (!content || (!receiverId && !roomId)) {
+      if (!resolvedContent || (!receiverId && !roomId)) {
         return res.status(400).json({
           success: false,
           message: 'Content and receiverId or roomId are required',
         });
       }
 
+      if ((parsedVisibility || firstRef) && receiverId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Context call is only supported on organization channels',
+          code: 'CONTEXT_CALL_ROOM_ONLY',
+        });
+      }
+
       const messageData = {
         senderId,
-        content,
+        content: resolvedContent,
         messageType: messageType || 'text',
         organizationId,
       };
+      if (parsedVisibility) {
+        messageData.visibility = parsedVisibility;
+      }
+      if (parsedRefs.refs.length) {
+        messageData.refs = parsedRefs.refs;
+      }
 
       if (receiverId) {
         messageData.receiverId = receiverId;
         try {
           await assertDmCanSend({
             peerId: receiverId,
+            senderId,
             authorizationHeader: req.headers?.authorization,
           });
         } catch (dmErr) {
@@ -317,14 +703,49 @@ class MessageController {
       }
 
       if (roomId) {
+        // D6: roomId luôn kèm organizationId + membership write
+        if (!organizationId) {
+          return res.status(400).json({
+            success: false,
+            message: 'organizationId is required when roomId is provided',
+            code: 'ORG_ID_REQUIRED_FOR_ROOM',
+          });
+        }
         messageData.roomId = roomId;
-        if (organizationId) {
-          try {
-            await assertCanWriteInOrgChannel(organizationId, roomId, req);
-          } catch (permErr) {
-            return res.status(permErr.statusCode || 403).json({
+        try {
+          await assertCanWriteInOrgChannel(organizationId, roomId, req);
+        } catch (permErr) {
+          return res.status(permErr.statusCode || 403).json({
+            success: false,
+            message: permErr.message || 'Bạn không có quyền chat trong kênh này',
+            code: 'ORG_CHANNEL_FORBIDDEN',
+          });
+        }
+        if (parsedVisibility) {
+          const memberOk = await hasActiveProjectMembership(
+            senderId,
+            organizationId,
+            parsedVisibility.projectId
+          );
+          if (!memberOk) {
+            return res.status(403).json({
               success: false,
-              message: permErr.message || 'Bạn không có quyền chat trong kênh này',
+              message: 'Bạn không phải thành viên dự án này',
+              code: 'CONTEXT_CALL_NOT_PROJECT_MEMBER',
+            });
+          }
+        }
+        if (firstRef) {
+          const memberOk = await hasActiveProjectMembership(
+            senderId,
+            organizationId,
+            firstRef.projectId
+          );
+          if (!memberOk) {
+            return res.status(403).json({
+              success: false,
+              message: 'Bạn không phải thành viên dự án này',
+              code: 'CONTEXT_REF_NOT_PROJECT_MEMBER',
             });
           }
         }
@@ -336,6 +757,14 @@ class MessageController {
           return res.status(400).json({
             success: false,
             message: 'Invalid reply target',
+          });
+        }
+        try {
+          await assertCanAccessMessage(parent, senderId, req);
+        } catch (accessErr) {
+          return res.status(accessErr.statusCode || 403).json({
+            success: false,
+            message: accessErr.message || 'Invalid reply target',
           });
         }
         if (roomId) {
@@ -390,9 +819,21 @@ class MessageController {
             message: 'Invalid retentionContext',
           });
         }
+        const minioOn = Boolean(
+          process.env.MINIO_ENDPOINT &&
+            process.env.MINIO_ACCESS_KEY &&
+            process.env.MINIO_SECRET_KEY &&
+            process.env.MINIO_BUCKET
+        );
+        const uploadMode = String(process.env.CHAT_UPLOAD_STORAGE || 'auto')
+          .trim()
+          .toLowerCase();
+        const preferMinio = uploadMode === 'minio' || (uploadMode === 'auto' && minioOn);
         messageData.fileMeta = {
           storagePath: sp,
-          storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
+          storageBucket: preferMinio
+            ? process.env.MINIO_BUCKET
+            : process.env.FIREBASE_STORAGE_BUCKET || process.env.MINIO_BUCKET,
           originalName: fileMeta.originalName || '',
           mimeType: fileMeta.mimeType || '',
           byteSize: fileMeta.byteSize,
@@ -404,8 +845,16 @@ class MessageController {
       }
 
       const message = await messageService.createMessage(messageData);
-      const payloadMessage =
-        (await attachSignedReadUrlToMessage(message)) || message;
+      let payloadMessage = message;
+      try {
+        payloadMessage = (await attachSignedReadUrlToMessage(message)) || message;
+      } catch (attachErr) {
+        console.warn(
+          '[createMessage] attachSignedReadUrl skipped:',
+          attachErr?.message || attachErr
+        );
+        payloadMessage = message;
+      }
 
       if (receiverId) {
         await Promise.all([
@@ -420,14 +869,36 @@ class MessageController {
             payload: payloadMessage,
           }),
         ]);
+        maybeNotifyDmReceived(payloadMessage).catch(() => null);
       }
 
       if (roomId) {
-        await emitRealtimeEvent({
-          event: 'room:new_message',
-          roomId: String(roomId),
-          payload: payloadMessage,
-        });
+        const hideFromNonMembers =
+          isProjectIntersectionVisibility(payloadMessage.visibility) && !isContextVisibleToRoom();
+        if (hideFromNonMembers) {
+          const audience = await listContextCallAudienceUserIds({
+            organizationId,
+            roomId,
+            projectId: payloadMessage.visibility.projectId,
+          });
+          const userIds = [...new Set([...audience, String(senderId)])];
+          await emitRealtimeEvent({
+            event: 'room:new_message',
+            userIds,
+            payload: payloadMessage,
+          });
+        } else {
+          await emitRealtimeEvent({
+            event: 'room:new_message',
+            roomId: String(roomId),
+            payload: payloadMessage,
+          });
+        }
+        maybeNotifyCrossTeamContext({ message: payloadMessage }).catch(() => null);
+        maybeNotifyProjectMentions({
+          message: payloadMessage,
+          mentionedUserIds,
+        }).catch(() => null);
       }
 
       res.status(201).json({
@@ -435,10 +906,12 @@ class MessageController {
         data: payloadMessage,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      console.error(
+        '[createMessage] failed:',
+        error?.message || error,
+        error?.stack ? String(error.stack).slice(0, 500) : ''
+      );
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -449,11 +922,26 @@ class MessageController {
     try {
       const userId = req.user?.id || req.user?._id;
       if (!userId) {
-        return res.status(401).json({ success: false, message: 'Unauthorized' });
+        return chatUnauthorized(res);
       }
 
       const limit = Math.min(parseInt(req.query.limit, 10) || 30, 100);
-      const messages = await messageService.findUnreadOrgRoomMessages(userId, limit);
+      const UserOrgChannelAccess = require('../models/UserOrgChannelAccess');
+      const accessRows = await UserOrgChannelAccess.find({ userId: String(userId) })
+        .select('channelIds')
+        .lean();
+      const allowedRoomIds = [
+        ...new Set(
+          accessRows.flatMap((row) =>
+            Array.isArray(row.channelIds) ? row.channelIds.map(String) : []
+          )
+        ),
+      ];
+      const messages = await messageService.findUnreadOrgRoomMessages(
+        userId,
+        limit,
+        allowedRoomIds
+      );
       const enriched = await attachSignedReadUrlsToMessages(messages);
 
       res.json({
@@ -461,10 +949,7 @@ class MessageController {
         data: { messages: enriched },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -475,7 +960,7 @@ class MessageController {
     try {
       const userId = req.user?.id || req.user?._id;
       if (!userId) {
-        return res.status(401).json({ success: false, message: 'Unauthorized' });
+        return chatUnauthorized(res);
       }
 
       const now = new Date();
@@ -516,25 +1001,24 @@ class MessageController {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
   // Lấy tin nhắn theo ID
   async getMessageById(req, res) {
     try {
-      const { messageId } = req.params;
+      const messageId = requireObjectId(res, req.params.messageId, 'messageId');
+      if (!messageId) return;
+      const userId = requireUserId(res, req);
+      if (!userId) return;
       const message = await messageService.getMessageById(messageId);
 
       if (!message) {
-        return res.status(404).json({
-          success: false,
-          message: 'Message not found',
-        });
+        return chatMessageNotFound(res);
       }
+
+      await assertCanAccessMessage(message, userId, req);
 
       const data = (await attachSignedReadUrlToMessage(message)) || message;
 
@@ -543,10 +1027,7 @@ class MessageController {
         data,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -572,10 +1053,7 @@ class MessageController {
         data: { ...result, messages },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -591,16 +1069,21 @@ class MessageController {
         });
       }
       let allowedRoomIds;
+      const preResolved = parseTrustedAllowedRoomIds(q, req);
       try {
-        allowedRoomIds = await fetchAccessibleChannelIds(organizationId, req);
+        allowedRoomIds =
+          preResolved !== null
+            ? preResolved
+            : await fetchAccessibleChannelIds(organizationId, req);
       } catch (e) {
-        const upstream = e.response?.status;
+        const upstream = e.response?.status || e.statusCode;
         const body = e.response?.data || {};
         const upstreamMsg =
           (typeof body === 'string' && body) ||
           body.message ||
           body.error ||
           (body.status === 'fail' && body.message) ||
+          e.message ||
           '';
         // eslint-disable-next-line no-console
         console.error(
@@ -609,18 +1092,27 @@ class MessageController {
           e.code,
           e.message
         );
-        if (upstream === 401) {
-          return res.status(401).json({
+        if (e.code === 'ORG_SERVICE_CIRCUIT_OPEN' || upstream === 503) {
+          return res.status(503).json({
             success: false,
-            code: 'ORG_CHANNEL_AUTH_REQUIRED',
+            code: e.code || 'ORG_SERVICE_CIRCUIT_OPEN',
+            message: upstreamMsg || 'Organization service temporarily unavailable',
+          });
+        }
+        if (upstream === 401) {
+          return sendServiceError(res, 401, {
+            errorCode: 'ORG_CHANNEL_AUTH_REQUIRED',
+            messageUser: upstreamMsg || 'Unauthorized',
             message: upstreamMsg || 'Unauthorized',
+            extra: { code: 'ORG_CHANNEL_AUTH_REQUIRED' },
           });
         }
         if (upstream === 403) {
-          return res.status(403).json({
-            success: false,
-            code: 'ORG_CHANNEL_ACCESS_DENIED',
+          return sendServiceError(res, 403, {
+            errorCode: 'ORG_CHANNEL_ACCESS_DENIED',
+            messageUser: upstreamMsg || 'Access denied',
             message: upstreamMsg || 'Access denied',
+            extra: { code: 'ORG_CHANNEL_ACCESS_DENIED' },
           });
         }
         if (upstream >= 500) {
@@ -662,10 +1154,7 @@ class MessageController {
       }
       const roomId = q.roomId || null;
       if (roomId && !allowedRoomIds.includes(String(roomId))) {
-        return res.status(403).json({
-          success: false,
-          message: 'Cannot search in this channel',
-        });
+        return chatForbidden(res, 'Cannot search in this channel');
       }
       const result = await messageService.searchOrgMessages({
         organizationId,
@@ -682,6 +1171,9 @@ class MessageController {
         mentionText: q.mentionText || null,
         page: parseInt(q.page, 10) || 1,
         limit: parseInt(q.limit, 10) || 20,
+        pageToken: q.pageToken || null,
+        fields: q.fields || 'summary',
+        viewerUserId: req.user?.id || req.user?._id || null,
       });
       const messages = await attachSignedReadUrlsToMessages(result.messages || []);
       res.json({
@@ -689,10 +1181,7 @@ class MessageController {
         data: { ...result, messages },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -707,18 +1196,32 @@ class MessageController {
         organizationId,
         page,
         limit,
+        pageToken,
+        fields,
         markConversationRead,
+        markRoomRead,
+        includeReadCursors,
+        lastReadMessageId,
         unreadByPeer,
+        lastByPeer,
         search,
       } = q;
       const searchQ = q.q;
 
       if (String(unreadByPeer || '') === '1') {
         if (!userId) {
-          return res.status(401).json({ success: false, message: 'Unauthorized' });
+          return chatUnauthorized(res);
         }
         const byPeer = await messageService.countUnreadByPeer(userId);
         return res.json({ success: true, data: { byPeer } });
+      }
+
+      if (String(lastByPeer || '') === '1') {
+        if (!userId) {
+          return chatUnauthorized(res);
+        }
+        const result = await messageService.listLastDmByPeer(userId);
+        return res.json({ success: true, data: result });
       }
 
       if (
@@ -727,12 +1230,14 @@ class MessageController {
         String(searchQ || '').trim().length >= 1
       ) {
         if (!userId) {
-          return res.status(401).json({ success: false, message: 'Unauthorized' });
+          return chatUnauthorized(res);
         }
         const result = await messageService.searchDmMessages(userId, receiverId, {
           q: searchQ || '',
           page: parseInt(page, 10) || 1,
           limit: parseInt(limit, 10) || 30,
+          pageToken: pageToken || null,
+          fields: fields || 'summary',
         });
         const messages = await attachSignedReadUrlsToMessages(result.messages || []);
         return res.json({
@@ -743,7 +1248,7 @@ class MessageController {
 
       if (receiverId && (String(markConversationRead || '') === '1' || markConversationRead === true)) {
         if (!userId) {
-          return res.status(401).json({ success: false, message: 'Unauthorized' });
+          return chatUnauthorized(res);
         }
         const result = await messageService.markConversationAsRead(userId, receiverId);
         if (result.modifiedCount > 0) {
@@ -755,6 +1260,49 @@ class MessageController {
               readerId: String(userId),
               readAt: result.readAt,
               lastReadMessageId: result.lastReadMessageId,
+            },
+          });
+        }
+        return res.json({ success: true, data: result });
+      }
+
+      // Receipts kênh: watermark RoomReadCursor (không route mới).
+      if (roomId && (String(markRoomRead || '') === '1' || markRoomRead === true)) {
+        if (!userId) {
+          return chatUnauthorized(res);
+        }
+        if (!organizationId) {
+          return res.status(400).json({
+            success: false,
+            message: 'organizationId is required when roomId is provided',
+            code: 'ORG_ID_REQUIRED_FOR_ROOM',
+          });
+        }
+        try {
+          await assertCanReadInOrgChannel(organizationId, roomId, req);
+        } catch (permErr) {
+          return res.status(permErr.statusCode || 403).json({
+            success: false,
+            message: permErr.message || 'Bạn không có quyền đọc kênh này',
+            code: 'ORG_CHANNEL_FORBIDDEN',
+          });
+        }
+        const roomReadCursorService = require('../services/roomReadCursor.service');
+        const result = await roomReadCursorService.markRoomReadUpTo({
+          roomId,
+          userId,
+          lastReadMessageId: lastReadMessageId || null,
+        });
+        if (result.advanced) {
+          await emitRealtimeEvent({
+            event: 'room:read_up_to',
+            roomId: String(roomId),
+            payload: {
+              roomId: String(roomId),
+              organizationId: String(organizationId),
+              readerId: String(userId),
+              lastReadMessageId: result.lastReadMessageId,
+              readAt: result.readAt,
             },
           });
         }
@@ -807,15 +1355,22 @@ class MessageController {
           ];
         }
       } else if (roomId) {
-        if (organizationId) {
-          const { matrix } = await fetchAccessibleChannelPermissionMatrix(organizationId, req);
-          const perms = matrix[String(roomId)] || {};
-          if (!Boolean(perms.canRead)) {
-            return res.status(403).json({
-              success: false,
-              message: 'Bạn không có quyền đọc kênh này',
-            });
-          }
+        // D6: không cho list theo roomId trần (IDOR)
+        if (!organizationId) {
+          return res.status(400).json({
+            success: false,
+            message: 'organizationId is required when roomId is provided',
+            code: 'ORG_ID_REQUIRED_FOR_ROOM',
+          });
+        }
+        try {
+          await assertCanReadInOrgChannel(organizationId, roomId, req);
+        } catch (permErr) {
+          return res.status(permErr.statusCode || 403).json({
+            success: false,
+            message: permErr.message || 'Bạn không có quyền đọc kênh này',
+            code: 'ORG_CHANNEL_FORBIDDEN',
+          });
         }
         filter.roomId = roomId;
       } else {
@@ -830,8 +1385,12 @@ class MessageController {
       }
 
       const options = {
-        page: parseInt(page) || 1,
-        limit: parseInt(limit) || 50,
+        page: parseInt(page, 10) || 1,
+        limit: parseInt(limit, 10) || 50,
+        pageToken: pageToken ? String(pageToken).trim() : null,
+        fields: fields === 'full' ? 'full' : 'summary',
+        viewerUserId: userId,
+        viewerOrganizationId: organizationId || null,
       };
 
       if (receiverId && userId) {
@@ -843,15 +1402,25 @@ class MessageController {
       const result = await messageService.getMessages(filter, options);
       const messages = await attachSignedReadUrlsToMessages(result.messages || []);
 
+      let readCursors = undefined;
+      if (
+        roomId &&
+        (String(includeReadCursors || '') === '1' || includeReadCursors === true)
+      ) {
+        const roomReadCursorService = require('../services/roomReadCursor.service');
+        readCursors = await roomReadCursorService.listCursorsForRoom(roomId);
+      }
+
       res.json({
         success: true,
-        data: { ...result, messages },
+        data: {
+          ...result,
+          messages,
+          ...(readCursors ? { readCursors } : {}),
+        },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -861,13 +1430,19 @@ class MessageController {
       const { messageId } = req.params;
       const userId = req.user?.id || req.user?._id;
 
+      const existing = await messageService.getMessageById(messageId);
+      if (!existing) {
+        return chatMessageNotFound(res);
+      }
+      const receiverId = resolveParticipantId(existing.receiverId);
+      if (receiverId && receiverId !== String(userId)) {
+        return chatForbidden(res, 'Only the receiver can mark this message as read');
+      }
+
       const message = await messageService.markAsRead(messageId, userId);
 
       if (!message) {
-        return res.status(404).json({
-          success: false,
-          message: 'Message not found',
-        });
+        return chatMessageNotFound(res);
       }
 
       const data = (await attachSignedReadUrlToMessage(message)) || message;
@@ -877,11 +1452,7 @@ class MessageController {
         data,
       });
     } catch (error) {
-      const status = error.message === 'Unauthorized' ? 403 : 500;
-      res.status(status).json({
-        success: false,
-        message: error.message,
-      });
+      return chatCatchError(res, error);
     }
   }
 
@@ -917,10 +1488,7 @@ class MessageController {
         data: result,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -929,15 +1497,12 @@ class MessageController {
     try {
       const userId = req.user?.id || req.user?._id;
       if (!userId) {
-        return res.status(401).json({ success: false, message: 'Unauthorized' });
+        return chatUnauthorized(res);
       }
       const byPeer = await messageService.countUnreadByPeer(userId);
       res.json({ success: true, data: { byPeer } });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -947,18 +1512,31 @@ class MessageController {
       const { emoji } = req.body || {};
       const userId = req.user?.id || req.user?._id;
 
+      const existing = await messageService.getMessageById(messageId);
+      if (!existing || existing.isDeleted || existing.isRecalled) {
+        return chatMessageNotFound(res);
+      }
+      await assertCanAccessMessage(existing, userId, req);
+
       const message = await messageService.addReaction(messageId, userId, emoji);
       if (!message) {
-        return res.status(404).json({ success: false, message: 'Message not found' });
+        return chatMessageNotFound(res);
       }
 
       const data = (await attachSignedReadUrlToMessage(message)) || message;
-      await emitDmToParticipants('friend:message_reaction', data);
+      if (data?.roomId) {
+        await emitRealtimeEvent({
+          event: 'room:message_reaction',
+          roomId: String(data.roomId),
+          payload: data,
+        });
+      } else {
+        await emitDmToParticipants('friend:message_reaction', data);
+      }
 
       res.json({ success: true, data });
     } catch (error) {
-      const status = error.message === 'Unauthorized' ? 403 : 500;
-      res.status(status).json({ success: false, message: error.message });
+      return chatCatchError(res, error);
     }
   }
 
@@ -967,30 +1545,77 @@ class MessageController {
       const { messageId, emoji } = req.params;
       const userId = req.user?.id || req.user?._id;
 
+      const existing = await messageService.getMessageById(messageId);
+      if (!existing) {
+        return chatMessageNotFound(res);
+      }
+      await assertCanAccessMessage(existing, userId, req);
+
       const message = await messageService.removeReaction(
         messageId,
         userId,
         decodeURIComponent(emoji || '')
       );
       if (!message) {
-        return res.status(404).json({ success: false, message: 'Message not found' });
+        return chatMessageNotFound(res);
       }
 
       const data = (await attachSignedReadUrlToMessage(message)) || message;
-      await emitDmToParticipants('friend:message_reaction', data);
+      if (data?.roomId) {
+        await emitRealtimeEvent({
+          event: 'room:message_reaction',
+          roomId: String(data.roomId),
+          payload: data,
+        });
+      } else {
+        await emitDmToParticipants('friend:message_reaction', data);
+      }
 
       res.json({ success: true, data });
     } catch (error) {
-      const status = error.message === 'Unauthorized' ? 403 : 500;
-      res.status(status).json({ success: false, message: error.message });
+      return chatCatchError(res, error);
+    }
+  }
+
+  async votePoll(req, res) {
+    try {
+      const { messageId } = req.params;
+      const optionIds = req.body?.optionIds ?? req.body?.options ?? [];
+      const userId = req.user?.id || req.user?._id;
+
+      const existing = await messageService.getMessageById(messageId);
+      if (!existing || existing.isDeleted || existing.isRecalled) {
+        return chatMessageNotFound(res);
+      }
+      await assertCanAccessMessage(existing, userId, req);
+
+      const message = await messageService.votePoll(messageId, userId, optionIds);
+      if (!message) {
+        return chatMessageNotFound(res);
+      }
+
+      const data = (await attachSignedReadUrlToMessage(message)) || message;
+      if (data?.roomId) {
+        await emitRealtimeEvent({
+          event: 'room:message_updated',
+          roomId: String(data.roomId),
+          payload: data,
+        });
+      }
+
+      res.json({ success: true, data });
+    } catch (error) {
+      return chatCatchError(res, error);
     }
   }
 
   // Xóa tin nhắn
   async deleteMessage(req, res) {
     try {
-      const { messageId } = req.params;
-      const userId = req.user?.id || req.user?._id;
+      const messageId = requireObjectId(res, req.params.messageId, 'messageId');
+      if (!messageId) return;
+      const userId = requireUserId(res, req);
+      if (!userId) return;
 
       const existing = await messageService.getMessageById(messageId);
       if (existing?.organizationId && existing?.roomId) {
@@ -1001,18 +1626,16 @@ class MessageController {
         const perms = matrix[String(existing.roomId)] || {};
         const isSender = String(existing.senderId || '') === String(userId || '');
         if (!isSender && !Boolean(perms.canDelete)) {
-          return res.status(403).json({
-            success: false,
-            message: 'Bạn không có quyền xóa tin nhắn trong kênh này',
-          });
+          return chatForbidden(res, 'Bạn không có quyền xóa tin nhắn trong kênh này');
         }
       }
 
       const message = await messageService.deleteMessage(messageId, userId);
 
       if (!message) {
-        return res.status(404).json({
-          success: false,
+        return sendServiceError(res, 404, {
+          errorCode: 'MESSAGE_NOT_FOUND',
+          messageUser: 'Không tìm thấy tin nhắn hoặc không có quyền.',
           message: 'Message not found or unauthorized',
         });
       }
@@ -1030,24 +1653,8 @@ class MessageController {
           messageId: String(messageId),
         });
       }
-
-      try {
-        if (message?.organizationId) {
-          await publishTaskAiSyncEvent({
-            messageId: String(messageId),
-            organizationId: String(message.organizationId),
-            changeType: 'deleted',
-          });
-        }
-      } catch (e) {
-        // best-effort
-        console.warn('[chat-service] publish task-ai.sync failed:', e.message);
-      }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -1060,8 +1667,9 @@ class MessageController {
       const message = await messageService.recallMessage(messageId, userId);
 
       if (!message) {
-        return res.status(404).json({
-          success: false,
+        return sendServiceError(res, 404, {
+          errorCode: 'MESSAGE_NOT_FOUND',
+          messageUser: 'Không tìm thấy tin nhắn hoặc không có quyền.',
           message: 'Message not found or unauthorized',
         });
       }
@@ -1079,23 +1687,8 @@ class MessageController {
           messageId: String(messageId),
         });
       }
-
-      try {
-        if (message?.organizationId) {
-          await publishTaskAiSyncEvent({
-            messageId: String(messageId),
-            organizationId: String(message.organizationId),
-            changeType: 'recalled',
-          });
-        }
-      } catch (e) {
-        console.warn('[chat-service] publish task-ai.sync failed:', e.message);
-      }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -1116,8 +1709,9 @@ class MessageController {
       const message = await messageService.editMessage(messageId, userId, content.trim());
 
       if (!message) {
-        return res.status(404).json({
-          success: false,
+        return sendServiceError(res, 404, {
+          errorCode: 'MESSAGE_NOT_FOUND',
+          messageUser: 'Không tìm thấy tin nhắn hoặc không có quyền.',
           message: 'Message not found or unauthorized',
         });
       }
@@ -1140,23 +1734,8 @@ class MessageController {
         message: 'Message edited successfully',
         data: payloadMessage,
       });
-
-      try {
-        if (message?.organizationId) {
-          await publishTaskAiSyncEvent({
-            messageId: String(messageId),
-            organizationId: String(message.organizationId),
-            changeType: 'edited',
-          });
-        }
-      } catch (e) {
-        console.warn('[chat-service] publish task-ai.sync failed:', e.message);
-      }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 
@@ -1171,7 +1750,95 @@ class MessageController {
       const result = await Message.deleteMany({ organizationId: oid });
       return res.json({ success: true, deletedCount: result.deletedCount });
     } catch (error) {
-      return res.status(500).json({ success: false, message: error.message });
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
+    }
+  }
+
+  /**
+   * Nội bộ: System Bot đăng tin lên kênh (dept welcome hoặc project #announcement).
+   * Body: { organizationId, roomId, content?, departmentName?, refs?, activityEventId? }
+   */
+  async createSystemChannelMessageInternal(req, res) {
+    try {
+      const { organizationId, roomId, content, departmentName, refs, activityEventId } = req.body || {};
+      const orgId = String(organizationId || '').trim();
+      const channelId = String(roomId || '').trim();
+      if (!orgId || !mongoose.Types.ObjectId.isValid(orgId)) {
+        return res.status(400).json({ success: false, message: 'organizationId is required and must be valid' });
+      }
+      if (!channelId || !mongoose.Types.ObjectId.isValid(channelId)) {
+        return res.status(400).json({ success: false, message: 'roomId is required and must be valid' });
+      }
+
+      const eventKey = String(activityEventId || '').trim().slice(0, 120);
+      if (eventKey) {
+        const existing = await Message.findOne({ activityEventId: eventKey }).lean();
+        if (existing) {
+          const payloadExisting = (await attachSignedReadUrlToMessage(existing)) || existing;
+          return res.status(200).json({ success: true, data: payloadExisting, duplicate: true });
+        }
+      }
+
+      const { parseMessageRefs } = require('../utils/messageRefs');
+      const parsedRefs = parseMessageRefs(refs);
+      if (parsedRefs.error) {
+        return res.status(400).json({ success: false, message: parsedRefs.error });
+      }
+
+      const botId = String(process.env.SYSTEM_BOT_USER_ID || '6a0000000000000000000001').trim();
+      if (!mongoose.Types.ObjectId.isValid(botId)) {
+        return res.status(503).json({
+          success: false,
+          message: 'SYSTEM_BOT_USER_ID is not a valid ObjectId',
+        });
+      }
+
+      const deptLabel = String(departmentName || '').trim();
+      const body =
+        String(content || '').trim() ||
+        (deptLabel
+          ? `Chào mừng đến kênh phòng ban «${deptLabel}». Đây là không gian thông báo và phối hợp nội bộ — giao việc chính thức trên kênh dự án + bảng công việc.`
+          : 'Chào mừng đến kênh phòng ban. Đây là không gian thông báo và phối hợp nội bộ — giao việc chính thức trên kênh dự án + bảng công việc.');
+
+      const createPayload = {
+        senderId: botId,
+        roomId: channelId,
+        organizationId: orgId,
+        content: body,
+        messageType: 'system',
+      };
+      if (parsedRefs.refs.length) {
+        createPayload.refs = parsedRefs.refs;
+      }
+      if (eventKey) {
+        createPayload.activityEventId = eventKey;
+      }
+
+      let message;
+      try {
+        message = await messageService.createMessage(createPayload);
+      } catch (createErr) {
+        // Race on unique activityEventId
+        if (eventKey && /duplicate|E11000/i.test(String(createErr?.message || ''))) {
+          const again = await Message.findOne({ activityEventId: eventKey }).lean();
+          if (again) {
+            const payloadAgain = (await attachSignedReadUrlToMessage(again)) || again;
+            return res.status(200).json({ success: true, data: payloadAgain, duplicate: true });
+          }
+        }
+        throw createErr;
+      }
+      const payloadMessage = (await attachSignedReadUrlToMessage(message)) || message;
+
+      await emitRealtimeEvent({
+        event: 'room:new_message',
+        roomId: channelId,
+        payload: payloadMessage,
+      });
+
+      return res.status(201).json({ success: true, data: payloadMessage });
+    } catch (error) {
+      return sendErrorFromCatch(res, error, 500, 'Hệ thống tạm thời gặp sự cố.', 'CHAT_INTERNAL_ERROR');
     }
   }
 }

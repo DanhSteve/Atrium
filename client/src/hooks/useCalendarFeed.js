@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { taskAPI } from '../services/api/taskAPI';
+import { useQuery } from '@tanstack/react-query';
+import { useAppStrings } from '../locales/appStrings';
+import { resolveApiErrorMessage } from '../utils/resolveApiErrorMessage';
+import { taskAPI, unwrapTaskApiPayload } from '../services/api/taskAPI';
 import { meetingAPI } from '../services/api/meetingAPI';
+import { meetingPlanningAPI } from '../services/api/meetingPlanningAPI';
+import { queryKeys } from '../lib/queryKeys';
+import { STALE_TIME_CALENDAR_MS } from '../lib/queryClient';
 import {
   endOfMonth,
   mapMeetingToCalendarEvent,
   mapTaskToCalendarEvent,
+  mapTasksToWorkCalendarEvents,
   mergeAndSortCalendarEvents,
   startOfMonth,
   toDateKey,
 } from '../utils/calendarUtils';
 
 const LOCAL_STORAGE_LEGACY = 'calendar:events';
-const LOCAL_STORAGE_CUSTOM = 'voicehub:calendar:localCustom';
+const LOCAL_STORAGE_CUSTOM = 'atrium:calendar:localCustom';
 
 function migrateLegacyLocal() {
   try {
@@ -43,16 +50,42 @@ function loadLocalCustomEvents() {
   }
 }
 
+function unwrapMeetingsPayload(res) {
+  const payload = unwrapTaskApiPayload(res) ?? res;
+  if (Array.isArray(payload?.meetings)) return payload.meetings;
+  if (Array.isArray(payload?.data?.meetings)) return payload.data.meetings;
+  if (Array.isArray(payload)) return payload;
+  return [];
+}
+
+function unwrapTasksPayload(res) {
+  const payload = unwrapTaskApiPayload(res) ?? res;
+  if (Array.isArray(payload?.tasks)) return payload.tasks;
+  if (Array.isArray(payload?.data?.tasks)) return payload.data.tasks;
+  if (Array.isArray(payload)) return payload;
+  return [];
+}
+
+function yearMonthKey(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
 /**
  * Feed lịch: task + meeting (API) trong tháng của selectedDate, + sự kiện local (merge).
- * Support lọc theo organizationId nếu cần.
+ * TanStack Query — staleTime 45s; không refetch on window focus.
+ * departmentId additive — BE có thể chưa lọc.
  */
-export function useCalendarFeed(selectedDate, organizationId = '') {
-  const [apiEvents, setApiEvents] = useState([]);
+export function useCalendarFeed(
+  selectedDate,
+  organizationId = '',
+  projectId = '',
+  departmentId = ''
+) {
+  const { t } = useAppStrings();
   const [localEvents, setLocalEvents] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
 
+  const ym = yearMonthKey(selectedDate);
   const range = useMemo(() => {
     const from = startOfMonth(selectedDate);
     const to = endOfMonth(selectedDate);
@@ -63,80 +96,103 @@ export function useCalendarFeed(selectedDate, organizationId = '') {
     setLocalEvents(loadLocalCustomEvents());
   }, []);
 
-  const fetchApi = useCallback(async () => {
-    const dueFrom = range.from.toISOString();
-    const dueTo = range.to.toISOString();
-    const filters = { dueFrom, dueTo };
-    if (organizationId) filters.organizationId = organizationId;
-    
-    const [tRes, mRes] = await Promise.all([
-      taskAPI.getTasks(filters),
-      meetingAPI.getMeetings({ startFrom: dueFrom, startTo: dueTo, ...(organizationId ? { organizationId } : {}) }),
-    ]);
+  const pid = String(projectId || '').trim();
+  const deptId = String(departmentId || '').trim();
 
-    const taskPayload = tRes.data?.data;
-    const tasks = taskPayload?.tasks ?? [];
-    const meetingPayload = mRes.data?.data;
-    const meetings = meetingPayload?.meetings ?? [];
+  const query = useQuery({
+    queryKey: queryKeys.calendar.feed(ym, organizationId || '', pid || '', deptId || ''),
+    queryFn: async () => {
+      const dueFrom = range.from.toISOString();
+      const dueTo = range.to.toISOString();
+      const filters = {
+        dueFrom,
+        dueTo,
+        view: 'calendar',
+        limit: 200,
+      };
+      if (organizationId) filters.organizationId = organizationId;
+      if (pid) filters.projectId = pid;
+      if (deptId) filters.departmentId = deptId;
 
-    const mapped = [];
-    for (const t of tasks) {
-      const ev = mapTaskToCalendarEvent(t);
-      if (ev) mapped.push(ev);
-    }
-    for (const m of meetings) {
-      const ev = mapMeetingToCalendarEvent(m);
-      if (ev) mapped.push(ev);
-    }
-    return mergeAndSortCalendarEvents(mapped);
-  }, [range.from, range.to, organizationId]);
+      const [tRes, mRes] = await Promise.all([
+        taskAPI.getTasks(filters),
+        pid
+          ? meetingPlanningAPI
+              .listEvents(pid)
+              .catch(() => null)
+          : meetingAPI.getMeetings({
+              startFrom: dueFrom,
+              startTo: dueTo,
+              ...(organizationId ? { organizationId } : {}),
+              ...(deptId ? { departmentId: deptId } : {}),
+            }),
+      ]);
 
-  const refetch = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const merged = await fetchApi();
-      setApiEvents(merged);
-    } catch (e) {
-      const msg =
-        e?.response?.data?.message ||
-        e?.message ||
-        'Không tải được lịch';
-      setError(msg);
-      setApiEvents([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [fetchApi]);
+      const tasks = unwrapTasksPayload(tRes);
+      let meetings = [];
+      if (pid) {
+        const raw = unwrapTaskApiPayload(mRes) ?? mRes?.data?.data ?? mRes?.data ?? mRes;
+        meetings = Array.isArray(raw) ? raw : Array.isArray(raw?.events) ? raw.events : [];
+        const fromMs = range.from.getTime();
+        const toMs = range.to.getTime();
+        meetings = meetings.filter((ev) => {
+          const t0 = new Date(ev?.startAt || ev?.startTime || 0).getTime();
+          return Number.isFinite(t0) && t0 >= fromMs && t0 <= toMs;
+        });
+      } else {
+        meetings = unwrapMeetingsPayload(mRes);
+      }
 
-  useEffect(() => {
-    refetch();
-  }, [refetch]);
+      const mapped = [];
+      const withEstimate = [];
+      const withoutEstimate = [];
+      for (const task of tasks) {
+        const hours = Number(task?.estimateHours);
+        if (Number.isFinite(hours) && hours > 0) withEstimate.push(task);
+        else withoutEstimate.push(task);
+      }
+      mapped.push(...mapTasksToWorkCalendarEvents(withEstimate));
+      for (const task of withoutEstimate) {
+        const ev = mapTaskToCalendarEvent(task);
+        if (ev) mapped.push(ev);
+      }
+      for (const m of meetings) {
+        const ev = mapMeetingToCalendarEvent(m);
+        if (ev) mapped.push(ev);
+      }
+      return mergeAndSortCalendarEvents(mapped);
+    },
+    staleTime: STALE_TIME_CALENDAR_MS,
+    retry: 1,
+  });
 
   useEffect(() => {
     loadLocal();
   }, [loadLocal]);
 
-  useEffect(() => {
-    const onFocus = () => refetch();
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [refetch]);
+  const apiEvents = query.data || [];
+  const error = query.error
+    ? resolveApiErrorMessage(query.error, { t, fallback: t('errors.generic') })
+    : null;
 
   const events = useMemo(() => {
-    const ym = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}`;
     const localInMonth = localEvents.filter((e) => e.date && String(e.date).startsWith(ym));
     return mergeAndSortCalendarEvents([...apiEvents, ...localInMonth]);
-  }, [apiEvents, localEvents, selectedDate]);
+  }, [apiEvents, localEvents, ym]);
 
-  const tasksForAlerts = useMemo(() => apiEvents.filter((e) => e.kind === 'task' && e.raw), [apiEvents]);
+  const tasksForAlerts = useMemo(
+    () => apiEvents.filter((e) => (e.kind === 'task' || e.kind === 'work') && e.raw),
+    [apiEvents]
+  );
+
+  const refetch = useCallback(() => query.refetch(), [query]);
 
   return {
     events,
     apiEvents,
     localEvents,
     tasksForAlerts,
-    loading,
+    loading: query.isPending || (query.isFetching && !query.data),
     error,
     refetch,
     reloadLocal: loadLocal,

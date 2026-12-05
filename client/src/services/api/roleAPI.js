@@ -18,13 +18,11 @@ export const roleAPI = {
     return apiClient.get(`/roles/server/${id}`);
   },
 
-  /* ----- GET ROLES BY SERVER -----
-     Lấy danh sách roles trong 1 server cụ thể
-     Query: GET /servers/{serverId}/roles
-     Return: [{ id, name, permissions, members, color, icon, ... }]
-  */
+  /* ----- GET ROLES BY SERVER (legacy — use getRolesByOrganization) ----- */
   getRolesByServer: (serverId) => {
-    return apiClient.get(`/servers/${serverId}/roles`);
+    console.warn('[roleAPI] getRolesByServer is deprecated; use getRolesByOrganization');
+    const id = encodeURIComponent(serverId);
+    return apiClient.get(`/roles/server/${id}`);
   },
 
   /* ----- GET ROLE BY ID -----
@@ -61,7 +59,10 @@ export const roleAPI = {
      DELETE: /roles/{roleId}
      Return: { success: true }
   */
-  deleteRole: (roleId) => {
+  deleteRole: (roleId, serverId = null) => {
+    if (serverId) {
+      return apiClient.delete(`/roles/${roleId}`, { data: { serverId, organizationId: serverId } });
+    }
     return apiClient.delete(`/roles/${roleId}`);
   },
 
@@ -91,8 +92,57 @@ export const roleAPI = {
      Return: [{ roleId, ... }] hoặc [{ id/_id, ... }]
   */
   getUserRoles: (userId, serverId) => {
-    return apiClient.get(`/roles/user/${encodeURIComponent(userId)}/server/${encodeURIComponent(serverId)}`);
-  }
+    return apiClient.get(
+      `/roles/user/${encodeURIComponent(userId)}/server/${encodeURIComponent(serverId)}`,
+      {
+        skipGlobalErrorHandling: true,
+        headers: { 'Cache-Control': 'no-store, no-cache', Pragma: 'no-cache' },
+      }
+    );
+  },
+
+  getUserPermissions: (userId, serverId) => {
+    return apiClient.get(
+      `/permissions/user/${encodeURIComponent(userId)}/server/${encodeURIComponent(serverId)}`,
+      {
+        skipGlobalErrorHandling: true,
+        headers: { 'Cache-Control': 'no-store, no-cache', Pragma: 'no-cache' },
+      }
+    );
+  },
+
+  /* ----- RBAC ----- */
+  /** System permissions by domain (alias: /permissions/catalog). */
+  listSystemPermissions: () => apiClient.get('/permissions/system'),
+  /** @deprecated Prefer listSystemPermissions */
+  getRbacCatalog: () => apiClient.get('/permissions/system'),
+
+  listPermissionGroups: (organizationId) =>
+    apiClient.get('/permissions/groups', {
+      params: { organizationId, serverId: organizationId },
+    }),
+
+  clonePermissionGroup: (payload) => apiClient.post('/permissions/groups/clone', payload),
+
+  renamePermissionGroup: (groupId, payload) =>
+    apiClient.patch(`/permissions/groups/${encodeURIComponent(groupId)}`, payload),
+
+  setPermissionGroupGrants: (groupId, payload) =>
+    apiClient.put(`/permissions/groups/${encodeURIComponent(groupId)}/grants`, payload),
+
+  listRolePermissionGroups: (roleId, organizationId) =>
+    apiClient.get(`/permissions/roles/${encodeURIComponent(roleId)}/groups`, {
+      params: { organizationId, serverId: organizationId },
+    }),
+
+  replaceRolePermissionGroups: (roleId, payload) =>
+    apiClient.put(`/permissions/roles/${encodeURIComponent(roleId)}/groups`, payload),
+
+  directReplaceRbac: (organizationId) =>
+    apiClient.post('/permissions/direct-replace', {
+      organizationId,
+      serverId: organizationId,
+    }),
 };
 
 export default roleAPI;

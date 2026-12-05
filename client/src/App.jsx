@@ -1,298 +1,336 @@
-// Import lazy và Suspense từ React để tối ưu performance
-// lazy: cho phép load component chỉ khi cần thiết (code splitting)
-// Suspense: hiển thị fallback UI trong khi component đang được load
-import { lazy, Suspense } from 'react';
-
-// Import Route và Routes từ react-router-dom để quản lý điều hướng
-// Routes: container chứa tất cả các route
-// Route: định nghĩa từng đường dẫn và component tương ứng
-import { Navigate, Route, Routes, useParams } from 'react-router-dom';
-
-// Import ProtectedRoute để bảo vệ routes cần đăng nhập
+import { Suspense } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import BrandPageLoader from './components/Shared/BrandPageLoader';
+import SuiteShellLayout from './components/Layout/SuiteShellLayout';
+import CommunicateSidebar from './components/Layout/CommunicateSidebar';
+import CompanySuiteLayout from './components/Layout/CompanySuiteLayout';
+import ProjectsSidebar from './components/Layout/ProjectsSidebar';
+import AdminShellLayout from './components/Layout/AdminShellLayout';
+import ManageShellLayout from './components/Layout/ManageShellLayout';
+import LegacyWorkspaceRedirect from './components/Layout/LegacyWorkspaceRedirect';
+import LegacyPathRedirect from './components/Layout/LegacyPathRedirect';
+import LegacyAppPrefixRedirect from './components/Layout/LegacyAppPrefixRedirect';
+import CollaborateLegacyRedirect from './components/Layout/CollaborateLegacyRedirect';
+import RouteErrorBoundary from './components/Shared/RouteErrorBoundary';
+import { lazyWithRetry as lazy } from './utils/lazyWithRetry';
 
-/* ========================================
-   LAZY LOADING CÁC PAGES
-   Tại sao dùng lazy()?
-   - Thay vì load tất cả pages ngay từ đầu (500KB)
-   - Chỉ load page nào user đang truy cập (~150KB ban đầu)
-   - Giảm thời gian load trang đầu từ 2s xuống 0.6s
-   - Các page khác sẽ load khi user click vào link
-======================================== */
+/** Keep search when redirecting /projects/:projectId → overview. */
+function ProjectIdToOverviewRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={`overview${search || ''}`} replace />;
+}
 
-// Lazy load trang chủ - file HomePage.jsx nằm trong ./pages/Auth/
-const HomePage = lazy(() => import('./pages/Auth/HomePage'));
+/** Strip org/from query when mapping legacy collaborate create URLs. */
+function LegacyProjectsNewRedirect({ toBase }) {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search || '');
+  params.delete('organizationId');
+  params.delete('orgId');
+  params.delete('from');
+  const qs = params.toString();
+  return <Navigate to={qs ? `${toBase}?${qs}` : toBase} replace />;
+}
 
-// Lazy load trang đăng nhập - kết nối với AuthContext để xác thực
 const LoginPage = lazy(() => import('./pages/Auth/LoginPage'));
+const MotionLabPage = import.meta.env.DEV
+  ? lazy(() => import('./pages/Dev/MotionLabPage'))
+  : null;
 
-// Lazy load trang đăng ký - tạo user mới qua auth-service
-const RegisterPage = lazy(() => import('./pages/Auth/RegisterPage'));
-
-// Lazy load trang xác thực email
+const RegisterRedirect = lazy(() => import('./components/Auth/RegisterRedirect'));
 const VerifyEmailPage = lazy(() => import('./pages/Auth/VerifyEmailPage'));
-
-// Lazy load trang quên mật khẩu
+const AcceptCompanyInvitePage = lazy(() => import('./pages/Auth/AcceptCompanyInvitePage'));
 const ForgotPasswordPage = lazy(() => import('./pages/Auth/ForgotPasswordPage'));
-
-// Lazy load trang đặt lại mật khẩu
 const ResetPasswordPage = lazy(() => import('./pages/Auth/ResetPasswordPage'));
-
-// Lazy load trang điều khoản dịch vụ
 const TermsOfServicePage = lazy(() => import('./pages/Auth/TermsOfServicePage'));
-
-// Lazy load trang chính sách bảo mật
 const PrivacyPolicyPage = lazy(() => import('./pages/Auth/PrivacyPolicyPage'));
-
-// Lazy load dashboard - trang tổng quan sau khi đăng nhập
 const DashboardPage = lazy(() => import('./pages/Dashboard/DashboardPage'));
-
-// Lazy load trang chat bạn bè
+const DepartmentHomePage = lazy(() => import('./features/companyHome/DepartmentHomePage'));
 const FriendChatPage = lazy(() => import('./pages/Chat/FriendChatPage'));
-
-// Lazy load phòng voice chat - :roomId là dynamic parameter
-// Kết nối với WebRTC để gọi voice, sử dụng simple-peer
 const VoiceRoomPage = lazy(() => import('./pages/Voice/VoiceRoomPage'));
-
-// Lazy load trang profile cá nhân - hiển thị thông tin user
-const ProfilePage = lazy(() => import('./pages/Profile/ProfilePage'));
-
-// Lazy load trang tổ chức - quản lý organizations
-// Kết nối với organization-service
 const OrganizationsPage = lazy(() => import('./pages/Workspace/OrganizationsPage'));
-
-// Cài đặt tổ chức full màn hình — đặt trước /organizations
 const OrganizationSettingsPage = lazy(() => import('./pages/Workspace/OrganizationSettingsPage'));
-
-// Đơn gia nhập tổ chức (trang riêng, có :orgId)
+const CompanyAdminLayout = lazy(() => import('./pages/Admin/CompanyAdminLayout'));
+const AdminHubPage = lazy(() => import('./pages/Admin/AdminHubPage'));
+const AdminDomainPage = lazy(() => import('./pages/Admin/AdminDomainPage'));
+const AdminLegacyRedirect = lazy(() => import('./components/Layout/AdminLegacyRedirect'));
+const ApprovalInboxPage = lazy(() => import('./features/approvals/ApprovalInboxPage'));
 const JoinApplicationPage = lazy(() => import('./pages/Workspace/JoinApplicationPage'));
-
-// Lazy load trang thông báo - hiển thị notifications realtime
+const CreateProjectWizardPage = lazy(() => import('./pages/Projects/CreateProjectWizardPage'));
+const CreateProjectAiWizardPage = lazy(() => import('./pages/Projects/CreateProjectAiWizardPage'));
+const ProjectPickerPage = lazy(() => import('./features/projects/picker/ProjectPickerPage'));
+const ProjectModuleRoute = lazy(() => import('./features/projects/hub/ProjectModuleRoute'));
+const Phase1Shell = lazy(() => import('./features/projects/phase1/Phase1Shell'));
 const NotificationsPage = lazy(() => import('./pages/Notifications/NotificationsPage'));
-
-// Lazy load trang analytics - thống kê và biểu đồ
-const AnalyticsPage = lazy(() => import('./pages/Analytics/AnalyticsPage'));
-
-// Trang tài liệu (UI demo + tương tác cục bộ)
-const DocumentsPage = lazy(() => import('./pages/Documents/DocumentsPage'));
-
-// Lazy load trang lịch - quản lý sự kiện và meetings
 const CalendarPage = lazy(() => import('./pages/Calendar/CalendarPage'));
-
-
-// Lazy load trang cài đặt - thay đổi preferences
 const SettingsPage = lazy(() => import('./pages/Settings/SettingsPage'));
-
-// Lazy load trang 404 - hiển thị khi route không tồn tại
 const NotFoundPage = lazy(() => import('./pages/NotFound/NotFoundPage'));
+const SpaceChatModule = lazy(() => import('./features/spaceModules/SpaceChatModule'));
+const SpaceCalendarModule = lazy(() => import('./features/spaceModules/SpaceCalendarModule'));
+const SpaceDocumentsModule = lazy(() => import('./features/spaceModules/SpaceDocumentsModule'));
 
-/* ========================================
-   MAIN APP COMPONENT
-   - Được import vào main.jsx
-   - Được wrap bởi AuthProvider, SocketProvider, ThemeProvider
-   - Quản lý toàn bộ routing của ứng dụng
-======================================== */
+const Protected = ({ children }) => <ProtectedRoute>{children}</ProtectedRoute>;
+
+function ProjectsSpaceTree() {
+  return <SuiteShellLayout sidebar={<ProjectsSidebar />} />;
+}
+
 function App() {
-  const WorkspaceSlugEntry = () => {
-    const { slug } = useParams();
-    return <OrganizationsPage initialWorkspaceSlug={slug || ''} />;
-  };
-
   return (
-    // Suspense: lazy routes — BrandPageLoader khi đang tải chunk
-    <Suspense fallback={<BrandPageLoader />}>
-      {/* Routes: container quản lý tất cả các route */}
-      <Routes>
-        {/* ===== PUBLIC ROUTES =====
-            Không cần đăng nhập, ai cũng truy cập được */}
-        
-        {/* Route trang chủ - path "/" */}
-        <Route path="/" element={<HomePage />} />
-        
-        {/* Route đăng nhập - path "/login" */}
-        {/* LoginPage sẽ gọi authService.login() → auth-service */}
+    <RouteErrorBoundary>
+      <Suspense fallback={<BrandPageLoader />}>
+        <Routes>
+        <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<LoginPage />} />
-        
-        {/* Route đăng ký - path "/register" */}
-        {/* RegisterPage sẽ gọi authService.register() → auth-service */}
-        <Route path="/register" element={<RegisterPage />} />
-        
-        {/* Route xác thực email - path "/verify-email?token=xxx" */}
-        {/* VerifyEmailPage sẽ gọi authService.verifyEmail() → auth-service */}
+        {MotionLabPage ? <Route path="/dev/motion-lab" element={<MotionLabPage />} /> : null}
+        <Route path="/register" element={<RegisterRedirect />} />
+
         <Route path="/verify-email" element={<VerifyEmailPage />} />
-
-        {/* Route quên mật khẩu */}
+        <Route path="/verify-email-change" element={<VerifyEmailPage />} />
+        <Route path="/accept-company-invite" element={<AcceptCompanyInvitePage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-
-        {/* Route đặt lại mật khẩu qua token */}
         <Route path="/reset-password" element={<ResetPasswordPage />} />
-
-        {/* Route điều khoản dịch vụ */}
         <Route path="/terms-of-service" element={<TermsOfServicePage />} />
-
-        {/* Route chính sách bảo mật */}
         <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
 
-        {/* ===== PROTECTED ROUTES =====
-            Cần đăng nhập mới truy cập được
-            Guest (chưa đăng nhập) sẽ bị redirect về trang chủ */}
-        
-        {/* Dashboard - trang chính sau khi login */}
-        <Route path="/dashboard" element={
-          <ProtectedRoute>
-            <DashboardPage />
-          </ProtectedRoute>
-        } />
-        
-        <Route path="/chat" element={<Navigate to="/chat/friends" replace />} />
+        {/* Communicate suite */}
+        <Route
+          path="/communicate"
+          element={
+            <Protected>
+              <SuiteShellLayout sidebar={<CommunicateSidebar />} />
+            </Protected>
+          }
+        >
+          <Route index element={<Navigate to="overview" replace />} />
+          <Route path="overview" element={<DashboardPage suiteLayout suiteScope="communicate" />} />
+          <Route path="chat/friends" element={<FriendChatPage suiteLayout />} />
+          <Route path="voice" element={<VoiceRoomPage suiteLayout />} />
+          <Route path="voice/:roomId" element={<VoiceRoomPage suiteLayout />} />
+          <Route
+            path="channels"
+            element={<OrganizationsPage suiteMode="communicate" suiteLayout />}
+          />
+          <Route path="notifications" element={<NotificationsPage suiteLayout />} />
+        </Route>
 
-        {/* Chat bạn bè */}
-        <Route path="/chat/friends" element={
-          <ProtectedRoute>
-            <FriendChatPage />
-          </ProtectedRoute>
-        } />
+        {/* Full-screen project wizards */}
+        <Route
+          path="/projects/new"
+          element={
+            <Protected>
+              <CreateProjectWizardPage />
+            </Protected>
+          }
+        />
+        <Route
+          path="/projects/new-ai"
+          element={
+            <Protected>
+              <CreateProjectAiWizardPage />
+            </Protected>
+          }
+        />
+        <Route
+          path="/admin/projects/create"
+          element={<Navigate to="/projects/new" replace />}
+        />
 
-        <Route path="/chat/organization" element={<Navigate to="/workspaces" replace />} />
-        
-        {/* Voice chat room - :roomId là dynamic param */}
-        {/* VD: /voice/room123 → roomId = "room123" */}
-        {/* Sử dụng WebRTC peer-to-peer để gọi voice */}
-        {/* Guest KHÔNG được truy cập */}
-        <Route path="/voice" element={
-          <ProtectedRoute>
-            <VoiceRoomPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/voice/:roomId" element={
-          <ProtectedRoute>
-            <VoiceRoomPage />
-          </ProtectedRoute>
-        } />
-        
-        <Route path="/tasks" element={<Navigate to="/workspaces" replace />} />
-        
-        {/* Profile - thông tin cá nhân */}
-        {/* Hiển thị avatar, name, email từ AuthContext */}
-        <Route path="/profile" element={
-          <ProtectedRoute>
-            <ProfilePage />
-          </ProtectedRoute>
-        } />
-        
-        {/* Đơn gia nhập — đặt trước /organizations/:orgId/settings */}
+        {/* Company Space suite */}
+        <Route
+          path="/company"
+          element={
+            <Protected>
+              <CompanySuiteLayout />
+            </Protected>
+          }
+        >
+          <Route index element={<Navigate to="home" replace />} />
+          <Route path="home" element={<DepartmentHomePage />} />
+          <Route path="overview" element={<DashboardPage suiteLayout suiteScope="collaborate" />} />
+          <Route
+            path="workspaces"
+            element={<OrganizationsPage suiteMode="collaborate" suiteLayout />}
+          />
+          <Route path="chat" element={<SpaceChatModule />} />
+          <Route path="documents" element={<SpaceDocumentsModule />} />
+          <Route path="calendar" element={<SpaceCalendarModule />} />
+          <Route path="approvals" element={<ApprovalInboxPage suiteLayout />} />
+          <Route path="notifications" element={<NotificationsPage orgScope suiteLayout />} />
+          <Route path="organizations/:orgId/settings" element={<OrganizationSettingsPage suiteLayout />} />
+          <Route path="join/:orgId" element={<JoinApplicationPage suiteLayout />} />
+        </Route>
+
+        {/* Projects suite */}
+        <Route
+          path="/projects"
+          element={
+            <Protected>
+              <ProjectsSpaceTree />
+            </Protected>
+          }
+        >
+          <Route index element={<ProjectPickerPage />} />
+          <Route path="requirements" element={<Navigate to="/projects" replace />} />
+          <Route path=":projectId/planning/:planningModule/*" element={<Phase1Shell />} />
+          {/* HITL path-tab — before :module so /ai-hitl/review is not swallowed */}
+          <Route path=":projectId/ai-hitl/:hitlTab?" element={<Phase1Shell module="ai-hitl" />} />
+          <Route path=":projectId/:module" element={<ProjectModuleRoute />} />
+          <Route path=":projectId" element={<ProjectIdToOverviewRedirect />} />
+        </Route>
+
+        {/* Legacy Collaborate → dual suite (canonical + after /app strip) */}
+        <Route
+          path="/collaborate/projects/new"
+          element={
+            <Protected>
+              <LegacyProjectsNewRedirect toBase="/projects/new" />
+            </Protected>
+          }
+        />
+        <Route
+          path="/collaborate/projects/new-ai"
+          element={
+            <Protected>
+              <LegacyProjectsNewRedirect toBase="/projects/new-ai" />
+            </Protected>
+          }
+        />
+        <Route
+          path="/collaborate/*"
+          element={
+            <Protected>
+              <CollaborateLegacyRedirect />
+            </Protected>
+          }
+        />
+
+        {/* Suite Quản trị — grant-gated (`/manage`), cùng panel với admin domains */}
+        <Route
+          path="/manage"
+          element={
+            <Protected>
+              <ManageShellLayout />
+            </Protected>
+          }
+        >
+          <Route element={<CompanyAdminLayout />}>
+            <Route index element={<AdminHubPage />} />
+            <Route path="overview" element={<Navigate to="/manage" replace />} />
+            <Route path="people" element={<Navigate to="/manage/users" replace />} />
+            <Route path="approvals" element={<Navigate to="/manage/users" replace />} />
+            <Route path="general" element={<Navigate to="/manage/system-config" replace />} />
+            <Route path="structure" element={<Navigate to="/manage/system-config?tab=structure" replace />} />
+            <Route path="roles" element={<Navigate to="/manage/rbac/roles" replace />} />
+            <Route path="policy" element={<Navigate to="/manage/system-config/policy" replace />} />
+            <Route path=":domain/*" element={<AdminDomainPage />} />
+          </Route>
+        </Route>
+
+        {/* Admin hạ tầng — chỉ systemRole=admin; user grant bị redirect → /manage */}
+        <Route
+          path="/admin"
+          element={
+            <Protected>
+              <AdminShellLayout />
+            </Protected>
+          }
+        >
+          <Route element={<CompanyAdminLayout />}>
+            <Route index element={<AdminHubPage />} />
+            <Route path="overview" element={<Navigate to="/admin" replace />} />
+            <Route path="people" element={<Navigate to="/admin/users" replace />} />
+            <Route path="approvals" element={<Navigate to="/admin/users" replace />} />
+            <Route path="general" element={<Navigate to="/admin/system-config" replace />} />
+            <Route path="structure" element={<Navigate to="/admin/system-config?tab=structure" replace />} />
+            <Route path="roles" element={<Navigate to="/admin/rbac/roles" replace />} />
+            <Route path="policy" element={<Navigate to="/admin/system-config/policy" replace />} />
+            <Route path=":domain/*" element={<AdminDomainPage />} />
+          </Route>
+        </Route>
+
+        <Route
+          path="/me"
+          element={
+            <Protected>
+              <SuiteShellLayout sidebar={<CommunicateSidebar />} />
+            </Protected>
+          }
+        >
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<DashboardPage suiteLayout suiteScope="me" />} />
+          <Route path="calendar" element={<CalendarPage suiteLayout />} />
+          <Route path="settings" element={<SettingsPage suiteLayout />} />
+        </Route>
+
+        {/* Legacy redirects (pre-suite + pre-/app-removal) */}
+        <Route path="/dashboard" element={<Navigate to="/communicate/overview" replace />} />
+        <Route path="/calendar" element={<Navigate to="/me/calendar" replace />} />
+        <Route path="/settings" element={<Navigate to="/me/settings" replace />} />
+        <Route path="/profile" element={<Navigate to="/me/dashboard" replace />} />
+        <Route path="/chat" element={<Navigate to="/communicate/chat/friends" replace />} />
+        <Route path="/chat/friends" element={<Navigate to="/communicate/chat/friends" replace />} />
+        <Route path="/chat/organization" element={<Navigate to="/company/workspaces" replace />} />
+        <Route path="/voice" element={<Navigate to="/communicate/voice" replace />} />
+        <Route
+          path="/voice/:roomId"
+          element={<LegacyPathRedirect toTemplate="/communicate/voice/:roomId" />}
+        />
+        <Route path="/friends" element={<Navigate to="/communicate/chat/friends" replace />} />
+        <Route path="/notifications" element={<Navigate to="/communicate/notifications" replace />} />
+        <Route path="/notifications/organization" element={<Navigate to="/company/notifications" replace />} />
+        <Route path="/documents" element={<Navigate to="/company/documents" replace />} />
+        <Route path="/tasks" element={<Navigate to="/projects" replace />} />
+        <Route path="/organizations" element={<Navigate to="/company/workspaces" replace />} />
+        <Route path="/workspaces" element={<Navigate to="/company/workspaces" replace />} />
         <Route
           path="/organizations/join/:orgId"
-          element={
-            <ProtectedRoute>
-              <JoinApplicationPage />
-            </ProtectedRoute>
-          }
+          element={<LegacyPathRedirect toTemplate="/company/join/:orgId" />}
         />
-
         <Route
           path="/organizations/:orgId/settings"
-          element={
-            <ProtectedRoute>
-              <OrganizationSettingsPage />
-            </ProtectedRoute>
-          }
-        />
-
-        {/* Organizations - quản lý tổ chức */}
-        {/* CRUD operations với organization-service */}
-        {/* Guest KHÔNG được truy cập */}
-        <Route path="/organizations" element={
-          <ProtectedRoute>
-            <OrganizationsPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/workspaces" element={
-          <ProtectedRoute>
-            <OrganizationsPage />
-          </ProtectedRoute>
-        } />
-        <Route
-          path="/w/:slug/*"
-          element={
-            <ProtectedRoute>
-              <WorkspaceSlugEntry />
-            </ProtectedRoute>
-          }
+          element={<LegacyPathRedirect toTemplate="/company/organizations/:orgId/settings" />}
         />
         <Route
           path="/workspaces/join/:orgId"
-          element={
-            <ProtectedRoute>
-              <JoinApplicationPage />
-            </ProtectedRoute>
-          }
+          element={<LegacyPathRedirect toTemplate="/company/join/:orgId" />}
         />
         <Route
           path="/workspaces/:orgId/settings"
+          element={<LegacyPathRedirect toTemplate="/company/organizations/:orgId/settings" />}
+        />
+        <Route
+          path="/w/:slug/*"
           element={
-            <ProtectedRoute>
-              <OrganizationSettingsPage />
-            </ProtectedRoute>
+            <Protected>
+              <LegacyWorkspaceRedirect />
+            </Protected>
           }
         />
-        
-        {/* Friends - tạm khóa giao diện riêng, gom vào trang Tin nhắn */}
-        <Route path="/friends" element={
-          <Navigate to="/chat/friends" replace />
-        } />
-        
-        {/* Documents - quản lý tài liệu (giao diện + thao tác cục bộ) */}
-        <Route path="/documents" element={
-          <ProtectedRoute>
-            <DocumentsPage />
-          </ProtectedRoute>
-        } />
-        
-        {/* Notifications — cá nhân (public) vs tổ chức (sidebar org) */}
-        <Route path="/notifications/organization" element={
-          <ProtectedRoute>
-            <NotificationsPage />
-          </ProtectedRoute>
-        } />
-        <Route path="/notifications" element={
-          <ProtectedRoute>
-            <NotificationsPage />
-          </ProtectedRoute>
-        } />
-        
-        {/* Calendar - lịch làm việc */}
-        {/* Hiển thị events, meetings, deadlines */}
-        <Route path="/calendar" element={
-          <ProtectedRoute>
-            <CalendarPage />
-          </ProtectedRoute>
-        } />
-        
-        {/* Analytics - thống kê & báo cáo (minh họa + liên kết tới module khác) */}
-        <Route path="/analytics" element={
-          <ProtectedRoute>
-            <AnalyticsPage />
-          </ProtectedRoute>
-        } />
-        
-        {/* Settings - cài đặt */}
-        {/* Thay đổi theme, language, notifications preferences */}
-        <Route path="/settings" element={
-          <ProtectedRoute>
-            <SettingsPage />
-          </ProtectedRoute>
-        } />
 
-        {/* ===== 404 NOT FOUND =====
-            Catch-all route cho mọi path không match */}
-        {/* path="*" nghĩa là bất kỳ route nào không được định nghĩa ở trên */}
+        {/* Legacy /app prefix — after canonical routes so /app/* strip wins for bookmarks */}
+        <Route
+          path="/app"
+          element={
+            <Protected>
+              <LegacyAppPrefixRedirect />
+            </Protected>
+          }
+        />
+        <Route
+          path="/app/*"
+          element={
+            <Protected>
+              <LegacyAppPrefixRedirect />
+            </Protected>
+          }
+        />
+
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </Suspense>
+    </RouteErrorBoundary>
   );
 }
 
-// Export App component để import vào main.jsx
 export default App;

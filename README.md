@@ -1,70 +1,105 @@
-# VoiceHub
+# Atrium
 
-Nền tảng **microservices** (Node.js / Express, MongoDB, Redis, RabbitMQ) với **API Gateway** làm điểm vào REST duy nhất cho client; **React (Vite)** gọi API qua `/api`; realtime qua **Socket.IO** (proxy qua gateway hoặc cấu hình LB — xem [`docs/SOCKET_LB.md`](docs/SOCKET_LB.md)).
+Nền tảng **cộng tác nội bộ** (chat, voice/meeting, task, tài liệu, thông báo) theo mô hình **microservices** — **API Gateway** là điểm vào REST duy nhất; **React (Vite)** gọi `/api`; realtime qua **Socket.IO**; họp thoại qua **mediasoup / WebRTC**.
 
-Đặc tả nghiệp vụ / SRS: [`docs/spec-pack/`](docs/spec-pack/).
+**Dev chuẩn (LAN):** [`https://atrium.dev`](https://atrium.dev) (FE) + [`https://api.atrium.dev`](https://api.atrium.dev) (API) — **Traefik** trong Swarm, không mở thẳng `localhost:3000`. Chi tiết: [`docs/edge-traefik-split-domain.md`](docs/edge-traefik-split-domain.md) (legacy Nginx: [`docs/lan-https-atrium.dev.md`](docs/lan-https-atrium.dev.md)).
 
----
+Đặc tả / luồng nghiệp vụ: [`docs/spec-pack/`](docs/spec-pack/), [`docs/luong nghiep vu/00-overview.md`](docs/luong%20nghiep%20vu/00-overview.md) (theo nhóm suite).
 
-## Mục tiêu hệ thống
-
-- Xác thực JWT, hồ sơ người dùng, đăng ký / verify email  
-- Chat DM & kênh tổ chức, file, thông báo  
-- Tổ chức, phòng ban, vai trò (RBAC qua gateway)  
-- Mô hình tổ chức nhiều tầng (chi nhánh/khối/phòng/nhóm/kênh) + đơn gia nhập  
-- Task, tài liệu, voice / mediasoup  
-- Webhook → notification  
-- AI task (queue, worker) tùy triển khai  
+**AI Project** (Two-Phase HITL): [`docs/ai-project/README.md`](docs/ai-project/README.md) · sơ đồ quy trình [`docs/ai-project/diagrams/ai-operating-flow.jpg`](docs/ai-project/diagrams/ai-operating-flow.jpg).
 
 ---
 
-## Kiến trúc luồng chính
+## Mục đích sản phẩm
+
+Atrium gom giao tiếp và làm việc của **một công ty** (và mạng lưới bạn bè cá nhân) vào một app:
+
+| Vùng | Người dùng làm gì |
+|------|-------------------|
+| **Communicate** (`/app/communicate`) | Chat bạn bè (DM), kênh, phòng voice/meeting, thông báo |
+| **Company** (`/app/company`) | Home phòng/ban, chat/docs/calendar/approvals không gian công ty |
+| **Projects** (`/app/projects`) | Picker, hub, board/WBS, tạo project (kể cả AI) |
+| **Admin** (`/app/admin`) | 16+ domain: users, OU, RBAC, channels, projects, … |
+| **Me** (`/app/me`) | Dashboard cá nhân, lịch, cài đặt |
+
+Đăng nhập một tài khoản; dữ liệu tenant gắn **organization** (workspace). Deploy hiện tại ưu tiên **một công ty** (`SINGLE_ORG_MODE=true`) — seed IT/admin, hạn chế tạo org công khai; multi-org vẫn còn trong code cho tương thích.
+
+---
+
+## Kiến trúc hiện tại (tóm tắt)
 
 ```mermaid
 flowchart LR
-  subgraph client [Client]
-    SPA[React_Vite]
+  subgraph browser [Browser]
+    SPA[React_SPA]
   end
-  subgraph gw [API_Gateway]
-    JWT[JWT_verify]
-    RBAC[Permission]
-    Proxy[HTTP_proxy]
+  subgraph swarm [Docker_Swarm]
+    TR[Traefik_edge]
+    FE[web-client]
+    GW[api-gateway]
+    MS[auth_user_org_chat_voice_project_...]
+    AIPS[ai-project-planning]
+    SOCK[socket-service]
+    INFRA[ollama_minio_qdrant]
   end
-  subgraph svc [Microservices]
-    Auth[auth_service]
-    User[user_service]
-    Other[chat_task_org_...]
-  end
-  SPA -->|HTTPS_Bearer| JWT
-  JWT --> RBAC --> Proxy
-  Proxy --> Auth
-  Proxy --> User
-  Proxy --> Other
+  SPA -->|HTTPS_atrium.dev| TR
+  SPA -->|HTTPS_api.atrium.dev| TR
+  TR --> FE
+  TR --> GW
+  GW --> MS
+  GW --> AIPS
+  GW -->|WS_proxy| SOCK
+  MS -->|S2S_AI| AIPS
+  AIPS -.->|overlay| INFRA
 ```
 
-1. **Client** → `http(s)://<host>:3000/api/...` (chỉ **API Gateway** mặc định publish ra host trong Docker Compose).  
-2. **Gateway**: xác thực **JWT** ([`api-gateway/src/middlewares/auth.middleware.js`](api-gateway/src/middlewares/auth.middleware.js)) → kiểm tra quyền ([`permission.middleware.js`](api-gateway/src/middlewares/permission.middleware.js)) → **proxy** tới service đích, đồng thời gắn header tin cậy nội bộ (`x-gateway-internal-token`, `x-user-id`, …).  
-3. **Service**: nghiệp vụ, MongoDB / Redis / RabbitMQ tùy module.  
-4. **Gọi nội bộ service → service**: dùng **`x-internal-token`** (hoặc header chuyên biệt) khớp biến môi trường từng đích — xem [`docs/security-runbook.md`](docs/security-runbook.md).
+1. **Browser** → Traefik (`https://atrium.dev` → `web-client`; `https://api.atrium.dev` → `api-gateway`).
+2. **Gateway**: JWT → RBAC → proxy; gắn `x-gateway-internal-token`, `x-user-id`; `TRUST_PROXY=1`.
+3. **Service**: nghiệp vụ + Mongo / Redis / RabbitMQ.
+4. **S2S**: header internal token — [`docs/security-runbook.md`](docs/security-runbook.md).
+5. **Realtime**: `chat-service` REST + queue; **`socket-service`** giữ Socket.IO `/chat` (client nối `VITE_SOCKET_URL` = api host).
+
+Chi tiết: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/MIGRATION.md`](docs/MIGRATION.md).
 
 ---
 
-## Cổng mạng (Docker Compose mặc định)
+## Triển khai: Swarm vs Compose
 
-Theo [`docker-compose.core.yml`](docker-compose.core.yml), **chỉ publish ra máy host**:
+| Runtime | File / lệnh | Dùng cho |
+|---------|-------------|----------|
+| **Docker Swarm** | `docker-stack.yml` + `bash devops/swarm/deploy-stack.sh` | Toàn bộ microservices app (`api-gateway`, `auth`, `chat`, `voice`, …) |
+| **Swarm infra AI** | trong `docker-stack.yml` | `ollama`, `minio`, `qdrant` (DNS cùng overlay) |
+| **Compose legacy** | `docker-compose.yml` (+ infra/core/dev) | Có thể chạy full stack local; **không** thay Swarm khi môi trường đã deploy Swarm |
 
-| Thành phần | Port (host) | Ghi chú |
-|-------------|-------------|---------|
-| **api-gateway** | **3000** | REST + proxy `/socket.io` (và voice signaling theo cấu hình) |
-| **voice-service** | **3005** + **40000–40100** (TCP/UDP) | mediasoup / WebRTC |
+**Không** `docker compose up` cho các service đã nằm trong Swarm. Cập nhật một service: build đúng image đó + `docker service update --force` — xem [`.cursor/rules/swarm-compose-split.mdc`](.cursor/rules/swarm-compose-split.mdc), [`devops/swarm/README.md`](devops/swarm/README.md).
 
-Các service còn lại (**auth**, **user**, **chat**, **task**, …) chỉ lắng nghe trên **mạng Docker nội bộ** (`enterprise-network`). Gọi trực tiếp từ máy dev: dùng `docker compose exec` hoặc **tạm** thêm `ports:` khi debug.
+### Services app (Swarm — `docker-stack.yml`)
 
-**socket-service**: thường chỉ `expose` nội bộ; client đi qua gateway hoặc cấu hình dev map cổng (xem [`docs/SOCKET_LB.md`](docs/SOCKET_LB.md)).
+| Nhóm | Service |
+|------|---------|
+| Edge / identity | `api-gateway`, `auth-service`, `user-service` |
+| Org / social | `organization-service`, `role-permission-service` |
+| Chat / realtime | `chat-service`, `socket-service` |
+| Work | `project-service`, `project-worker` (pack, Gate HTTP, materialize) |
+| Voice | `voice-service` (mediasoup; UDP media publish ra host) |
+| AI Project | `ai-project-planning-service`, `ai-project-planning-llm-jobs-worker` |
+| Notify / webhook | `notification-service`, `notification-dispatch-worker`, `webhook-service`, `webhook-delivery-worker` |
 
-**webhook-service**: không map port mặc định; nếu cần URL công khai từ bên thứ ba, thêm `ports` hoặc đặt sau reverse proxy (ghi chú trong compose).
+### Compose extra (AI / storage)
 
-Infra: **MongoDB**, **Redis**, **RabbitMQ** — [`docs/DOCKER-COMPOSE.md`](docs/DOCKER-COMPOSE.md).
+**Deprecated** — MinIO, Qdrant, Ollama đã nằm trong Swarm (`docker-stack.yml`).
+
+### Cổng / edge
+
+| Thành phần | Ghi chú |
+|------------|---------|
+| **Traefik** `:80`/`:443` | SoT — [`edge-stack.yml`](edge-stack.yml), Host `atrium.dev` + `api.atrium.dev` |
+| **web-client** | SPA image `atrium-client:latest` (không publish host) |
+| **api-gateway** | REST + proxy Socket.IO qua Traefik `api.atrium.dev` (không publish `:3000` mặc định) |
+| **voice-service** | Signaling + UDP mediasoup (dải port theo `.env` / stack) |
+| Service khác | Chỉ mạng overlay `enterprise-network` |
+
+Infra HA (staging): Mongo Atlas, Redis Sentinel, Rabbit cluster — xem [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -72,143 +107,187 @@ Infra: **MongoDB**, **Redis**, **RabbitMQ** — [`docs/DOCKER-COMPOSE.md`](docs/
 
 | Tầng | Stack |
 |------|--------|
-| Frontend | React 18, Vite, React Router, Tailwind, Axios, Socket.IO client, mediasoup-client (lazy) |
-| Backend | Node.js + Express (microservices), Python (webhook-service nếu bật) |
-| Dữ liệu | MongoDB, Redis |
-| Triển khai | Docker Compose (`docker-compose.yml` gồm `include` infra + core) |
+| Frontend | React 18, Vite, React Router (suite shell), Tailwind, Axios, Socket.IO client, mediasoup-client |
+| Backend | Node.js + Express (microservices); Python (webhook / một số worker) |
+| Dữ liệu / queue | MongoDB, Redis, RabbitMQ |
+| Media / AI | mediasoup, MinIO, Ollama, kho vector (truy hồi ngữ nghĩa), **Alibaba Cloud API** (chat LLM AI Project) |
+| Triển khai | **Swarm** (app + infra AI); Compose full stack vẫn có cho local |
+
+Cấu hình: file **`.env`** (root + từng service). Không dùng `.env.example` làm luồng chuẩn.
 
 ---
 
 ## Cấu trúc thư mục
 
 ```
-VoiceHub/
-  api-gateway/           # JWT, RBAC, proxy, rate limit, helmet
-  client/                # SPA React
+Atrium/
+  api-gateway/              # JWT, RBAC, BFF bootstrap, proxy
+  client/                   # SPA — suite Communicate / Collaborate / Me / Admin
   services/
     auth-service/
     user-service/
-    friend-service/
     organization-service/
     role-permission-service/
     chat-service/
-    voice-service/
-    task-service/
-    document-service/
-    notification-service/
     socket-service/
+    voice-service/
+    project-service/
+    notification-service/
     webhook-service/
-    ai-task-service/
-    ai-task-worker/
-  shared/                  # Mongo, logger, gatewayTrust, corsPolicy, …
-  docs/                    # Docker, socket, security runbook, spec-pack
-  scripts/                 # Ví dụ: security-boundary-check.js
+    ai-project-planning-service/
+    …
+  shared/                   # @enterprise/shared (gatewayTrust, singleCompany, …)
+  devops/                   # swarm/, nginx/, scripts/
+  docs/                     # Docker, LAN HTTPS, security, spec-pack, luồng nghiệp vụ
+  docker-stack.yml          # Swarm app
+  docker-compose.swarm-extra.yml
+  docker-compose.yml        # Compose entry (infra + core)
 ```
 
-Sơ đồ / cây chi tiết: [`STRUCTURE.md`](STRUCTURE.md), [`ARCHITECTURE.md`](ARCHITECTURE.md).
+Cây chi tiết: [`docs/STRUCTURE.md`](docs/STRUCTURE.md) (một số tên worker mới có thể chưa liệt kê đủ — lấy `docker-stack.yml` / Compose extra làm nguồn đúng).
 
 ---
 
-## API Gateway → service (prefix)
+## API Gateway → service
 
 | Prefix REST | Service |
 |-------------|---------|
 | `/api/auth` | auth-service |
 | `/api/users` | user-service |
-| `/api/friends` | friend-service |
-| `/api/organizations`, `/api/channels`, … | organization-service |
+| `/api/friends` | organization-service (derived roster) |
+| `/api/organizations` | organization-service |
 | `/api/roles`, `/api/permissions` | role-permission-service |
-| `/api/messages`, `/api/chat` | chat-service |
+| `/api/messages` | chat-service |
 | `/api/voice`, `/api/meetings` | voice-service |
-| `/api/tasks`, `/api/work` | task-service |
-| `/api/ai/tasks` | ai-task-service |
-| `/api/documents` | document-service |
+| `/api/tasks` | project-service |
+| `/api/documents` | organization-service |
 | `/api/notifications` | notification-service |
 
-**Public (không JWT trên gateway)** — ví dụ: đăng ký/đăng nhập, refresh, forgot/reset password, verify email, `GET /api/health/gateway-trust`. Chi tiết: [`api-gateway/README.md`](api-gateway/README.md), [`api-gateway/src/config/services.js`](api-gateway/src/config/services.js).
+**Public (không JWT trên gateway)** — đăng ký/đăng nhập (khi cho phép), refresh, forgot/reset, verify email, accept company invite, `GET /api/health/gateway-trust`. Map đầy đủ: [`api-gateway/src/config/services.js`](api-gateway/src/config/services.js).
+
+Với **`SINGLE_ORG_MODE=true`**, đăng ký công khai thường tắt (`ALLOW_PUBLIC_REGISTER`); tài khoản qua invite / provision nội bộ (seed).
 
 ---
 
-## Mô hình tổ chức mới
+## Tổ chức & single-company
 
-`organization-service` hiện dùng mô hình phân cấp:
+Cây phân cấp (organization-service):
 
 `Organization` → `Branch` → `Division` → `Department` → `Team` → `Channel`
 
-Thực thể chính:
-
 | Thực thể | Vai trò |
 |----------|---------|
-| `Organization` | Gốc của tenant; chứa settings, trạng thái và cấu hình form gia nhập (`joinApplicationForm`). |
-| `Membership` | Liên kết user với organization, role (`owner/admin/hr/member`) và vị trí trong cây (`branch/division/department/team`). |
-| `Branch` / `Division` | Tầng chi nhánh và khối nghiệp vụ trong mỗi organization. |
-| `Department` / `Team` | Tầng phòng ban và nhóm vận hành. |
-| `Channel` + `ChannelAccess` | Kênh chat theo phạm vi; phân quyền truy cập theo thành viên/cấu trúc. |
-| `JoinApplication` | Quy trình nộp đơn gia nhập, duyệt/từ chối, lưu snapshot form theo version. |
+| `Organization` | Tenant / công ty; settings, form gia nhập |
+| `Membership` | User ↔ org, role, vị trí trong cây |
+| `Channel` + `ChannelAccess` | Kênh chat theo phạm vi |
+| `JoinApplication` | Nộp / duyệt đơn vào công ty |
 
-API chính liên quan mô hình mới:
+**Single-company** (`shared/config/singleCompany.js`):
 
-- `GET /api/organizations/:orgId/structure` — lấy cây cấu trúc tổ chức.
-- `GET|PUT /api/organizations/:orgId/join-application-form` — xem/cập nhật form gia nhập (owner/admin).
-- `POST /api/organizations/:orgId/join-applications` — user nộp đơn gia nhập.
-- `GET|PATCH /api/organizations/:orgId/join-applications` — owner/admin duyệt đơn.
-- `POST /api/organizations/:orgId/members/invite-link` + `POST /join-link` — mời tham gia qua link có token.
-- `GET|POST /api/organizations/:orgId/hierarchy/...` — quản lý branch/division/department/team/channel theo từng tầng.
+- Env: `SINGLE_ORG_MODE`, `ALLOW_PUBLIC_REGISTER`
 
-Lưu ý tương thích:
-
-- Route legacy `/teams` vẫn được giữ để frontend cũ hoạt động, nhưng hướng mới ưu tiên thao tác qua `channels` và `hierarchy`.
+UI admin: `/app/admin/*` (hub, users, structure, RBAC, …).
 
 ---
 
-## Bảo mật & biến môi trường quan trọng
+## Bảo mật — biến quan trọng
 
 | Biến | Ý nghĩa ngắn |
 |------|----------------|
-| **`JWT_SECRET`** | Phải **trùng** giữa **api-gateway**, **auth-service**, và mọi chỗ verify JWT (vd. `shared/middleware/auth.js`). Production: gateway & auth **thoát process** nếu để mặc định yếu. |
-| **`GATEWAY_INTERNAL_TOKEN`** | Gateway gửi `x-gateway-internal-token`; service dùng `gatewayTrust` **bắt buộc** cùng giá trị — thiếu/sai → không tin `x-user-id`. |
-| **`USER_SERVICE_INTERNAL_TOKEN`** | Gọi route **`/api/users/internal/*`** (bootstrap profile sau verify email, presence, profile nội bộ, …). **auth-service** cần biến này khi tạo profile. |
-| **`CHAT_INTERNAL_TOKEN`** | Route nội bộ chat (`/api/messages/internal/...`). |
-| **`NOTIFICATION_INTERNAL_TOKEN`** | Tạo notification nội bộ; organization-service gửi header `x-internal-notification-token`. |
-| **`REALTIME_INTERNAL_TOKEN`** | Publish realtime qua socket-service (HTTP nội bộ). |
-| **`CORS_ORIGIN`** | Danh sách origin (phẩy) cho gateway và các service dùng [`shared/middleware/corsPolicy.js`](shared/middleware/corsPolicy.js). Production: chỉ whitelist. |
+| **`JWT_SECRET`** | Trùng giữa gateway, auth, mọi chỗ verify JWT |
+| **`GATEWAY_INTERNAL_TOKEN`** | Tin `x-user-id` chỉ khi header internal đúng |
+| **`USER_SERVICE_INTERNAL_TOKEN`** | Route `/api/users/internal/*` |
+| **`CHAT_INTERNAL_TOKEN`** | Chat internal |
+| **`NOTIFICATION_INTERNAL_TOKEN`** | Tạo notification nội bộ |
+| **`REALTIME_INTERNAL_TOKEN`** | `POST` publish → socket-service |
+| **`CORS_ORIGIN`** | Whitelist origin (có `https://atrium.dev` khi dev LAN) |
+| **`SINGLE_ORG_MODE`** | Một công ty / hạn chế tạo org công khai |
 
-Ma trận đầy đủ + rotate secret: **[`docs/security-runbook.md`](docs/security-runbook.md)**.
+Runbook: [`docs/security-runbook.md`](docs/security-runbook.md). Thư mục `devops/` / `docs/` / `scripts/` không nằm trong git (local). **Rotate secret:** code chưa dual-window — cập nhật mọi file sync **cùng lúc** rồi restart cùng đợt (`node scripts/rotate-secrets.mjs --phase A|B|C`; kiểm tra `node scripts/check-env-secret-sync.mjs --vs-history --require-rotated`). `NOTIFICATION_INTERNAL_TOKEN` phải khác `GATEWAY_INTERNAL_TOKEN`. Không rotate `ENCRYPTION_MASTER_KEY` khi chưa có dual-key. Trước deploy, xác nhận `.env` không có `RBAC_TEST_UNLOCK=true` và secret không còn placeholder (`change-me`, `your-secret-key`).
 
 ---
 
-## Chạy hệ thống
+## Chạy hệ thống (dev hiện tại)
 
-**Docker (khuyến nghị)** — [`docs/DOCKER-COMPOSE.md`](docs/DOCKER-COMPOSE.md):
+### 1. Swarm app
 
 ```bash
-# Đầy đủ (tạo .env ở root repo trước)
+# .env root + service .env đã có (SINGLE_ORG_MODE, token, …)
+bash devops/swarm/build-local-images.sh <service-name>   # chỉ service vừa sửa
+SKIP_SECURITY_ENV_CHECK=1 bash devops/swarm/deploy-stack.sh
+# hoặc: docker service update --force --update-parallelism 1 --update-order start-first atrium_<service>
+```
+
+### 2. Infra AI trên Swarm (Ollama / MinIO / Qdrant)
+
+Đã nằm trong `docker-stack.yml`. Sau deploy lần đầu (hoặc đổi model):
+
+```bash
+bash devops/swarm/dev-enable-profile.sh          # deploy + pull model
+# hoặc: bash devops/swarm/dev-enable-profile.sh --skip-deploy
+```
+
+### 3. Edge Traefik + frontend (SPA)
+
+Chi tiết: [`docs/edge-traefik-split-domain.md`](docs/edge-traefik-split-domain.md).
+
+```bash
+# hosts: 127.0.0.1 atrium.dev api.atrium.dev
+# Dừng host Nginx nếu đang chiếm 80/443
+mkcert -cert-file certs/cert.pem -key-file certs/key.pem atrium.dev api.atrium.dev localhost 127.0.0.1
+docker build -f client/Dockerfile -t atrium-client:latest ./client
+docker network create --driver overlay --attachable edge-public 2>/dev/null || true
+docker stack deploy -c edge-stack.yml edge
+# App stack (web-client + api-gateway labels) — sau hoặc cùng đợt deploy-stack.sh
+curl -skf https://api.atrium.dev/api/health
+# Browser: https://atrium.dev
+```
+
+### Compose full stack (tuỳ chọn)
+
+```bash
 docker compose up -d --build
-
-# Dev + hot reload (nếu dùng file dev)
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+# Dev hot reload: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
-**Frontend** (API gateway đã có tại `:3000`):
+Chi tiết Compose: [`docs/DOCKER-COMPOSE.md`](docs/DOCKER-COMPOSE.md).
 
-```bash
-cd client && npm install && npm run dev
-# Mặc định Vite: http://localhost:5173 — proxy /api (vite.config)
+---
+
+## AI Project (hai giai đoạn, có người duyệt)
+
+Lập kế hoạch dự án có người duyệt: **WHAT** (SRS) → Gate 1 → **HOW** (WBS/lịch) → Gate 2 → tạo project.
+
+![Sơ đồ quy trình hoạt động AI Project — LangGraph, Two-phase HITL](docs/ai-project/diagrams/ai-operating-flow.jpg)
+
+Sơ đồ trên là **kiến trúc đề xuất**: vòng đời Input → Project Ready, LangGraph WHAT/HOW (kể cả subgraph), Hybrid RAG, Gate và materialize.
+
+```mermaid
+flowchart LR
+  FE[Trinh_duyet] --> GW[API_Gateway]
+  GW --> PS[Dich_vu_Project]
+  PS -->|Cong_duyet_Pack| Pack[(Pack)]
+  PS -->|Khoi_chay_noi_bo| AI[Dich_vu_AI_Planning]
+  AI --> ORCH[Dieu_phoi_WHAT_HOW]
+  AI --> RAG[Truy_hoi_ngu_nghia]
 ```
 
-**Kiểm tra tĩnh (file then chốt bảo mật):**
+| Thành phần | Việc làm |
+|------------|----------|
+| **Dịch vụ Project** | Pack, Gate 1/2, khởi chạy phân tích, tạo project từ kế hoạch đã duyệt |
+| **Dịch vụ AI Planning** | Điều phối agent WHAT/HOW, chat LLM (**Alibaba Cloud API**), công cụ phân tích, truy hồi ngữ nghĩa |
+| **Gate vs trong lần chạy** | Gate = duyệt Pack; trong lần chạy có thể tạm dừng hỏi người (không thay Gate) |
 
-```bash
-node scripts/security-boundary-check.js
-```
+Hub + sơ đồ: [`docs/ai-project/README.md`](docs/ai-project/README.md) · [`docs/ai-project/diagrams/`](docs/ai-project/diagrams/).
 
 ---
 
 ## Frontend (`client/`)
 
-- Entry: [`client/src/main.jsx`](client/src/main.jsx) — providers + `App`.  
-- HTTP chính: [`client/src/services/api.js`](client/src/services/api.js) (token, toast, 401, gateway-trust).  
-- Hướng dẫn UI / cài đặt: [`client/README.md`](client/README.md).
+- Entry: [`client/src/main.jsx`](client/src/main.jsx) — providers + `App`.
+- Routes suite: [`client/src/App.jsx`](client/src/App.jsx) (`/app/communicate`, `/app/collaborate`, `/app/me`, `/app/admin`).
+- HTTP: [`client/src/services/api.js`](client/src/services/api.js); BFF bootstrap qua gateway.
+- Hướng dẫn: [`client/README.md`](client/README.md).
 
 ---
 
@@ -216,15 +295,24 @@ node scripts/security-boundary-check.js
 
 | Tài liệu | Nội dung |
 |----------|----------|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Kiến trúc + realtime + HA phases |
+| [`docs/ai-project/README.md`](docs/ai-project/README.md) | AI Project Two-Phase HITL + sơ đồ |
+| [`docs/MIGRATION.md`](docs/MIGRATION.md) | Compose vs Swarm; stabilization |
+| [`docs/STRUCTURE.md`](docs/STRUCTURE.md) | Cây thư mục |
 | [`docs/README.md`](docs/README.md) | Hub `docs/` |
-| [`docs/DOCKER-COMPOSE.md`](docs/DOCKER-COMPOSE.md) | Compose, infra |
-| [`docs/security-runbook.md`](docs/security-runbook.md) | Token, header, kiểm tra sau deploy |
-| [`docs/SOCKET_LB.md`](docs/SOCKET_LB.md) | Socket / load balancer |
+| [`docs/edge-traefik-split-domain.md`](docs/edge-traefik-split-domain.md) | Traefik edge + split host (SoT) |
+| [`docs/lan-https-atrium.dev.md`](docs/lan-https-atrium.dev.md) | Legacy Nginx LAN (retired SoT) |
+| [`docs/DOCKER-COMPOSE.md`](docs/DOCKER-COMPOSE.md) | Compose infra/core/dev |
+| [`docs/security-runbook.md`](docs/security-runbook.md) | Token, header, sau deploy |
+| [`docs/SOCKET_LB.md`](docs/SOCKET_LB.md) | Socket / LB |
+| [`docs/FIREBASE_STORAGE.md`](docs/FIREBASE_STORAGE.md) | Signed URL chat files |
 | [`docs/spec-pack/00-INDEX.md`](docs/spec-pack/00-INDEX.md) | Gói đặc tả |
-| [`shared/README.md`](shared/README.md) | Thư viện shared |
+| [`docs/luong nghiep vu/00-overview.md`](docs/luong%20nghiep%20vu/00-overview.md) | Luồng nghiệp vụ theo nhóm suite |
+| [`devops/swarm/README.md`](devops/swarm/README.md) | Deploy / ops Swarm |
+| [`shared/README.md`](shared/README.md) | Package `@enterprise/shared` |
 
 ---
 
 ## License
 
-Xem [LICENSE](LICENSE) nếu có trong repo.
+Xem [LICENSE](docs/LICENSE).

@@ -1,16 +1,105 @@
 const UserRole = require('../models/UserRole');
-const Role = require('../models/Role');
-const { getRedisClient, logger } = require('/shared');
-const axios = require('axios');
+const { getRedisClient, logger } = require('@enterprise/shared');
+const { isTestUnlockEnabled } = require('../utils/rbacTestUnlock');
+const {
+  MASTER_PERMISSIONS,
+  materializeLegacyPermissions,
+  resolveMasterKeysForLegacyAction,
+  isValidMasterPermission,
+} = require('../config/rbacPermissions');
 
-const ORGANIZATION_SERVICE_URL = process.env.ORGANIZATION_SERVICE_URL || 'http://organization-service:3013';
+/**
+ * GET user permissions từ Position → Org Role.
+ * SoT FE: `grantScopes` { permissionCode: scope }.
+ */
+function packUserPermissions(grantScopes = {}) {
+  const scopes =
+    grantScopes && typeof grantScopes === 'object' && !Array.isArray(grantScopes)
+      ? grantScopes
+      : {};
+  const codes = Object.keys(scopes).filter(isValidMasterPermission);
+  const normalized = {};
+  for (const code of codes) normalized[code] = scopes[code];
+  return {
+    permissions: codes.length ? materializeLegacyPermissions(codes) : [],
+    grantScopes: normalized,
+  };
+}
 
-function isTestUnlockEnabled() {
-  return String(process.env.RBAC_TEST_UNLOCK || '').trim().toLowerCase() === 'true';
+let rbacService;
+function getRbac() {
+  if (!rbacService) rbacService = require('./rbac.service');
+  return rbacService;
+}
+
+const PERMISSION_CACHE_TTL_SEC = 300;
+
+function parsePermissionCache(raw) {
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed;
+}
+
+/**
+ * Cache codes-only (legacy) hoặc full `{ codes, grantScopes }`.
+ * Mảng legacy `{resource, actions}` bỏ qua — gộp nhiều permission vào một resource.
+ */
+function readCachedGrantCodes(raw) {
+  const parsed = parsePermissionCache(raw);
+  if (!parsed || !Array.isArray(parsed.codes)) return null;
+  return parsed.codes.map((code) => String(code || '').trim()).filter(Boolean);
+}
+
+/** Hit chỉ khi có `grantScopes` map — thiếu = miss (shape cũ chỉ `{ codes }`). */
+function readCachedGrantScopes(raw) {
+  const parsed = parsePermissionCache(raw);
+  if (
+    !parsed ||
+    !parsed.grantScopes ||
+    typeof parsed.grantScopes !== 'object' ||
+    Array.isArray(parsed.grantScopes)
+  ) {
+    return null;
+  }
+  const grantScopes = {};
+  for (const [code, scope] of Object.entries(parsed.grantScopes)) {
+    const key = String(code || '').trim().toLowerCase();
+    if (!key || !isValidMasterPermission(key)) continue;
+    grantScopes[key] = String(scope || 'ORGANIZATION').trim().toUpperCase();
+  }
+  return grantScopes;
+}
+
+function buildPermissionCachePayload(grantScopes) {
+  const packed = packUserPermissions(grantScopes);
+  return {
+    codes: Object.keys(packed.grantScopes),
+    grantScopes: packed.grantScopes,
+  };
+}
+
+async function writePermissionCache(redis, cacheKey, grantScopes) {
+  if (!redis || typeof redis.setex !== 'function') return;
+  const payload = buildPermissionCachePayload(grantScopes);
+  if (!payload.codes.length) return;
+  await redis.setex(cacheKey, PERMISSION_CACHE_TTL_SEC, JSON.stringify(payload));
+}
+
+function grantCodesAllow(codes, action) {
+  const actionKey = String(action || '').trim();
+  if (!actionKey || !codes.length) return false;
+  if (isValidMasterPermission(actionKey) && codes.includes(actionKey)) return true;
+  const needed = resolveMasterKeysForLegacyAction(actionKey);
+  return needed.length > 0 && needed.some((key) => codes.includes(key));
 }
 
 class PermissionService {
-  // Kiểm tra quyền truy cập
   async checkPermission(userId, serverId, action) {
     try {
       if (isTestUnlockEnabled()) {
@@ -20,14 +109,12 @@ class PermissionService {
         };
       }
 
-      // Kiểm tra cache trước
       const redis = getRedisClient();
+      const cacheKey = `permissions:${userId}:${serverId}`;
       if (redis) {
-        const cacheKey = `permissions:${userId}:${serverId}`;
-        const cached = await redis.get(cacheKey);
-        if (cached) {
-          const permissions = JSON.parse(cached);
-          const allowed = this.hasPermission(permissions, action);
+        const cachedCodes = readCachedGrantCodes(await redis.get(cacheKey));
+        if (cachedCodes) {
+          const allowed = grantCodesAllow(cachedCodes, action);
           return {
             allowed,
             reason: allowed ? null : 'Insufficient permissions',
@@ -35,33 +122,20 @@ class PermissionService {
         }
       }
 
-      // Lấy roles của user trong server
-      const userRoles = await UserRole.find({
-        userId,
-        serverId,
-        isActive: true,
-        $or: [
-          { expiresAt: null },
-          { expiresAt: { $gt: new Date() } },
-        ],
-      }).populate('roleId');
-
-      // Lấy tất cả permissions từ các roles
-      const allPermissions = [];
-      for (const userRole of userRoles) {
-        if (userRole.roleId && userRole.roleId.permissions) {
-          allPermissions.push(...userRole.roleId.permissions);
-        }
+      // Cutover: chỉ Position → Org Role → Permission (không UserRole/pack dual).
+      let grantScopes = {};
+      try {
+        const access = await getRbac().collectEffectiveOrgAccess(userId, serverId);
+        grantScopes =
+          access?.grantScopes && typeof access.grantScopes === 'object' ? access.grantScopes : {};
+      } catch (e) {
+        logger.warn('[permission] collectEffectiveOrgAccess failed', e.message);
       }
 
-      // Kiểm tra quyền
-      const allowed = this.hasPermission(allPermissions, action);
+      const masterGrants = Object.keys(grantScopes);
+      const allowed = grantCodesAllow(masterGrants, action);
 
-      // Cache permissions
-      if (redis) {
-        const cacheKey = `permissions:${userId}:${serverId}`;
-        await redis.setex(cacheKey, 300, JSON.stringify(allPermissions)); // 5 minutes
-      }
+      await writePermissionCache(redis, cacheKey, grantScopes);
 
       return {
         allowed,
@@ -76,21 +150,43 @@ class PermissionService {
     }
   }
 
-  // Kiểm tra user có permission không
   hasPermission(permissions, action) {
     if (!permissions || permissions.length === 0) {
       return false;
     }
 
-    // Parse action: "chat:read" -> { resource: "chat", action: "read" }
-    const [resource, actionType] = action.split(':');
+    const actionKey = String(action || '').trim();
+    if (isValidMasterPermission(actionKey)) {
+      // Role.permissions is legacy shape — map via reverse check of materialize
+      const neededLegacy = materializeLegacyPermissions([actionKey]);
+      for (const entry of neededLegacy) {
+        for (const perm of permissions) {
+          if (perm.resource === entry.resource || perm.resource === '*') {
+            if (
+              entry.actions.some(
+                (a) =>
+                  (perm.actions || []).includes(a) ||
+                  (perm.actions || []).includes('*') ||
+                  (perm.actions || []).includes('admin')
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+
+    const [resource, actionType] = actionKey.split(':');
+    if (!resource || !actionType) return false;
 
     for (const perm of permissions) {
       if (perm.resource === resource || perm.resource === '*') {
         if (
-          perm.actions.includes(actionType) ||
-          perm.actions.includes('*') ||
-          perm.actions.includes('admin')
+          (perm.actions || []).includes(actionType) ||
+          (perm.actions || []).includes('*') ||
+          (perm.actions || []).includes('admin')
         ) {
           return true;
         }
@@ -100,38 +196,42 @@ class PermissionService {
     return false;
   }
 
-  // Lấy tất cả permissions của user trong server
   async getUserPermissions(userId, serverId) {
     try {
       if (isTestUnlockEnabled()) {
-        return [{ resource: '*', actions: ['*'] }];
+        const all = {};
+        for (const code of MASTER_PERMISSIONS) all[code] = 'ORGANIZATION';
+        return packUserPermissions(all);
       }
 
-      const userRoles = await UserRole.find({
-        userId,
-        serverId,
-        isActive: true,
-        $or: [
-          { expiresAt: null },
-          { expiresAt: { $gt: new Date() } },
-        ],
-      }).populate('roleId');
-
-      const allPermissions = [];
-      for (const userRole of userRoles) {
-        if (userRole.roleId && userRole.roleId.permissions) {
-          allPermissions.push(...userRole.roleId.permissions);
+      const redis = getRedisClient();
+      const cacheKey = `permissions:${userId}:${serverId}`;
+      if (redis && typeof redis.get === 'function') {
+        try {
+          const cachedScopes = readCachedGrantScopes(await redis.get(cacheKey));
+          if (cachedScopes) {
+            return packUserPermissions(cachedScopes);
+          }
+        } catch (e) {
+          logger.warn('[permission] redis getUserPermissions cache read failed', e.message);
         }
       }
 
-      return allPermissions;
+      try {
+        const access = await getRbac().collectEffectiveOrgAccess(userId, serverId);
+        const grantScopes =
+          access?.grantScopes && typeof access.grantScopes === 'object' ? access.grantScopes : {};
+        await writePermissionCache(redis, cacheKey, grantScopes);
+        return packUserPermissions(grantScopes);
+      } catch (_) {
+        return packUserPermissions({});
+      }
     } catch (error) {
       logger.error('Error getting user permissions:', error);
       throw new Error(`Error getting user permissions: ${error.message}`);
     }
   }
 
-  // Lấy role của user trong server (cho API Gateway)
   async getUserRole(userId, serverId) {
     try {
       if (isTestUnlockEnabled()) {
@@ -148,10 +248,7 @@ class PermissionService {
         userId,
         serverId,
         isActive: true,
-        $or: [
-          { expiresAt: null },
-          { expiresAt: { $gt: new Date() } },
-        ],
+        $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
       })
         .populate('roleId', 'name permissions color')
         .sort({ 'roleId.priority': -1 })
@@ -170,4 +267,9 @@ class PermissionService {
 }
 
 module.exports = new PermissionService();
-
+module.exports.packUserPermissions = packUserPermissions;
+module.exports.readCachedGrantCodes = readCachedGrantCodes;
+module.exports.readCachedGrantScopes = readCachedGrantScopes;
+module.exports.buildPermissionCachePayload = buildPermissionCachePayload;
+module.exports.writePermissionCache = writePermissionCache;
+module.exports.PERMISSION_CACHE_TTL_SEC = PERMISSION_CACHE_TTL_SEC;

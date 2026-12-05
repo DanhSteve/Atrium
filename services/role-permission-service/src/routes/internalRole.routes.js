@@ -9,4 +9,23 @@ router.post(
   roleController.purgeByServerContext.bind(roleController)
 );
 
+router.post(
+  '/backfill-role-read',
+  internalGatewayAuth,
+  roleController.backfillRoleRead.bind(roleController)
+);
+
+router.post(
+  '/backfill-role-read/:serverId',
+  internalGatewayAuth,
+  roleController.backfillRoleRead.bind(roleController)
+);
+
+/** Org-service S2S — bulk UserRole theo server (admin list enrich). */
+router.get(
+  '/server/:serverId/assignments',
+  internalGatewayAuth,
+  roleController.listAssignmentsByServer.bind(roleController)
+);
+
 module.exports = router;

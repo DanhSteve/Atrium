@@ -43,10 +43,11 @@ function isReadyForQaListTitle(title) {
 /** List object: statusKey `qa` hoặc title Ready for QA. */
 function isReadyForQaList(list) {
   if (!list) return false;
+  if (list.autoCreateTestCases === true) return true;
   const statusKey = String(list.statusKey || '')
     .trim()
     .toLowerCase();
-  if (statusKey === 'qa') return true;
+  if (statusKey === 'qa' || statusKey === 'review') return true;
   return isReadyForQaListTitle(list.title);
 }
 

@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useAppStrings } from '../../../locales/appStrings';
 import { projectAPI } from '../../../services/api/projectAPI';
+import { taskAPI } from '../../../services/api/taskAPI';
 import { resolveApiErrorMessage } from '../../../utils/resolveApiErrorMessage';
 import { repairUtf8Mojibake } from '../../../utils/utf8Mojibake';
 import ProjectHubSprintBoardCard from '../hub/ProjectHubSprintBoardCard';
@@ -445,6 +446,7 @@ export default function TaskBoardWorkspacePanel({
   onUpdateCard,
   onReorderList,
   onRefresh,
+  onCreateTestCase = null,
   onCreateBoard = null,
   canCreateBoard = false,
   boardCapabilities = null,
@@ -1354,6 +1356,14 @@ export default function TaskBoardWorkspacePanel({
           onConfirmReadyToDone={
             canConfirmReadyToDone && !isWorkflowDone ? onConfirmReadyToDone : null
           }
+          onRetryAutoTestCase={async (cardId) => {
+            try {
+              await taskAPI.retryAutoTestCases(cardId, workspaceSlug ? { workspaceSlug } : {});
+              await onRefresh?.();
+            } catch (error) {
+              toast.error(resolveApiErrorMessage(error, { t, fallback: 'Không thể thử lại tạo ca kiểm thử' }));
+            }
+          }}
         />
       );
     }
@@ -2258,6 +2268,8 @@ export default function TaskBoardWorkspacePanel({
         lists={listMap}
         boards={boardsForMove}
         currentBoardId={selectedBoardId}
+        canManageLists={canManageLists}
+        isProjectBoard={Boolean(hubProjectId)}
         onClose={() => {
           setMenuList(null);
           setMenuAnchor(null);
@@ -2282,6 +2294,7 @@ export default function TaskBoardWorkspacePanel({
           setCardMenuAnchor(null);
         }}
         onOpenCard={(c, panel) => openCardDetail(c, panel)}
+        onCreateTestCase={onCreateTestCase}
         onRefresh={onRefresh}
       />
 

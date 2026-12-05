@@ -22,6 +22,33 @@ const HOW_REACT_CATALOG = Object.freeze([
   'ScheduleTool',
 ]);
 
+/** Section id → tools that write it. Dependents are added by the closure. */
+const HOW_SECTION_TOOLS = Object.freeze({
+  tasks: Object.freeze(['WbsTool']),
+  dependencies: Object.freeze(['DependencyTool']),
+  risks: Object.freeze(['RiskTool']),
+  quality: Object.freeze(['QualityPlanTool']),
+  effort: Object.freeze(['EffortTool']),
+  effort_roles: Object.freeze(['EffortTool']),
+  assignments: Object.freeze(['ScheduleTool']),
+  schedule: Object.freeze(['ScheduleTool']),
+  releases: Object.freeze(['ScheduleTool']),
+});
+
+/**
+ * @param {string[]} sectionIds
+ * @returns {string[]} catalog-ordered seed tools
+ */
+function toolsForHowSections(sectionIds) {
+  const wanted = new Set();
+  for (const raw of Array.isArray(sectionIds) ? sectionIds : []) {
+    const tools = HOW_SECTION_TOOLS[String(raw || '').trim()];
+    if (!tools) continue;
+    for (const tool of tools) wanted.add(tool);
+  }
+  return HOW_REACT_CATALOG.filter((name) => wanted.has(name));
+}
+
 function buildDependentIndex(deps = HOW_TOOL_DEPENDENCIES) {
   const index = new Map();
   for (const [toolName, prereqs] of Object.entries(deps || {})) {
@@ -69,13 +96,17 @@ function resolveHowRerunClosure(seedTools) {
 }
 
 /**
- * @param {{ force?: boolean, rerunTools?: string[] }} opts
+ * Section seeds win over a raw tool list. Unknown section ids are ignored.
+ * @param {{ force?: boolean, rerunTools?: string[], rerunSections?: string[] }} opts
  * @returns {string[]}
  */
-function resolveForceRerunSet({ force = false, rerunTools = [] } = {}) {
-  const seeds = Array.isArray(rerunTools)
-    ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
-    : [];
+function resolveForceRerunSet({ force = false, rerunTools = [], rerunSections = [] } = {}) {
+  const fromSections = toolsForHowSections(rerunSections);
+  const seeds = fromSections.length
+    ? fromSections
+    : Array.isArray(rerunTools)
+      ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
   if (seeds.length) return resolveHowRerunClosure(seeds);
   if (force) return [...HOW_REACT_CATALOG];
   return [];
@@ -86,4 +117,6 @@ module.exports = {
   HOW_REACT_CATALOG,
   resolveHowRerunClosure,
   resolveForceRerunSet,
+  toolsForHowSections,
+  HOW_SECTION_TOOLS,
 };

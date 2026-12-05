@@ -1,0 +1,31 @@
+sequenceDiagram
+    actor User as User
+    participant Client as Client
+    participant Gateway as ApiGateway
+    participant Redis as BffRedis
+    participant UserSvc as UserService
+    participant OrgSvc as OrganizationService
+    participant NotifSvc as NotificationService
+    participant FriendSvc as FriendService
+
+    User->>Client: Vao /app sau login
+    Client->>Gateway: GET /api/bootstrap?suite=communicate
+    Gateway->>Gateway: Verify JWT
+    Gateway->>Redis: bff:bootstrap userId suite
+
+    alt Cache HIT
+        Gateway-->>Client: 200 + X-Bff-Cache HIT
+    else Cache miss
+        par Downstream
+            Gateway->>UserSvc: GET /api/users/me
+            Gateway->>OrgSvc: GET /api/organizations/my
+            Gateway->>NotifSvc: GET /api/notifications
+            Gateway->>FriendSvc: GET /api/friends/pending
+        end
+        alt Profile thieu
+            Gateway-->>Client: 404/503
+        else Hop le
+            Gateway->>Redis: SET TTL
+            Gateway-->>Client: user company badges singleOrgMode
+        end
+    end

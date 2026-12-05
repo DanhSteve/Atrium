@@ -190,7 +190,8 @@ export const requirementAPI = {
    * Start / re-run WHAT or HOW.
    * WHAT Fast Start: { phase:'what', mode:'requirement', snapshotPolicy:'reuse_if_valid' }
    *   — BE preflight prepares when needed; do not chain prepare_only on Run path.
-   * HOW selective: { phase:'how', force:true, rerunTools:['WbsTool'] } — server expands cascade.
+   * HOW selective: { phase:'how', force:true, rerunSections:['assignments'] }
+   *   — server maps the section to tools and expands the DAG. rerunTools still accepted.
    * Full HOW: { phase:'how', force:true } (no rerunTools).
    */
   startPhaseAiPlanning: (organizationId, packId, body = {}, options = {}) => {

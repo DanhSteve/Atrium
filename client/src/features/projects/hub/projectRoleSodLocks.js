@@ -15,6 +15,7 @@ const SOD_LOCKED_BY_ROLE_KEY = Object.freeze({
     'planning:po_review',
     'handover:accept',
     'uat:sign_off',
+    'project:complete',
   ]),
   project_manager: Object.freeze([
     'planning:pm_review',

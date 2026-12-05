@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<title>Dashboard thống kê run AI</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1600px; height: auto; overflow: visible; }
+  body {
+    font-family: "Segoe UI", sans-serif;
+    background: #eef2f6;
+    color: #1c2430;
+    padding: 28px 32px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  header { display: flex; justify-content: space-between; align-items: flex-end; flex: 0 0 auto; }
+  h1 { font-size: 40px; font-weight: 650; margin: 0; letter-spacing: -0.4px; }
+  .sub { margin: 8px 0 0; color: #5c6b7c; font-size: 18px; }
+  .stamp { text-align: right; color: #5c6b7c; font-size: 16px; line-height: 1.45; }
+  .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
+  .kpi { background: #fff; border: 1px solid #d9e1ea; border-radius: 12px; padding: 14px 16px 12px; }
+  .kpi b { display: block; font-size: 34px; line-height: 1; font-weight: 650; }
+  .kpi span { display: block; margin-top: 8px; color: #5c6b7c; font-size: 13px; }
+  .ok { color: #0d7a45; }
+  .warn { color: #9a5b00; }
+  .info { color: #1d4e89; }
+  .grid { display: grid; grid-template-columns: 1.05fr 1.2fr 0.9fr; gap: 16px; }
+  section { background: #fff; border: 1px solid #d9e1ea; border-radius: 12px; padding: 18px 20px 14px; display: flex; flex-direction: column; }
+  h2 { margin: 0 0 12px; font-size: 24px; font-weight: 650; }
+  table { width: 100%; border-collapse: collapse; font-size: 20px; }
+  .compare table { font-size: 18px; }
+  .compare td { padding: 8px 0; }
+  th { text-align: right; font-size: 17px; font-weight: 650; color: #5c6b7c; padding: 0 0 8px; }
+  th:first-child { text-align: left; }
+  td { padding: 9px 0; border-bottom: 1px solid #eef2f6; vertical-align: middle; }
+  td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  .compare { margin-top: 0; background: #fff; border: 1px solid #d9e1ea; border-radius: 12px; padding: 18px 20px 14px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 32px; margin-top: 8px; }
+  .rowlab { display: flex; justify-content: space-between; font-size: 17px; margin-bottom: 8px; gap: 8px; }
+  .track { height: 16px; background: #e7edf3; border-radius: 99px; overflow: hidden; margin-bottom: 14px; }
+  .fill { height: 100%; border-radius: 99px; }
+  .plus { background: #1d4e89; }
+  .flash { background: #c47b12; }
+  footer { margin-top: 0; color: #5c6b7c; font-size: 17px; line-height: 1.45; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Đánh giá AI project</h1>
+      <p class="sub">Workbook 20 yêu cầu khách hàng · 17–23/11/2026</p>
+    </div>
+    <div class="stamp">
+      DashScope 17–23/11<br />
+      plus 220 lần gọi · flash 36 lần gọi
+    </div>
+  </header>
+
+  <div class="grid">
+    <section>
+      <h2>Thời gian trung bình</h2>
+      <table>
+        <tr><th></th><th>plus</th><th>flash</th></tr>
+        <tr><td>Tổng</td><td>179,7 s</td><td>174,0 s</td></tr>
+        <tr><td>Số lần gọi</td><td>220</td><td>36</td></tr>
+        <tr><td>Nhanh nhất</td><td>93,5 s</td><td>160,5 s</td></tr>
+        <tr><td>Chậm nhất</td><td>256,5 s</td><td>187,5 s</td></tr>
+      </table>
+    </section>
+    <section>
+      <h2>Token DashScope · 17–23/11</h2>
+      <table>
+        <tr><th></th><th>plus</th><th>flash</th></tr>
+        <tr><td>Tổng</td><td>985,38K</td><td>198,73K</td></tr>
+        <tr><td>Input</td><td>691K</td><td>107,72K</td></tr>
+        <tr><td>Output</td><td>257,58K</td><td>59,01K</td></tr>
+        <tr><td>Input cache hit</td><td>36,8K</td><td>31,2K</td></tr>
+        <tr><td>TB input / call</td><td>3,14K</td><td>2,99K</td></tr>
+        <tr><td>TB output / call</td><td>1,17K</td><td>1,66K</td></tr>
+      </table>
+    </section>
+    <section>
+      <h2>Lần gọi trung bình / section</h2>
+      <table>
+        <tr><th></th><th>plus</th><th>flash</th></tr>
+        <tr><td>Dependency</td><td>10,3</td><td>1</td></tr>
+        <tr><td>WBS</td><td>4,2</td><td>10,5</td></tr>
+        <tr><td>Quality</td><td>2,7</td><td>3</td></tr>
+        <tr><td>Risk</td><td>1</td><td>1</td></tr>
+      </table>
+    </section>
+  </div>
+
+  <div class="compare">
+    <h2>Plus và flash trên cùng 20 yêu cầu</h2>
+    <p class="sub" style="margin:0 0 8px">Thanh xanh là plus, thanh cam là flash. Thang task tối đa 50, cạnh tối đa 12, thời gian tối đa 200 giây.</p>
+    <div class="cols">
+      <div>
+        <div class="rowlab"><span>Task WBS trung bình</span><span>plus 40,6 · flash 25,5</span></div>
+        <div class="track"><div class="fill plus" style="width:81%"></div></div>
+        <div class="track"><div class="fill flash" style="width:51%"></div></div>
+        <div class="rowlab"><span>Cạnh phụ thuộc trung bình</span><span>plus 10 · flash 0</span></div>
+        <div class="track"><div class="fill plus" style="width:83%"></div></div>
+        <div class="track"><div class="fill flash" style="width:0%"></div></div>
+      </div>
+      <div>
+        <div class="rowlab"><span>Thời gian trung bình</span><span>plus 179,7 s · flash 174,0 s</span></div>
+        <div class="track"><div class="fill plus" style="width:90%"></div></div>
+        <div class="track"><div class="fill flash" style="width:87%"></div></div>
+        <div class="rowlab"><span>Run HOW có ít nhất 1 cạnh</span><span>plus 90% · flash 0%</span></div>
+        <div class="track"><div class="fill plus" style="width:90%"></div></div>
+        <div class="track"><div class="fill flash" style="width:0%"></div></div>
+      </div>
+      <div>
+        <table>
+          <tr><td>Khoảng task plus</td><td>38–44</td></tr>
+          <tr><td>Task flash</td><td>24 và 27</td></tr>
+          <tr><td>Khoảng cạnh plus</td><td>0–23</td></tr>
+          <tr><td>Job WBS plus / flash</td><td>39/39 · 6/6</td></tr>
+          <tr><td>Dependency plus</td><td>trung bình 10,3 lần gọi</td></tr>
+          <tr><td>Dependency flash</td><td>1 lần mỗi run</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Thời gian tổng = trung bình WHAT 52,5 giây cộng thời gian HOW đã ghi. Số lần gọi lấy từ tổng token DashScope chia token trung bình mỗi call, kỳ 17–23/11: plus 220, flash 36. Token trên bảng là tổng console cùng kỳ.
+  </footer>
+</body>
+</html>

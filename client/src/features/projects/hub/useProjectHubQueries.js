@@ -270,7 +270,7 @@ export function useProjectHubMembersForecast(projectId, { enabled = true } = {})
 export function useProjectHubBoardDetail(
   boardId,
   apiCtx,
-  { includeCards = true, enabled = true } = {}
+  { includeCards = true, enabled = true, refetchOnMount = false } = {}
 ) {
   const queryClient = useQueryClient();
   const bid = String(boardId || '').trim();
@@ -279,7 +279,7 @@ export function useProjectHubBoardDetail(
     queryKey: queryKeys.projectHub.boardDetail(bid, scope),
     enabled: Boolean(bid) && enabled,
     staleTime: includeCards ? 15_000 : 30_000,
-    refetchOnMount: false,
+    refetchOnMount,
     queryFn: async () => {
       if (!includeCards) {
         const full = queryClient.getQueryData(queryKeys.projectHub.boardDetail(bid, 'full'));

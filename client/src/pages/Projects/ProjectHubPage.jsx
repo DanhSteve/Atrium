@@ -73,6 +73,7 @@ export default function ProjectHubPage({
     orgQueryFromSearch(searchParams) || readStoredLastOrganizationId();
   const boardIdFromQuery = boardQueryFromSearch(searchParams);
   const [orgId, setOrgId] = useState(orgIdFromQuery);
+  const [testCaseTarget, setTestCaseTarget] = useState(null);
 
   useEffect(() => {
     setOrgId(orgIdFromQuery);
@@ -257,7 +258,9 @@ export default function ProjectHubPage({
     currentModule === 'board' ||
     currentModule === 'list' ||
     currentModule === 'timeline' ||
-    currentModule === 'planning';
+    currentModule === 'planning' ||
+    currentModule === 'testCases' ||
+    currentModule === 'outputTestCases';
   const [wantFullBoardCards, setWantFullBoardCards] = useState(() => moduleWantsFullCards);
 
   useEffect(() => {
@@ -265,7 +268,9 @@ export default function ProjectHubPage({
       currentModule === 'board' ||
         currentModule === 'list' ||
         currentModule === 'timeline' ||
-        currentModule === 'planning'
+        currentModule === 'planning' ||
+        currentModule === 'testCases' ||
+        currentModule === 'outputTestCases'
     );
   }, [projectId, selectedTaskBoardId, currentModule]);
 
@@ -277,6 +282,14 @@ export default function ProjectHubPage({
     includeCards: wantFullBoardCards,
     enabled: boardDetailEnabled,
   });
+
+  useEffect(() => {
+    if (!selectedTaskBoardId || !wantFullBoardCards ||
+        !['testCases', 'outputTestCases'].includes(currentModule)) return;
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.projectHub.boardDetail(String(selectedTaskBoardId), 'full'),
+    });
+  }, [currentModule, selectedTaskBoardId, wantFullBoardCards, queryClient]);
 
   const taskBoardDetail = boardDetailQuery.data ?? null;
   const loadingTaskBoardDetail =
@@ -705,6 +718,7 @@ export default function ProjectHubPage({
       }}
       onReorderList={handleReorderBoardList}
       onRefresh={refreshTaskBoardView}
+      onCreateTestCase={(card) => setTestCaseTarget({ id: String(card._id || card.id), token: Date.now() })}
       onCreateBoard={canOpenCreateProjectWizard ? () => openProjectSetupWizard() : undefined}
       canCreateBoard={canOpenCreateProjectWizard}
       boardCapabilities={boardCapabilities}
@@ -788,6 +802,7 @@ export default function ProjectHubPage({
         onPatchBoardCards={applyBoardCardsPatch}
         workspaceSlug=""
         boardSlot={renderTaskBoardPanel(true)}
+        testCaseTarget={testCaseTarget}
         emptySlot={renderTaskBoardPanel(false)}
         onBack={() =>
           typeof onSwitchProject === 'function'

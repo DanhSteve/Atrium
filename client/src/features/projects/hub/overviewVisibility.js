@@ -28,6 +28,8 @@ export function resolveOverviewVisibility(hubCaps, opts = {}) {
     canShowAssigneeNames: false,
     canOpenBacklog: false,
     canOpenBoard: false,
+    canViewChangeRequests: false,
+    canViewTestMetrics: false,
   };
 
   if (!capsReady) return empty;
@@ -61,6 +63,8 @@ export function resolveOverviewVisibility(hubCaps, opts = {}) {
   const canShowAssigneeNames = canViewMemberBreakdown;
   const canOpenBacklog = Boolean(hubCaps?.canViewBacklog);
   const canOpenBoard = canViewWorkItems;
+  const canViewChangeRequests = Boolean(hubCaps?.canViewChangeRequests);
+  const canViewTestMetrics = canViewTaskMetrics;
 
   return {
     capsReady: true,
@@ -73,5 +77,7 @@ export function resolveOverviewVisibility(hubCaps, opts = {}) {
     canShowAssigneeNames,
     canOpenBacklog,
     canOpenBoard,
+    canViewChangeRequests,
+    canViewTestMetrics,
   };
 }

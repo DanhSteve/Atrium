@@ -55,7 +55,6 @@ import {
   getProjectMenuGroupLabelKey,
   getProjectsPostSelectNavItems,
   getProjectsPreSelectNavItems,
-  normalizeProjectModule,
   PROJECT_MENU_GROUPS,
 } from '../../utils/suiteNavConfig';
 import {
@@ -75,7 +74,10 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '../../lib/queryKeys';
 import { coerceDeliveryPhase } from '../../utils/projectPhaseNav';
-import { isAiHitlIncomplete } from '../../features/projects/phase1/aiHitl/aiHitlNavState';
+import {
+  isAiHitlIncomplete,
+  resolveProjectsSidebarActiveModule,
+} from '../../features/projects/phase1/aiHitl/aiHitlNavState';
 import {
   aiHitlNavLinkedPackQueryKey,
   loadLinkedPackForAiNav,
@@ -479,9 +481,12 @@ export default function ProjectsSidebar() {
   const { company, activeWorkspace } = useWorkspace();
 
   const projectId = String(projectIdParam || '').trim();
-  const activeModule = planningModule
-    ? `planning-${String(planningModule).toLowerCase()}`
-    : normalizeProjectModule(moduleParam || '');
+  // /ai-hitl/:hitlTab has no :module — must not fall through to overview.
+  const activeModule = resolveProjectsSidebarActiveModule({
+    pathname: location.pathname,
+    moduleParam,
+    planningModule,
+  });
 
   const { data: projectRow, isPending: projectRowPending } = useQuery({
     queryKey: queryKeys.projectHub.project(projectId),

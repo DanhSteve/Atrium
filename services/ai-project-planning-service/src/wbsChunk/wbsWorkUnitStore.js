@@ -168,11 +168,26 @@ async function updateUnit(workUnitId, env, mutate) {
 }
 
 async function markQueued(workUnitId, env = process.env) {
-  return updateUnit(workUnitId, env, (unit) => {
-    if (unit.status === 'SUCCEEDED' || unit.status === 'DEAD_LETTER') return;
-    unit.status = 'QUEUED';
-    unit.error = null;
-  });
+  const id = String(workUnitId || '').trim();
+  if (isWbsChunkMemoryStore(env)) {
+    return updateUnit(id, env, (unit) => {
+      if (unit.status === 'SUCCEEDED' || unit.status === 'DEAD_LETTER' || unit.status === 'RUNNING') {
+        return;
+      }
+      unit.status = 'QUEUED';
+      unit.error = null;
+    });
+  }
+  // Conditional write. A read-modify-write here races the worker: chunk 0 can
+  // finish and be overwritten back to QUEUED, so the parent polls until timeout.
+  const WbsWorkUnit = require('./WbsWorkUnit.model');
+  const doc = await WbsWorkUnit.findOneAndUpdate(
+    { workUnitId: id, status: { $in: ['PENDING', 'RETRY_WAIT'] } },
+    { $set: { status: 'QUEUED', error: null } },
+    { returnDocument: 'after' }
+  ).lean();
+  if (doc) return clone(doc);
+  return getWorkUnit(id, env);
 }
 
 /**

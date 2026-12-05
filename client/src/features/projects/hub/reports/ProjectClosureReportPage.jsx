@@ -126,6 +126,21 @@ function ClosureReportFilterDetail({ rows, t }) {
                   />
                 ) : null}
                 <DetailRow label={t('workspace.closureReportDetailTasksDone')} value={row.tasksDone} />
+                <DetailRow
+                  label={t('workspace.closureReportDetailIncomplete')}
+                  value={row.incompleteCount}
+                />
+                <DetailRow label={t('workspace.closureReportBugs')} value={row.bugCount} />
+                <DetailRow
+                  label={t('workspace.closureReportKpiOnTime')}
+                  value={
+                    row.onTime == null
+                      ? t('workspace.projectHubCompleteProjectOnTimeUnknown')
+                      : row.onTime
+                        ? t('workspace.projectHubCompleteProjectOnTimeYes')
+                        : t('workspace.projectHubCompleteProjectOnTimeNo')
+                  }
+                />
                 <DetailRow label={t('workspace.closureReportReopen')} value={row.reopenCount} />
                 {row.technologiesHandled?.length ? (
                   <DetailRow
@@ -340,6 +355,11 @@ export default function ProjectClosureReportPage({ projectId }) {
         <section className={REPORT_CARD_PAD}>
           <header className={REPORT_CARD_HEAD}>
             <h3 className={REPORT_CARD_TITLE}>{t('workspace.closureReportProcessTitle')}</h3>
+            {view.flags?.userFilterActive ? (
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                {t('workspace.closureReportProcessUserHint')}
+              </p>
+            ) : null}
           </header>
           <dl className="space-y-0">
             <div className="flex justify-between gap-2 border-b border-border/60 py-2.5 text-sm">

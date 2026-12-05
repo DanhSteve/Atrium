@@ -131,6 +131,64 @@ function buildDependencyPrompt({ semantic, facts, languageInstruction = '' }) {
   return { system, user };
 }
 
+function isDependencyEdge(value) {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      (value.predecessorTaskId || value.successorTaskId)
+  );
+}
+
+function questionsOf(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
+  const list = Array.isArray(row.openQuestions)
+    ? row.openQuestions
+    : Array.isArray(row.questions)
+      ? row.questions
+      : [];
+  return list.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+}
+
+function edgeListOf(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
+  if (Array.isArray(row.edges)) return row.edges;
+  if (Array.isArray(row.dependencies)) return row.dependencies;
+  if (Array.isArray(row.dependencyEdges)) return row.dependencyEdges;
+  return [];
+}
+
+/**
+ * qwen-flash-character often returns a bare edge array, one edge object,
+ * or a one-item array wrapping `{ edges }` instead of `{ edges, openQuestions }`.
+ */
+function readDependencyLlmPayload(data) {
+  const empty = { edges: [], openQuestions: [] };
+  if (!data || typeof data !== 'object') return empty;
+
+  if (Array.isArray(data)) {
+    const edges = [];
+    const openQuestions = [];
+    for (const item of data) {
+      if (isDependencyEdge(item)) {
+        edges.push(item);
+        continue;
+      }
+      edges.push(...edgeListOf(item).filter(isDependencyEdge));
+      openQuestions.push(...questionsOf(item));
+    }
+    return { edges, openQuestions };
+  }
+
+  const listed = edgeListOf(data);
+  const edgeList = listed.length ? listed : isDependencyEdge(data) ? [data] : [];
+
+  return {
+    edges: edgeList.filter(isDependencyEdge),
+    openQuestions: questionsOf(data),
+  };
+}
+
 async function invokeOneDependencyPrompt({
   system,
   user,
@@ -156,13 +214,7 @@ async function invokeOneDependencyPrompt({
       },
     };
   }
-  const data =
-    llm.data && typeof llm.data === 'object'
-      ? {
-          edges: Array.isArray(llm.data.edges) ? llm.data.edges : [],
-          openQuestions: Array.isArray(llm.data.openQuestions) ? llm.data.openQuestions : [],
-        }
-      : { edges: [], openQuestions: [] };
+  const data = readDependencyLlmPayload(llm.data);
   return {
     ok: true,
     data,
@@ -355,6 +407,7 @@ module.exports = {
   proposeDependencyWithLlm,
   proposeDependencyDeterministic,
   buildDependencyPrompt,
+  readDependencyLlmPayload,
   LLM_SHAPE,
   factsPromptSlice,
 };

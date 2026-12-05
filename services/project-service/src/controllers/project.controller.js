@@ -185,6 +185,7 @@ async function getProject(req, res) {
     let shaped = data;
     if (isClosureReportView(view)) {
       shaped = toProjectClosureReportView(data);
+      shaped = await projectCloseService.ensureClosureReportUserSlices(shaped);
     } else if (isHubView(view)) {
       shaped = toProjectHubView(data);
     }

@@ -252,7 +252,17 @@ function nextPlanningSortOrder(ctx, type, explicit) {
   return next;
 }
 
-async function createPlanningItemFast(ctx, { userId, type, title, description, parentPlanningMeta, sortOrder }) {
+async function createPlanningItemFast(ctx, {
+  userId,
+  type,
+  title,
+  description,
+  parentPlanningMeta,
+  sortOrder,
+  assigneeId = null,
+  startDate = null,
+  dueDate = null,
+}) {
   const itemType = type;
   let parentOid = null;
   if (parentPlanningMeta && itemType === 'feature') {
@@ -266,6 +276,9 @@ async function createPlanningItemFast(ctx, { userId, type, title, description, p
     }
   }
 
+  const assigneeOid = parseOid(assigneeId);
+  const nextStartDate = toImportTaskDate(startDate);
+  const nextDueDate = toImportTaskDate(dueDate);
   const row = await PlanningItem.create({
     organizationId: ctx.project.organizationId,
     projectId: ctx.project._id,
@@ -277,6 +290,9 @@ async function createPlanningItemFast(ctx, { userId, type, title, description, p
     priority: normalizePlanningPriority(),
     sortOrder: nextPlanningSortOrder(ctx, itemType, sortOrder),
     createdBy: userId,
+    ...(assigneeOid ? { assigneeId: assigneeOid } : {}),
+    ...(nextStartDate ? { startDate: nextStartDate } : {}),
+    ...(nextDueDate ? { dueDate: nextDueDate } : {}),
   });
   return row.toObject();
 }
@@ -342,6 +358,7 @@ async function createCardFast(ctx, {
     departmentId: null,
     divisionId: null,
     title: String(title || '').trim(),
+    summary: String(description || '').trim().slice(0, 500),
     description: String(description || '').trim().slice(0, 12000),
     assigneeId: synced.assigneeId || null,
     assignments: synced.assignments,
@@ -627,20 +644,33 @@ async function importBlueprintWorkItemsFast(input) {
       : null;
     const level = resolveBlueprintImportLevel(row);
     const title = String(row.name || blueprintTaskId).trim().slice(0, 240);
-    const frNote =
-      Array.isArray(row.sourceFrIds) && row.sourceFrIds.length
-        ? `\n\nSource FR: ${row.sourceFrIds.join(', ')}`
-        : '';
-    const description = `Blueprint task ${blueprintTaskId}${frNote}`.slice(0, 4000);
+    const description = String(row.description || '').trim().slice(0, 4000);
     const estimateHours =
       row.effortHours != null && Number.isFinite(Number(row.effortHours))
         ? Number(row.effortHours)
         : null;
-    const assigneeId = row.assigneeUserId || null;
+    const assigneeId = parseOid(row.assigneeUserId);
     const links = resolveBlueprintParentLinks(parentRef);
 
     try {
       const planningType = planningTypeForLevel(level);
+      if (!planningType && !isCardLevel(level)) {
+        stats.skipped += 1;
+        stats.warnings.push({
+          blueprintTaskId,
+          message: `unsupported_level:${level}`,
+        });
+        continue;
+      }
+
+      if (assigneeId) {
+        await ensureAssigneeBoardAccessFast({
+          boardId: ctx.board._id,
+          assigneeId,
+          actorId: userId,
+        });
+      }
+
       if (planningType) {
         const created = await createPlanningItemFast(ctx, {
           userId,
@@ -649,6 +679,9 @@ async function importBlueprintWorkItemsFast(input) {
           description,
           parentPlanningMeta: planningType === 'feature' ? links.parentPlanningMeta : null,
           sortOrder: row.sortOrder,
+          assigneeId,
+          startDate: row.startDate || null,
+          dueDate: row.dueDate || null,
         });
 
         idMap.set(blueprintTaskId, {
@@ -660,26 +693,11 @@ async function importBlueprintWorkItemsFast(input) {
           featureId: planningType === 'feature' ? created._id : null,
         });
         stats.planningItems += 1;
-        continue;
-      }
-
-      if (!isCardLevel(level)) {
-        stats.skipped += 1;
-        stats.warnings.push({
-          blueprintTaskId,
-          message: `unsupported_level:${level}`,
-        });
+        if (created.assigneeId) stats.assigned += 1;
         continue;
       }
 
       const issueType = cardIssueTypeForLevel(level);
-      if (assigneeId) {
-        await ensureAssigneeBoardAccessFast({
-          boardId: ctx.board._id,
-          assigneeId,
-          actorId: userId,
-        });
-      }
 
       const card = await createCardFast(ctx, {
         userId,

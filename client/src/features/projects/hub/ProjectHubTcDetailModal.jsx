@@ -203,6 +203,16 @@ export default function ProjectHubTcDetailModal({
           </div>
         ) : null}
       </dl>
+      {[
+        ['Điều kiện', testCase.preconditions],
+        ['Các bước kiểm thử', testCase.steps],
+        ['Kết quả mong đợi', testCase.expectedResult],
+      ].filter(([, value]) => String(value || '').trim()).map(([label, value]) => (
+        <div key={label}>
+          <p className="text-xs font-semibold text-muted-foreground">{label}</p>
+          <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{value}</p>
+        </div>
+      ))}
 
       {needsRetest && !workItemDone ? (
         <div

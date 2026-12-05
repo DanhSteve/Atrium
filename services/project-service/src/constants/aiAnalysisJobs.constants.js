@@ -97,7 +97,13 @@ const AI_ANALYSIS_JOB_OUTPUT_MAP = Object.freeze({
   },
   employeeMatching: { resource: ['fte', 'recommendations'] },
   scheduleCapacity: {
-    resource: ['assignments', 'assignmentsMeta', 'schedule'],
+    resource: [
+      'assignments',
+      'assignmentsMeta',
+      'schedule',
+      'containerOwners',
+      'capacityConflicts',
+    ],
     planning: ['completion', 'tasks'],
   },
   projectPlan: { planning: ['executionPlan'] },

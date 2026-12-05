@@ -128,6 +128,11 @@ export default function ClosureReportCharts({ view, selection, onSelect, t }) {
       <div className="grid grid-cols-1 items-stretch gap-3 lg:grid-cols-3">
         <ChartCard
           title={t('workspace.closureReportChartVelocity')}
+          hint={
+            flags.userFilterActive && !flags.userWorkSliceMissing
+              ? t('workspace.closureReportVelocityUserHint')
+              : undefined
+          }
           delay={0}
           className="lg:col-span-2"
         >
@@ -308,7 +313,15 @@ export default function ClosureReportCharts({ view, selection, onSelect, t }) {
           )}
         </ChartCard>
 
-        <ChartCard title={t('workspace.closureReportChartCr')} delay={0.16}>
+        <ChartCard
+          title={t('workspace.closureReportChartCr')}
+          hint={
+            flags.userFilterActive && flags.crScopedToUser && !crData.length
+              ? t('workspace.closureReportCrUserEmpty')
+              : undefined
+          }
+          delay={0.16}
+        >
           {crData.length ? (
             <ResponsiveContainer width="100%" height={220} key={`cr-${selectionKey}`}>
               <BarChart data={crData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>

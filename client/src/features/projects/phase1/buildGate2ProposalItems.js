@@ -11,6 +11,11 @@ import {
 import { pickHighestReadyCandidate } from './gate2/assignmentCatalogEdit.js';
 import { enrichAssignmentRowsWithSchedule } from './gate2/assignmentScheduleTrust.js';
 import {
+  resolveLeafEffortHours,
+  isContainerOwnerRecommendation,
+  sortAssignmentRowsByWbs,
+} from './gate2/assignmentWbsOrder.js';
+import {
   readSprintPlanningMeta,
   gate2StatusFromSprintExecution,
 } from './gate2/gate2SprintPlanningStatus.js';
@@ -246,7 +251,6 @@ function sortWbsTreeForGate2(nodes = []) {
   const roots = [];
 
   for (const n of byId.values()) {
-    const id = String(n.id);
     const pid =
       n.parentId != null && n.parentId !== '' ? String(n.parentId) : null;
     if (pid && byId.has(pid)) {
@@ -762,6 +766,9 @@ function makeAssignmentRow({
   provenance,
   origin,
   source,
+  assignmentKind,
+  wbsLevel,
+  level,
 }) {
   return withAiProvenance({
     logicalId,
@@ -783,6 +790,9 @@ function makeAssignmentRow({
     provenance,
     origin,
     source,
+    ...(assignmentKind ? { assignmentKind } : {}),
+    ...(wbsLevel ? { wbsLevel } : {}),
+    ...(level ? { level } : {}),
   });
 }
 
@@ -822,6 +832,7 @@ function resolveSuggestedCandidate(shortlist = [], assignment = null, effortHour
 }
 
 function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
+  const planningTasks = Array.isArray(container?.planning?.tasks) ? container.planning.tasks : [];
   const taskById = buildTaskById(container);
   const finalAssign = new Map();
   for (const a of container?.resource?.assignments || []) {
@@ -840,12 +851,11 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     const task = taskById.get(taskId);
     // Skip stale matching rows (old WBS ids) — otherwise Gate2 shows bare taskId as title.
     if (!task) continue;
+    // Container shortlists are owner-only — never leaf assignment rows (RULE-01).
+    if (isContainerOwnerRecommendation(rec, task) || !isLeafTaskRow(task)) continue;
     const shortlist = Array.isArray(rec.shortlist) ? rec.shortlist : [];
     const picked = finalAssign.get(taskId) || null;
-    const effortValue =
-      task?.effortHours != null && Number.isFinite(Number(task.effortHours))
-        ? Number(task.effortHours)
-        : null;
+    const effortValue = resolveLeafEffortHours(task);
     const suggested = resolveSuggestedCandidate(shortlist, picked, effortValue);
     const userId = String(suggested?.userId || '').trim();
     const displayName = resolveAssigneeLabel(userId, picked, suggested, nameByUserId);
@@ -971,7 +981,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     const picked = finalAssign.get(taskId) || null;
     const pickedId = String(picked?.userId || '').trim();
     if (pickedId) {
-      const effort = Number(task?.effortHours);
+      const effort = resolveLeafEffortHours(task);
       const available =
         picked.available_capacity != null ? Number(picked.available_capacity) : null;
       const overload =
@@ -986,7 +996,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
           assigneeUserId: pickedId,
           suggestedRoleKey: task?.suggestedRoleKey || '',
           taskIds: [taskId],
-          effortHours: Number.isFinite(effort) ? effort : null,
+          effortHours: effort,
           score: picked.score != null && Number.isFinite(Number(picked.score)) ? Number(picked.score) : null,
           availableHours: Number.isFinite(available) ? available : null,
           overload,
@@ -1005,6 +1015,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
         assignee: '—',
         taskIds: [taskId],
         suggestedRoleKey: task?.suggestedRoleKey || '',
+        effortHours: resolveLeafEffortHours(task),
         score: null,
         availableHours: null,
         overload: false,
@@ -1020,6 +1031,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     if (!isLeafTaskRow(task) || coveredTaskIds.has(taskId)) continue;
     const picked = finalAssign.get(taskId) || null;
     const pickedId = String(picked?.userId || '').trim();
+    const leafEffort = resolveLeafEffortHours(task);
     // Only accept assignment if it maps to a real current leaf (already in taskById).
     if (pickedId && taskById.has(taskId)) {
       rows.push(
@@ -1031,7 +1043,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
           assigneeUserId: pickedId,
           suggestedRoleKey: task.suggestedRoleKey || '',
           taskIds: [taskId],
-          effortHours: task.effortHours != null ? Number(task.effortHours) : null,
+          effortHours: leafEffort,
           score: picked.score != null && Number.isFinite(Number(picked.score)) ? Number(picked.score) : null,
           status: 'READY',
           summary: resolveAssigneeLabel(pickedId, picked, null, nameByUserId),
@@ -1047,7 +1059,7 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
         assignee: '—',
         taskIds: [taskId],
         suggestedRoleKey: task.suggestedRoleKey || '',
-        effortHours: task.effortHours != null ? Number(task.effortHours) : null,
+        effortHours: leafEffort,
         score: null,
         status: 'UNASSIGNED',
         summary: tr(t, 'requirements.gate2SynthUnassigned', 'unassigned'),
@@ -1059,72 +1071,9 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
     pack?.calendar?.startDate ||
     container?.planning?.completion?.projectStart ||
     null;
-  return enrichAssignmentRowsWithSchedule(rows, container, { projectStart });
-}
-
-function isoDay(value) {
-  const match = String(value || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : '';
-}
-
-function dateSpanByTask(schedule) {
-  const map = new Map();
-  for (const row of Array.isArray(schedule) ? schedule : []) {
-    const id = String(row?.taskId || '').trim();
-    const day = isoDay(row?.dateKey);
-    if (!id || !day) continue;
-    const current = map.get(id);
-    if (!current) {
-      map.set(id, { startDate: day, dueDate: day });
-      continue;
-    }
-    if (day < current.startDate) current.startDate = day;
-    if (day > current.dueDate) current.dueDate = day;
-  }
-  return map;
-}
-
-function scheduleRows(container) {
-  const tasks = Array.isArray(container?.planning?.tasks) ? container.planning.tasks : [];
-  const scheduleList = Array.isArray(container?.resource?.schedule)
-    ? container.resource.schedule
-    : [];
-  const spans = dateSpanByTask(scheduleList);
-  const scheduleUserByTask = new Map();
-  for (const row of scheduleList) {
-    const tid = String(row?.taskId || '').trim();
-    if (!tid || scheduleUserByTask.has(tid)) continue;
-    scheduleUserByTask.set(tid, String(row?.userId || '').trim());
-  }
-  const rows = [];
-  for (const task of tasks) {
-    const id = String(task?.id || task?.taskId || '').trim();
-    if (!id || !isLeafTaskRow(task)) continue;
-    const span = spans.get(id);
-    const startDate = isoDay(task.startDate) || span?.startDate || '';
-    const dueDate = isoDay(task.dueDate) || span?.dueDate || '';
-    if (!startDate && !dueDate) continue;
-    const effortHours =
-      task.effortHours != null && Number.isFinite(Number(task.effortHours))
-        ? Number(task.effortHours)
-        : null;
-    const unassignedSlot = scheduleUserByTask.get(id) === 'UNASSIGNED';
-    rows.push(
-      withAiProvenance({
-        logicalId: `sch:${id}`,
-        id,
-        section: 'schedule',
-        sectionLabel: SECTION_LABELS.schedule,
-        title: task.name || task.title || id,
-        startDate: startDate || null,
-        dueDate: dueDate || null,
-        effortHours,
-        status: unassignedSlot ? 'UNASSIGNED' : task.leveled ? 'LEVELED' : 'SCHEDULED',
-        summary: [startDate, dueDate].filter(Boolean).join(' – '),
-      })
-    );
-  }
-  return rows;
+  // Dates for owners/containers come from planning.tasks SoT (BE Schedule) — no FE rollup.
+  const enriched = enrichAssignmentRowsWithSchedule(rows, container, { projectStart });
+  return sortAssignmentRowsByWbs(enriched, planningTasks);
 }
 
 /**

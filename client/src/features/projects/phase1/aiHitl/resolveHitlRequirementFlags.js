@@ -32,6 +32,9 @@ export function resolveHitlRequirementFlags(input = {}) {
     canSubmit: Boolean(input.canSubmitOrg) || projectSubmit,
     canApprove: Boolean(input.canApproveOrg) || projectApprove,
     canRun: Boolean(input.canRunOrg) || projectApprove || projectSubmit,
+    // Same gate as POST phase-run: persona runAiPlanning, or project PM/PO.
+    canRunPhase:
+      Boolean(input.canRunOrg) || canReviewGate2Pm || canReviewGate2Po,
     // Gate2 activate: org create-from-pack OR project PO (planning:po_review)
     canPromote: Boolean(input.canPromoteOrg) || canReviewGate2Po,
     canReviewGate2Pm,

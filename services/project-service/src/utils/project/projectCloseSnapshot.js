@@ -403,6 +403,234 @@ function deriveReassignmentHistory(activities) {
   return out.slice(0, 200);
 }
 
+function roundHours(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function emptyIssueTypeCounts() {
+  return {
+    story: { count: 0, leadHours: [] },
+    task: { count: 0, leadHours: [] },
+    bug: { count: 0, leadHours: [] },
+  };
+}
+
+function issueTypeSummary(bucket) {
+  return {
+    story: { count: bucket.story.count, avgLeadTimeHours: average(bucket.story.leadHours) },
+    task: { count: bucket.task.count, avgLeadTimeHours: average(bucket.task.leadHours) },
+    bug: { count: bucket.bug.count, avgLeadTimeHours: average(bucket.bug.leadHours) },
+  };
+}
+
+function sprintVelocityTemplate(sprints) {
+  return (sprints || []).map((s) => ({
+    sprintId: s?.sprintId ? String(s.sprintId) : asStringOid(s?._id || s?.id) || null,
+    name: String(s?.name || '').trim(),
+    velocityHours: 0,
+  }));
+}
+
+/**
+ * Lát cắt việc / velocity / chất lượng theo assignee.
+ * Velocity = tổng estimate của việc đã xong trong từng sprint (không lấy closureSnapshot của sprint,
+ * vì snapshot sprint không tách người).
+ * Đúng hạn: null khi không có việc có hạn; false nếu có việc xong trễ hoặc việc mở đã quá hạn tại asOf.
+ */
+function buildAssigneeWorkIndex({ tasks, listsById, sprints, asOf }) {
+  const asOfDate = toDate(asOf);
+  const velocityTemplate = sprintVelocityTemplate(sprints);
+  const sprintIndex = new Map();
+  velocityTemplate.forEach((row, idx) => {
+    if (row.sprintId) sprintIndex.set(String(row.sprintId), idx);
+  });
+
+  const byUser = new Map();
+  const ensure = (userId) => {
+    let row = byUser.get(userId);
+    if (row) return row;
+    row = {
+      plannedFromTasks: 0,
+      total: 0,
+      doneCount: 0,
+      incompleteCount: 0,
+      overdueCompletedCount: 0,
+      overdueOpenCount: 0,
+      onTimeDoneCount: 0,
+      bugCount: 0,
+      completedEstimateHours: 0,
+      byType: emptyIssueTypeCounts(),
+      velocityHoursBySprint: velocityTemplate.map((s) => ({ ...s })),
+    };
+    byUser.set(userId, row);
+    return row;
+  };
+
+  for (const task of tasks || []) {
+    const userId = asStringOid(task?.assigneeId);
+    if (!userId) continue;
+    const row = ensure(userId);
+    const estimate = normalizeEstimateHours(task?.estimateHours);
+    row.plannedFromTasks += estimate;
+    row.total += 1;
+    const done = isTaskDone(task, listsById);
+    const due = toDate(task?.dueDate);
+    if (done) {
+      row.doneCount += 1;
+      row.completedEstimateHours += estimate;
+      const type = issueTypeOf(task);
+      row.byType[type].count += 1;
+      const lead = hoursBetween(task?.completedAt, task?.createdAt);
+      if (lead != null) row.byType[type].leadHours.push(lead);
+      if (type === 'bug') row.bugCount += 1;
+      const sprintId = asStringOid(task?.sprintId);
+      const sprintIdx = sprintId ? sprintIndex.get(sprintId) : undefined;
+      if (sprintIdx != null) {
+        const bucket = row.velocityHoursBySprint[sprintIdx];
+        bucket.velocityHours = roundHours(bucket.velocityHours + estimate);
+      }
+      if (due) {
+        const completed = toDate(task?.completedAt);
+        const late = completed
+          ? completed.getTime() > due.getTime()
+          : Boolean(asOfDate && due.getTime() < asOfDate.getTime());
+        if (late) row.overdueCompletedCount += 1;
+        else row.onTimeDoneCount += 1;
+      }
+    } else {
+      row.incompleteCount += 1;
+      if (due && asOfDate && due.getTime() < asOfDate.getTime()) row.overdueOpenCount += 1;
+    }
+  }
+
+  const out = new Map();
+  for (const [userId, row] of byUser) {
+    const considered = row.onTimeDoneCount + row.overdueCompletedCount + row.overdueOpenCount;
+    const onTime = considered === 0 ? null : row.overdueCompletedCount + row.overdueOpenCount === 0;
+    const velocityHours = row.velocityHoursBySprint.map((s) => s.velocityHours);
+    out.set(userId, {
+      plannedFromTasks: roundHours(row.plannedFromTasks),
+      work: {
+        total: row.total,
+        doneCount: row.doneCount,
+        incompleteCount: row.incompleteCount,
+        overdueCompletedCount: row.overdueCompletedCount,
+        overdueOpenCount: row.overdueOpenCount,
+      },
+      onTime,
+      bugCount: row.bugCount,
+      defectRate:
+        row.doneCount > 0 ? Math.round((row.bugCount / row.doneCount) * 1000) / 1000 : null,
+      byIssueType: issueTypeSummary(row.byType),
+      velocityHoursBySprint: row.velocityHoursBySprint,
+      velocityHoursAverage: velocityHours.length
+        ? average(velocityHours)
+        : roundHours(row.completedEstimateHours),
+    });
+  }
+  return out;
+}
+
+function emptyUserWorkSlice(sprints) {
+  const velocityHoursBySprint = sprintVelocityTemplate(sprints);
+  return {
+    plannedFromTasks: 0,
+    work: {
+      total: 0,
+      doneCount: 0,
+      incompleteCount: 0,
+      overdueCompletedCount: 0,
+      overdueOpenCount: 0,
+    },
+    onTime: null,
+    bugCount: 0,
+    defectRate: null,
+    byIssueType: issueTypeSummary(emptyIssueTypeCounts()),
+    velocityHoursBySprint,
+    velocityHoursAverage: velocityHoursBySprint.length ? 0 : 0,
+  };
+}
+
+function indexChangeRequestsByCreator(changeRequests) {
+  const byCreator = {};
+  for (const cr of changeRequests || []) {
+    const userId = asStringOid(cr?.createdBy);
+    if (!userId) continue;
+    const status = String(cr?.status || 'unknown').trim() || 'unknown';
+    if (!byCreator[userId]) byCreator[userId] = {};
+    byCreator[userId][status] = (byCreator[userId][status] || 0) + 1;
+  }
+  return byCreator;
+}
+
+const USER_WORK_SLICE_VERSION = 1;
+
+/**
+ * Gắn lát cắt theo người vào snapshot (idempotent khi đã có userWorkSliceVersion).
+ * Giờ KH/TT đã đóng băng trên byUser được giữ nguyên; người chỉ có việc (chưa có dòng giờ)
+ * được thêm với planned lấy từ estimate.
+ */
+function attachUserWorkSlices(snapshot, { tasks, listsById, changeRequests, asOf } = {}) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
+  if (!snap) return snapshot;
+  if (Number(snap.resources?.userWorkSliceVersion) >= USER_WORK_SLICE_VERSION) return snap;
+
+  const sprints = Array.isArray(snap.progress?.sprints) ? snap.progress.sprints : [];
+  const index = buildAssigneeWorkIndex({
+    tasks,
+    listsById,
+    sprints,
+    asOf: asOf || snap.at,
+  });
+  const resources = snap.resources && typeof snap.resources === 'object' ? { ...snap.resources } : {};
+  const byUser = Array.isArray(resources.byUser) ? resources.byUser.map((row) => ({ ...row })) : [];
+  const seen = new Set();
+
+  const withoutInternal = (slice) => {
+    const copy = { ...slice };
+    delete copy.plannedFromTasks;
+    return copy;
+  };
+
+  for (const row of byUser) {
+    const userId = asStringOid(row?.userId);
+    if (!userId) continue;
+    seen.add(userId);
+    const slice = index.get(userId) || emptyUserWorkSlice(sprints);
+    Object.assign(row, withoutInternal(slice));
+  }
+
+  for (const [userId, slice] of index) {
+    if (seen.has(userId)) continue;
+    const planned = slice.plannedFromTasks || 0;
+    byUser.push({
+      userId,
+      plannedHours: planned,
+      actualHours: 0,
+      varianceHours: roundHours(0 - planned),
+      submittedEarlyHours: planned,
+      overdueHours: 0,
+      reopenCount: 0,
+      reEstimateCount: 0,
+      technologiesHandled: [],
+      ...withoutInternal(slice),
+    });
+  }
+
+  resources.byUser = byUser;
+  resources.userWorkSliceVersion = USER_WORK_SLICE_VERSION;
+
+  const progress = snap.progress && typeof snap.progress === 'object' ? { ...snap.progress } : {};
+  const changeRequestBlock =
+    progress.changeRequests && typeof progress.changeRequests === 'object'
+      ? { ...progress.changeRequests }
+      : {};
+  changeRequestBlock.byCreator = indexChangeRequestsByCreator(changeRequests);
+  progress.changeRequests = changeRequestBlock;
+
+  return { ...snap, resources, progress };
+}
+
 function buildResources({ tasks, worklogs, project, activities }) {
   const plannedHours = (tasks || []).reduce((sum, t) => sum + normalizeEstimateHours(t?.estimateHours), 0);
   const actualHours = (worklogs || []).reduce((sum, w) => sum + normalizeEstimateHours(w?.hours), 0);
@@ -579,7 +807,7 @@ function buildProjectCloseSnapshot({
 } = {}) {
   const at = toDate(closedAt) || new Date();
   const techStack = flattenTechStack(project);
-  return {
+  const snapshot = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     at: toIso(at),
     techStack,
@@ -599,6 +827,12 @@ function buildProjectCloseSnapshot({
     process: buildProcess({ approvals, sprints, project, activities }),
     experience: buildExperience({ sprints, closeNotes }),
   };
+  return attachUserWorkSlices(snapshot, {
+    tasks,
+    listsById,
+    changeRequests,
+    asOf: snapshot.at,
+  });
 }
 
 module.exports = {
@@ -612,4 +846,6 @@ module.exports = {
   fieldChangesFromActivity,
   countReopenFromActivities,
   buildProjectCloseSnapshot,
+  attachUserWorkSlices,
+  USER_WORK_SLICE_VERSION,
 };

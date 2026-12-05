@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620">
+  <defs><style type="text/css"><![CDATA[
+.t{font-family:"Segoe UI",Arial,sans-serif}
+.h1{font-size:20px;font-weight:700;fill:#0f172a}
+.lbl{font-size:12px;font-weight:600;fill:#0f172a}
+.sm{font-size:11px;font-weight:600;fill:#0f172a}
+.xs{font-size:10px;fill:#64748b}
+.yn{font-size:11px;font-weight:700}
+]]></style>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M0 0 L10 5 L0 10 z" fill="#334155"/>
+</marker>
+<marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M0 0 L10 5 L0 10 z" fill="#16a34a"/>
+</marker>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M0 0 L10 5 L0 10 z" fill="#dc2626"/>
+</marker>
+</defs>
+  <rect width="1200" height="620" fill="#f8fafc"/>
+  <text class="t h1" x="40" y="36">Pattern B — sec subgraph</text>
+
+  <rect x="40" y="60" width="480" height="520" rx="14" fill="#fff" stroke="#0d9488" stroke-width="2"/>
+  <text class="t lbl" x="60" y="90">Parent phase graph</text>
+  <rect x="80" y="110" width="400" height="48" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/><text class="t lbl" x="280" y="138" text-anchor="middle">selectTools</text>
+  <path d="M280 158 V180" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="80" y="180" width="400" height="72" rx="10" fill="#ecfdf5" stroke="#0d9488" stroke-width="1.5"/><text class="t lbl" x="280" y="220" text-anchor="middle">Send(toolNode, stateForToolSend(...))</text>
+  <path d="M280 252 V274" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="80" y="274" width="400" height="56" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/><text class="t lbl" x="280" y="306" text-anchor="middle">tool node = compiled subgraph</text>
+  <path d="M280 330 V352" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="80" y="352" width="400" height="56" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/><text class="t lbl" x="280" y="384" text-anchor="middle">Annotation reducers merge</text>
+  <path d="M280 408 V430" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="80" y="430" width="400" height="48" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.5"/><text class="t lbl" x="280" y="458" text-anchor="middle">selectTools / score path</text>
+  <text class="t xs" x="80" y="520">stateForToolSend: full state; clear history, toolResults; optional messages</text>
+  <text class="t xs" x="80" y="540">Shared keys on Annotation schema (SEC_SHARED_KEYS)</text>
+  <text class="t xs" x="80" y="560">checkpointer on phase compile</text>
+
+  <path d="M520 302 H560" stroke="#334155" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="560" y="60" width="600" height="520" rx="14" fill="#fffbeb" stroke="#d97706" stroke-width="2"/>
+  <text class="t lbl" x="580" y="90">Compiled subgraph</text>
+  <rect x="640" y="120" width="440" height="48" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/><text class="t lbl" x="860" y="148" text-anchor="middle">START</text>
+  <path d="M860 168 V190" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="640" y="190" width="440" height="64" rx="10" fill="#fff" stroke="#64748b" stroke-width="1.5"/><text class="t lbl" x="860" y="226" text-anchor="middle">secPipeline (inner)</text>
+  <path d="M860 254 V276" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="640" y="276" width="440" height="64" rx="10" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/><text class="t lbl" x="860" y="312" text-anchor="middle">applyShared</text>
+  <path d="M860 340 V362" stroke="#334155" marker-end="url(#a)"/>
+  <rect x="640" y="362" width="440" height="48" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/><text class="t lbl" x="860" y="390" text-anchor="middle">END</text>
+  <text class="t xs" x="640" y="450">applyShared writes toolExecutions / toolResults / containerPatch</text>
+  <text class="t xs" x="640" y="470">Private: result, containerPatch, semanticOut, facts, ...</text>
+  <text class="t xs" x="640" y="500">Architecture: START to accept to applyShared to END</text>
+  <text class="t xs" x="640" y="520">Generic: START to secPipeline to applyShared to END</text>
+</svg>

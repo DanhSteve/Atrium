@@ -122,8 +122,6 @@ const NODE_ALIASES = Object.freeze({
   select: 'selectTools',
   plan: 'selectTools',
   injectgap: 'selectTools',
-  execute: 'WbsTool',
-  execute_how: 'WbsTool',
   assemble: 'assemble',
   observe: 'assemble',
   scorecompleteness: 'scoreCompleteness',
@@ -367,10 +365,13 @@ export function resolveHowActiveStepId(liveRun = null, phaseMeta = null) {
   }
 
   if (TOOL_ACTIVITY_NODES.has(nodeLower)) {
-    if (nodeLower === 'call_tool' || nodeLower === 'execute' || nodeLower === 'execute_how') {
-      return 'WbsTool';
-    }
-    return null;
+    const named = earliestCatalogId([
+      ...(Array.isArray(liveRun?.currentToolNames) ? liveRun.currentToolNames : []),
+      liveRun?.currentTool,
+      liveRun?.currentToolName,
+      phaseMeta?.currentTool,
+    ]);
+    return named || null;
   }
 
   const aliased = NODE_ALIASES[nodeLower];

@@ -17,6 +17,8 @@ export const SCHEDULE_TRUST = Object.freeze({
 });
 
 const DEFAULT_LEAF_HOURS = 8;
+/** Same daily cap ScheduleTool uses when it stamps resource.schedule. */
+const SCHEDULE_DAILY_CAP_HOURS = 8;
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 function isoDay(value) {
@@ -117,6 +119,64 @@ function taskDatesFromPlanning(container, taskId) {
   };
 }
 
+function scheduleRows(container) {
+  return asArray(container?.resource?.schedule);
+}
+
+/**
+ * Pass 2 (role-pool substitute) does not disturb a calculated calendar when
+ * the stamped days already belong to that person, or the days are still
+ * UNASSIGNED and their hours fit that person without moving the span.
+ * A different real user on those days, or a day that would go over the cap,
+ * means ScheduleTool must run again.
+ * @param {object} container
+ * @param {string[]} taskIds
+ * @param {string} assigneeUserId
+ */
+export function calculatedScheduleHoldsAssignee(container, taskIds = [], assigneeUserId = '') {
+  const ids = (Array.isArray(taskIds) ? taskIds : [])
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  const assignee = String(assigneeUserId || '').trim();
+  if (!ids.length || !assignee || assignee === UNASSIGNED_SCHEDULE_USER_ID) return false;
+  const users = scheduleUserIdsForTasks(container, ids);
+  if (!users.size) return false;
+  const realUsers = [...users].filter((uid) => uid !== UNASSIGNED_SCHEDULE_USER_ID);
+  if (realUsers.length > 0) return realUsers.every((uid) => uid === assignee);
+  return placeholderScheduleFitsAssignee(container, ids, assignee);
+}
+
+function placeholderScheduleFitsAssignee(container, taskIds, assignee) {
+  const idSet = new Set(taskIds);
+  const mineByDay = new Map();
+  const otherHoursByDay = new Map();
+  for (const row of scheduleRows(container)) {
+    const day = isoDay(row?.dateKey || row?.day || row?.date);
+    if (!day) continue;
+    const taskId = String(row?.taskId || '').trim();
+    const userId = String(row?.userId || '').trim();
+    const hours = Number(row?.hours);
+    const hourValue = Number.isFinite(hours) ? hours : 0;
+    const meeting = Number(row?.meetingHours);
+    const meetingValue = Number.isFinite(meeting) ? meeting : 0;
+    if (idSet.has(taskId)) {
+      const slot = mineByDay.get(day) || { hours: 0, meeting: 0 };
+      slot.hours += hourValue;
+      slot.meeting = Math.max(slot.meeting, meetingValue);
+      mineByDay.set(day, slot);
+      continue;
+    }
+    if (userId !== assignee) continue;
+    otherHoursByDay.set(day, (otherHoursByDay.get(day) || 0) + hourValue);
+  }
+  if (!mineByDay.size) return false;
+  for (const [day, slot] of mineByDay) {
+    const used = (otherHoursByDay.get(day) || 0) + slot.meeting + slot.hours;
+    if (used > SCHEDULE_DAILY_CAP_HOURS + 1e-6) return false;
+  }
+  return true;
+}
+
 function scheduleUserIdsForTasks(container, taskIds = []) {
   const idSet = new Set((taskIds || []).map((id) => String(id || '').trim()).filter(Boolean));
   const users = new Set();
@@ -197,6 +257,13 @@ export function placeEffortOnCalendar(effortHours, startKey) {
  * @param {string|null} projectStart
  * @returns {Map<string, { startDate: string, dueDate: string }>}
  */
+function isContainerOwnerAssignmentRow(row) {
+  if (String(row?.assignmentKind || '') === 'container_owner') return true;
+  if (String(row?.logicalId || '').startsWith('asg-owner:')) return true;
+  const level = String(row?.wbsLevel || row?.level || '').toLowerCase();
+  return level === 'epic' || level === 'story' || level === 'feature' || level === 'module';
+}
+
 export function buildProvisionalDateMap(rows, container, projectStart = null) {
   const cursorByUser = new Map();
   const map = new Map();
@@ -206,6 +273,8 @@ export function buildProvisionalDateMap(rows, container, projectStart = null) {
   );
 
   for (const row of ordered) {
+    // Epic/story/feature dates come from descendant leaves (rollup) — do not invent.
+    if (isContainerOwnerAssignmentRow(row)) continue;
     const assignee = String(row?.assigneeUserId || '').trim() || UNASSIGNED_SCHEDULE_USER_ID;
     const ids =
       Array.isArray(row?.taskIds) && row.taskIds.length
@@ -270,25 +339,22 @@ export function resolveAssignmentScheduleFields({
   const onlyPlaceholderUser =
     scheduleUsersEarly.size > 0 &&
     [...scheduleUsersEarly].every((uid) => uid === UNASSIGNED_SCHEDULE_USER_ID);
-  const poolOwnsDates = hasRealAssignee && onlyPlaceholderUser && provisionalByTask instanceof Map;
+  // Keep the calculated span when pass 2 already fits it. A new provisional
+  // calendar would look like the dates moved even though ScheduleTool did not.
+  const scheduleHoldsAssignee = calculatedScheduleHoldsAssignee(container, ids, assigneeEarly);
+  const poolSchedule = Boolean(scheduleHoldsAssignee && onlyPlaceholderUser);
   let startDate = '';
   let dueDate = '';
   let usedProvisional = false;
-  let poolSchedule = false;
   for (const id of ids) {
     const fromTask = taskDatesFromPlanning(container, id);
     const span = spans.get(id);
     const provisional = provisionalByTask?.get(id);
-    if (poolOwnsDates && provisional?.startDate) {
-      poolSchedule = true;
-      usedProvisional = true;
-      if (!startDate || provisional.startDate < startDate) startDate = provisional.startDate;
-      if (provisional.dueDate && (!dueDate || provisional.dueDate > dueDate)) dueDate = provisional.dueDate;
-      continue;
-    }
     const s = fromTask.startDate || span?.startDate || provisional?.startDate || '';
     const d = fromTask.dueDate || span?.dueDate || provisional?.dueDate || '';
-    if (provisional && !fromTask.startDate && !span?.startDate) usedProvisional = true;
+    if (provisional && !fromTask.startDate && !span?.startDate && !scheduleHoldsAssignee) {
+      usedProvisional = true;
+    }
     if (s && (!startDate || s < startDate)) startDate = s;
     if (d && (!dueDate || d > dueDate)) dueDate = d;
   }
@@ -303,17 +369,26 @@ export function resolveAssignmentScheduleFields({
   const conflictCount = conflictCountForTasks(container, ids);
   const hasDates = Boolean(startDate || dueDate);
   const hasSotSchedule = spans.size > 0;
+  const rowHasSchedule = scheduleUsers.size > 0;
+  // Warn only when this assignee is not the person the calculated days belong to.
+  const scheduleDrift = Boolean(
+    !scheduleDirty && hasRealAssignee && rowHasSchedule && !scheduleHoldsAssignee
+  );
 
   let scheduleTrust = SCHEDULE_TRUST.NONE;
-  if (scheduleDirty) {
+  if (scheduleDirty || scheduleDrift) {
     scheduleTrust = SCHEDULE_TRUST.PROVISIONAL;
   } else if (!hasDates) {
     scheduleTrust = SCHEDULE_TRUST.NONE;
   } else if (usedProvisional || (!hasSotSchedule && hasDates)) {
     scheduleTrust = SCHEDULE_TRUST.PROVISIONAL;
-  } else if (!hasAssignee || onlyPlaceholder || (hasPlaceholder && !hasAssignee)) {
+  } else if (
+    !hasAssignee ||
+    (onlyPlaceholder && !scheduleHoldsAssignee) ||
+    (hasPlaceholder && !hasAssignee)
+  ) {
     scheduleTrust = SCHEDULE_TRUST.PLACEHOLDER;
-  } else if (hasPlaceholder) {
+  } else if (hasPlaceholder && !scheduleHoldsAssignee) {
     scheduleTrust = SCHEDULE_TRUST.PROVISIONAL;
   } else {
     scheduleTrust = SCHEDULE_TRUST.CONFIRMED;
@@ -340,8 +415,10 @@ export function resolveAssignmentScheduleFields({
     dueDate: dueDate || null,
     conflictCount,
     scheduleTrust,
-    scheduleStale: Boolean(scheduleDirty) || (usedProvisional && !poolSchedule),
-    scheduleDerived: usedProvisional && !poolSchedule,
+    scheduleDrift,
+    scheduleHoldsAssignee,
+    scheduleStale: Boolean(scheduleDirty) || scheduleDrift || (usedProvisional && !poolSchedule),
+    scheduleDerived: usedProvisional && !poolSchedule && !scheduleDrift,
     poolSchedule,
     status: displayStatus,
   };

@@ -12,6 +12,7 @@ const {
 } = require('./jobs/taskDueReminders.job');
 
 const PORT = process.env.PORT || 3009;
+const { drainAutoTestCases } = require('./services/autoTestCase.service');
 
 // Kết nối MongoDB
 connectDB()
@@ -37,7 +38,16 @@ connectDB()
       logger.warn('[AnalysisImportSet] syncIndexes failed: %s', err?.message || err);
     }
 
+    try {
+      await require('./models/TestCase').createIndexes();
+    } catch (err) {
+      logger.warn('[TestCase] createIndexes failed: %s', err?.message || err);
+    }
+
     runTaskFromFileWorkerLoop();
+    const autoTestCaseTimer = setInterval(() => {
+      drainAutoTestCases().catch((error) => logger.error('auto test case worker: %s', error.message));
+    }, 5000);
     startSprintAutoCompleteRemindersJob();
     startTaskDueRemindersJob();
 
@@ -47,6 +57,7 @@ connectDB()
     });
 
     process.on('SIGTERM', async () => {
+      clearInterval(autoTestCaseTimer);
       logger.info('SIGTERM signal received: closing HTTP server');
       server.close(async () => {
         try {

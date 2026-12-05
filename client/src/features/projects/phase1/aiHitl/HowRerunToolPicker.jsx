@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Loader2, Play } from 'lucide-react';
 import {
-  HOW_REACT_CATALOG,
+  HOW_RERUN_SECTIONS,
   howToolLabel,
   resolveHowRerunClosure,
+  toolsForHowSections,
 } from './howRerunClosure';
 
 /**
- * Selective HOW re-run: pick seed tools; dependents auto-included (preview).
+ * Selective HOW re-run by result section. Supervisor expands the section
+ * into the tool closure (seed writers + dependents).
  */
 export default function HowRerunToolPicker({
   disabled = false,
@@ -18,20 +20,23 @@ export default function HowRerunToolPicker({
 }) {
   const [selected, setSelected] = useState(() => new Set());
 
-  const closure = useMemo(
-    () => resolveHowRerunClosure([...selected]),
+  const seedTools = useMemo(
+    () => toolsForHowSections([...selected]),
     [selected]
   );
-  const cascadeOnly = useMemo(
-    () => closure.filter((n) => !selected.has(n)),
-    [closure, selected]
+  const closure = useMemo(
+    () => resolveHowRerunClosure(seedTools),
+    [seedTools]
   );
+  const scheduleShared =
+    closure.includes('ScheduleTool') &&
+    (selected.has('assignments') || selected.has('releases'));
 
-  const toggle = (name) => {
+  const toggle = (id) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
@@ -50,47 +55,45 @@ export default function HowRerunToolPicker({
       <p className="text-xs font-semibold text-foreground">
         {labelOf(
           'requirements.aiHitlHowRerunPickerTitle',
-          'Chọn tool HOW chạy lại'
+          'Chọn phần HOW chạy lại'
         )}
       </p>
       <p className="mt-0.5 text-[11px] text-muted-foreground">
         {labelOf(
           'requirements.aiHitlHowRerunPickerHint',
-          'Tool phụ thuộc sẽ chạy lại theo DAG. Phần không chọn giữ artifact/hash cũ.'
+          'Supervisor tự chọn tool theo DAG. Phần không chọn giữ kết quả cũ.'
         )}
       </p>
       <ul className="mt-2 space-y-1.5">
-        {HOW_REACT_CATALOG.map((name) => {
-          const checked = selected.has(name);
-          const cascaded = !checked && closure.includes(name);
-          return (
-            <li key={name} className="flex items-center gap-2 text-xs">
-              <label className="inline-flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  className="h-3.5 w-3.5 rounded border-border"
-                  checked={checked}
-                  disabled={disabled || busy}
-                  onChange={() => toggle(name)}
-                />
-                <span className="font-medium text-foreground">
-                  {howToolLabel(name)}
-                </span>
-                <span className="text-muted-foreground">({name})</span>
-              </label>
-              {cascaded ? (
-                <span className="text-[10px] text-amber-700 dark:text-amber-400">
-                  {labelOf('requirements.aiHitlHowRerunCascade', 'cascade')}
-                </span>
-              ) : null}
-            </li>
-          );
-        })}
+        {HOW_RERUN_SECTIONS.map((section) => (
+          <li key={section.id} className="flex items-center gap-2 text-xs">
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 rounded border-border"
+                checked={selected.has(section.id)}
+                disabled={disabled || busy}
+                onChange={() => toggle(section.id)}
+              />
+              <span className="font-medium text-foreground">
+                {labelOf(section.labelKey, section.fallback)}
+              </span>
+            </label>
+          </li>
+        ))}
       </ul>
-      {cascadeOnly.length ? (
+      {closure.length ? (
         <p className="mt-1.5 text-[11px] text-muted-foreground">
-          {labelOf('requirements.aiHitlHowRerunWillAlso', 'Cũng chạy lại')}:{' '}
-          {cascadeOnly.map(howToolLabel).join(', ')}
+          {labelOf('requirements.aiHitlHowRerunSupervisor', 'Supervisor sẽ chạy')}:{' '}
+          {closure.map(howToolLabel).join(', ')}
+        </p>
+      ) : null}
+      {scheduleShared ? (
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {labelOf(
+            'requirements.aiHitlHowRerunScheduleShared',
+            'Phân công, lịch và sprint được ghi lại trong cùng bước lịch.'
+          )}
         </p>
       ) : null}
       <div className="mt-2.5 flex flex-wrap gap-2">
@@ -107,7 +110,7 @@ export default function HowRerunToolPicker({
           )}
           {labelOf(
             'requirements.aiHitlHowRerunSelected',
-            'Chạy lại đã chọn'
+            'Chạy lại phần đã chọn'
           )}
         </button>
         <button
@@ -125,7 +128,7 @@ export default function HowRerunToolPicker({
           ) : (
             <Play className="h-3.5 w-3.5" aria-hidden />
           )}
-          {labelOf('requirements.aiHitlRerunHow', 'Chạy lại HOW (full)')}
+          {labelOf('requirements.aiHitlRerunHow', 'Chạy lại HOW')}
         </button>
       </div>
     </div>

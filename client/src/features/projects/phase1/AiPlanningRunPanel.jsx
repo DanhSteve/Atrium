@@ -6,6 +6,7 @@ import { useAppStrings } from '../../../locales/appStrings';
 import { resolveApiErrorMessage } from '../../../utils/resolveApiErrorMessage';
 import { useNetworkStatus } from '../../../hooks/useNetworkStatus';
 import ConfirmDialog from '../../../components/Shared/ConfirmDialog';
+import GateActionOverlay from './aiHitl/GateActionOverlay';
 
 function unwrap(res) {
   return res?.data?.data ?? res?.data ?? res;
@@ -33,6 +34,7 @@ export default function AiPlanningRunPanel({
   const [planStatus, setPlanStatus] = useState('');
   const [packStatus, setPackStatus] = useState('');
   const [promotePhase2Open, setPromotePhase2Open] = useState(false);
+  const [promoteOverlay, setPromoteOverlay] = useState('');
 
   const refresh = useCallback(async () => {
     if (!organizationId || !packId) return null;
@@ -134,6 +136,9 @@ export default function AiPlanningRunPanel({
   const promoteToPhase2 = async () => {
     if (!canPromote || busy || !organizationId || !packId) return;
     setBusy(true);
+    setPromoteOverlay(
+      t('requirements.gate2PromotePhase2Overlay') || 'Đang chuyển sang phase 2…'
+    );
     try {
       const res = await requirementAPI.createProjectFromPack(organizationId, packId, {
         importWorkItems: true,
@@ -159,6 +164,7 @@ export default function AiPlanningRunPanel({
       await refresh().catch(() => {});
     } finally {
       setBusy(false);
+      setPromoteOverlay('');
     }
   };
 
@@ -228,6 +234,11 @@ export default function AiPlanningRunPanel({
         }
         confirmText={t('requirements.gate2PromotePhase2Confirm') || 'Chuyển sang phase 2'}
         cancelText={t('common.cancel') || 'Hủy'}
+      />
+      <GateActionOverlay
+        message={promoteOverlay}
+        hint={t('requirements.gateActionPleaseWait') || 'Vui lòng không đóng trang.'}
+        coverDialogs
       />
     </section>
   );

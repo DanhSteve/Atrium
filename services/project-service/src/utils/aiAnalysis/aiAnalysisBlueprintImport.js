@@ -26,6 +26,36 @@ function assertBlueprintReadyForProjectCreate(pack) {
   return container;
 }
 
+const CONTAINER_LEVELS = new Set(['epic', 'feature', 'story', 'work_package', 'module']);
+
+function isContainerLevel(level) {
+  return CONTAINER_LEVELS.has(String(level || '').toLowerCase());
+}
+
+function isLeafLevel(level) {
+  return !isContainerLevel(level);
+}
+
+/** Nội dung epic/story/task — không dùng mã blueprint làm mô tả. */
+function blueprintWorkDescription(task) {
+  const desc = String(task?.description || '').trim();
+  const summary = String(task?.summary || '').trim();
+  const acText = String(task?.acceptanceCriteria || '').trim();
+  const acRefs = Array.isArray(task?.acRefs)
+    ? task.acRefs.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  const frIds = Array.isArray(task?.sourceFrIds)
+    ? task.sourceFrIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  const parts = [];
+  if (desc) parts.push(desc);
+  else if (summary) parts.push(summary);
+  if (acText) parts.push(acText);
+  else if (acRefs.length) parts.push(`Acceptance: ${acRefs.join(', ')}`);
+  if (frIds.length) parts.push(`Source FR: ${frIds.join(', ')}`);
+  return parts.join('\n\n').slice(0, 4000);
+}
+
 /**
  * Prefer task.startDate/dueDate from scheduleCapacity; fallback to schedule rows.
  */
@@ -49,6 +79,114 @@ function resolveBlueprintTaskDates(task, scheduleDatesByTask) {
     };
   }
   return { startDate: null, dueDate: null };
+}
+
+/** Promote fallback: container dates from descendant leaves when SoT missing. */
+function rollupContainerDatesForPromote(tasks = [], scheduleDatesByTask = {}) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const byId = new Map(list.map((t) => [String(t.id), t]));
+  const byParent = new Map();
+  for (const t of list) {
+    const pid = t.parentId != null ? String(t.parentId) : '';
+    if (!pid) continue;
+    if (!byParent.has(pid)) byParent.set(pid, []);
+    byParent.get(pid).push(t);
+  }
+
+  function leafIdsUnder(rootId, depth = 0) {
+    if (!rootId || depth > 24) return [];
+    const kids = byParent.get(String(rootId)) || [];
+    const out = [];
+    for (const child of kids) {
+      const id = String(child.id);
+      if (isLeafLevel(child.level)) {
+        out.push(id);
+        continue;
+      }
+      out.push(...leafIdsUnder(id, depth + 1));
+    }
+    return out;
+  }
+
+  function datesForId(id) {
+    const task = byId.get(String(id));
+    return resolveBlueprintTaskDates(task, scheduleDatesByTask);
+  }
+
+  const stamped = new Map();
+  for (const t of list) {
+    const id = String(t.id);
+    if (!isContainerLevel(t.level)) continue;
+    const existing = resolveBlueprintTaskDates(t, scheduleDatesByTask);
+    if (existing.startDate && existing.dueDate) {
+      stamped.set(id, existing);
+      continue;
+    }
+    let startDate = '';
+    let dueDate = '';
+    for (const leafId of leafIdsUnder(id)) {
+      const d = datesForId(leafId);
+      const s = d.startDate || '';
+      const e = d.dueDate || '';
+      if (s && (!startDate || s < startDate)) startDate = s;
+      if (e && (!dueDate || e > dueDate)) dueDate = e;
+    }
+    if (startDate || dueDate) {
+      stamped.set(id, {
+        startDate: startDate || null,
+        dueDate: dueDate || null,
+      });
+    }
+  }
+  return stamped;
+}
+
+/**
+ * Story/feature/epic effort for backlog seed = Σ descendant leaf effortHours.
+ * Keeps existing positive container hours when already rolled (EffortTool).
+ */
+function rollupContainerEffortHoursForPromote(tasks = []) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const byParent = new Map();
+  for (const t of list) {
+    const pid = t.parentId != null ? String(t.parentId) : '';
+    if (!pid) continue;
+    if (!byParent.has(pid)) byParent.set(pid, []);
+    byParent.get(pid).push(t);
+  }
+
+  function leafHoursUnder(rootId, depth = 0) {
+    if (!rootId || depth > 24) return 0;
+    const kids = byParent.get(String(rootId)) || [];
+    let sum = 0;
+    for (const child of kids) {
+      if (isLeafLevel(child.level)) {
+        const h = Number(child?.effortHours ?? child?.effortSeedHours);
+        if (Number.isFinite(h) && h > 0) sum += h;
+        continue;
+      }
+      sum += leafHoursUnder(String(child.id), depth + 1);
+    }
+    return sum;
+  }
+
+  const byId = new Map();
+  for (const t of list) {
+    const id = String(t?.id || '').trim();
+    if (!id) continue;
+    if (!isContainerLevel(t.level)) {
+      byId.set(id, t.effortHours ?? null);
+      continue;
+    }
+    const existing = Number(t?.effortHours);
+    if (Number.isFinite(existing) && existing > 0) {
+      byId.set(id, existing);
+      continue;
+    }
+    const rolled = leafHoursUnder(id);
+    byId.set(id, rolled > 0 ? Math.round(rolled * 100) / 100 : t.effortHours ?? null);
+  }
+  return byId;
 }
 
 /** Parent-before-child by ancestor depth (epic → feature → story → task). */
@@ -109,6 +247,8 @@ function mapBlueprintTasksToImportPlan(
   }
 
   const scheduleDatesByTask = taskDatesFromSchedule(c.resource?.schedule || []);
+  const containerDateFallback = rollupContainerDatesForPromote(tasks, scheduleDatesByTask);
+  const containerEffortById = rollupContainerEffortHoursForPromote(tasks);
   const byId = new Map(tasks.map((t) => [String(t.id), t]));
   const sorted = sortBlueprintTasksParentsFirst(tasks);
   const resolvedFrToUc =
@@ -117,7 +257,12 @@ function mapBlueprintTasksToImportPlan(
       : buildFrToUcMap(Array.isArray(useCases) ? useCases : []);
 
   const rows = sorted.map((t, index) => {
-    const dates = resolveBlueprintTaskDates(t, scheduleDatesByTask);
+    const tid = String(t.id);
+    const fromTask = resolveBlueprintTaskDates(t, scheduleDatesByTask);
+    const dates =
+      fromTask.startDate && fromTask.dueDate
+        ? fromTask
+        : containerDateFallback.get(tid) || fromTask;
     const parentId = t.parentId != null ? String(t.parentId) : '';
     const blueprintTaskId = textOf(t.id, 120);
     const sourceFrIds = Array.isArray(t.sourceFrIds) ? t.sourceFrIds.map(String) : [];
@@ -125,6 +270,9 @@ function mapBlueprintTasksToImportPlan(
     if (!sourceUcKey && sourceFrIds.length) {
       sourceUcKey = deriveUcFromFrIds(sourceFrIds, resolvedFrToUc);
     }
+    const rolledEffort = containerEffortById.has(tid)
+      ? containerEffortById.get(tid)
+      : t.effortHours ?? null;
     return {
       blueprintTaskId,
       parentBlueprintTaskId: parentId && byId.has(parentId) ? parentId : null,
@@ -136,7 +284,8 @@ function mapBlueprintTasksToImportPlan(
       sourceUcKey,
       sourceCapabilityIds: Array.isArray(t.sourceCapabilityIds) ? t.sourceCapabilityIds : [],
       suggestedRoleKey: t.suggestedRoleKey || '',
-      effortHours: t.effortHours ?? null,
+      effortHours: rolledEffort,
+      description: blueprintWorkDescription(t),
       startDate: dates.startDate,
       dueDate: dates.dueDate,
       sortOrder: t.sortOrder ?? index,
@@ -155,6 +304,8 @@ function mapBlueprintTasksToImportPlan(
 module.exports = {
   assertBlueprintReadyForProjectCreate,
   mapBlueprintTasksToImportPlan,
+  blueprintWorkDescription,
   resolveBlueprintTaskDates,
   sortBlueprintTasksParentsFirst,
+  rollupContainerEffortHoursForPromote,
 };

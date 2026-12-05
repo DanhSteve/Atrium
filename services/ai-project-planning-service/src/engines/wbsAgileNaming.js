@@ -229,15 +229,30 @@ function applyContainerEffortRollup(nodes = []) {
         n.suggestedRoleKey = roleKeyForArea(n.area);
       }
     } else {
-      const h =
-        n.effortHours != null
-          ? Number(n.effortHours)
-          : n.effortSeedHours != null
-            ? Number(n.effortSeedHours)
-            : 0;
-      const hours = Number.isFinite(h) && h > 0 ? h : 0;
-      n.effortSeedHours = hours || n.effortSeedHours || 0;
-      n.effortHours = hours || n.effortHours || 0;
+      // Do not stamp fake 0 on missing hours — leave null so EffortTool can estimate (RULE-01).
+      // Explicit 0 (e.g. duplicateOf) must survive rollup.
+      const rawPrimary = n.effortHours;
+      const rawSeed = n.effortSeedHours;
+      const primary = Number(rawPrimary);
+      const seed = Number(rawSeed);
+      const hasPrimary =
+        rawPrimary != null && rawPrimary !== '' && Number.isFinite(primary) && primary > 0;
+      const hasExplicitZero =
+        rawPrimary != null && rawPrimary !== '' && Number.isFinite(primary) && primary === 0;
+      const hasSeed = rawSeed != null && rawSeed !== '' && Number.isFinite(seed) && seed > 0;
+      if (hasPrimary) {
+        n.effortHours = primary;
+        n.effortSeedHours = hasSeed ? seed : primary;
+      } else if (hasExplicitZero) {
+        n.effortHours = 0;
+        n.effortSeedHours = hasSeed ? seed : 0;
+      } else if (hasSeed) {
+        n.effortHours = null;
+        n.effortSeedHours = seed;
+      } else {
+        n.effortHours = null;
+        n.effortSeedHours = null;
+      }
       if (!n.suggestedRoleKey) n.suggestedRoleKey = roleKeyForArea(n.area);
     }
     const pid = n.parentId != null ? String(n.parentId) : null;

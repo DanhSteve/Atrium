@@ -38,6 +38,7 @@ export const PROJECT_MODULE_KEYS = [
   'change-requests',
   'execution-control',
   'test-cases',
+  'output-test-cases',
   'files',
   'chat',
   'calendar',
@@ -90,6 +91,7 @@ export const HUB_TAB_TO_MODULE = {
   changeRequests: 'change-requests',
   executionControl: 'execution-control',
   testCases: 'test-cases',
+  outputTestCases: 'output-test-cases',
   chat: 'chat',
   members: 'members',
   files: 'files',
@@ -107,6 +109,7 @@ export const MODULE_TO_HUB_TAB = {
   'change-requests': 'changeRequests',
   'execution-control': 'executionControl',
   'test-cases': 'testCases',
+  'output-test-cases': 'outputTestCases',
   chat: 'chat',
   members: 'members',
   files: 'files',
@@ -126,6 +129,7 @@ export function normalizeProjectModule(raw) {
   if (lower === 'changerequests' || lower === 'change-requests') return 'change-requests';
   if (lower === 'executioncontrol' || lower === 'execution-control') return 'execution-control';
   if (lower === 'testcases' || lower === 'test-cases') return 'test-cases';
+  if (lower === 'outputtestcases' || lower === 'output-test-cases') return 'output-test-cases';
   if (lower === 'deployevidence' || lower === 'deploy-evidence') return 'deploy-evidence';
   if (lower === 'releasenotes' || lower === 'release-notes') return 'release-notes';
   if (lower === 'closure-report' || lower === 'closurereport') return 'reports';
@@ -321,8 +325,14 @@ export function getProjectsPostSelectNavItems(projectId, opts = {}) {
     ),
     item(
       'testCases',
-      'workspace.phaseQaTestCasesTitle',
+      'workspace.phaseQaDevNavTitle',
       'test-cases',
+      PROJECT_MENU_GROUPS.WORK
+    ),
+    item(
+      'outputTestCases',
+      'workspace.phaseQaOutputNavTitle',
+      'output-test-cases',
       PROJECT_MENU_GROUPS.WORK
     ),
     item('members', 'workspace.projectHubTabMembers', 'members', PROJECT_MENU_GROUPS.OPS),

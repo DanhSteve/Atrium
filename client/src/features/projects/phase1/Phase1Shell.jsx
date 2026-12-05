@@ -12,6 +12,7 @@ import {
   isAnalysisViewModule,
   isModuleAllowedForPhase,
   isPlanningViewModule,
+  PHASE_MODULE_LABEL_KEYS,
 } from '../../../utils/projectPhaseNav';
 import {
   ARTIFACT_KIND_BY_MODULE,
@@ -22,7 +23,6 @@ import {
   isPlanningUnlocked,
   resolvePlanningResourcesStep,
 } from './nav/phase1NavConfig';
-import { PHASE_MODULE_LABEL_KEYS } from '../../../utils/projectPhaseNav';
 import {
   buildProjectsModulePath,
   buildProjectsPickerPath,
@@ -145,19 +145,81 @@ export default function Phase1Shell({
     [projectId, boardId]
   );
 
-  const onHitlPromoted = useCallback(() => {
-    setLeavingAfterPromote(true);
-    showHeaderLoading(t('nav.projectsModuleSwitching'));
-    queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
-    queryClient.invalidateQueries({
-      queryKey: aiHitlNavLinkedPackQueryKey(orgId, projectId),
-    });
-    navigate(postPromotePath, { replace: true });
-  }, [navigate, orgId, postPromotePath, projectId, queryClient, showHeaderLoading, t]);
+  const onHitlPromoted = useCallback(
+    (payload) => {
+      setLeavingAfterPromote(true);
+      showHeaderLoading(t('nav.projectsModuleSwitching'));
+      const projectFromPayload =
+        payload?.project && typeof payload.project === 'object' ? payload.project : null;
+      const nextPhase =
+        String(projectFromPayload?.deliveryPhase || 'development').trim() || 'development';
+      const nextStatus =
+        String(projectFromPayload?.status || 'in_development').trim() || 'in_development';
+      // Optimistic: stale RA cache would make isAiHitlIncomplete bounce back to /ai-hitl.
+      queryClient.setQueryData(queryKeys.projectHub.project(projectId), (prev) => {
+        if (!prev || typeof prev !== 'object') {
+          return {
+            _id: projectId,
+            ...(projectFromPayload || {}),
+            deliveryPhase: nextPhase,
+            status: nextStatus,
+          };
+        }
+        return {
+          ...prev,
+          ...(projectFromPayload || {}),
+          deliveryPhase: nextPhase,
+          status: nextStatus,
+        };
+      });
+      queryClient.setQueryData(aiHitlNavLinkedPackQueryKey(orgId, projectId), (prev) => {
+        if (!prev || typeof prev !== 'object') {
+          return { status: 'project_linked', projectId };
+        }
+        return { ...prev, status: 'project_linked', projectId };
+      });
+      const promotedBoardId = String(
+        projectFromPayload?.defaultBoardId || boardId || ''
+      ).trim();
+      const promotedPath = resolvePostHitlProjectPath({
+        projectId,
+        project: { ...projectFromPayload, deliveryPhase: nextPhase },
+        boardId: promotedBoardId,
+      });
+      navigate(promotedPath, { replace: true });
+      // The destination reads the optimistic cache before the queries refetch.
+      // Board/sprint/planning must drop the pre-seed empty cache or Kế hoạch stays at 0 cards.
+      window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
+        void queryClient.invalidateQueries({
+          queryKey: aiHitlNavLinkedPackQueryKey(orgId, projectId),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.sprints(projectId) });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.projectHub.planningItems(projectId),
+        });
+        if (promotedBoardId) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.projectHub.boardDetail(promotedBoardId, 'full'),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.projectHub.boardDetail(promotedBoardId, 'lists'),
+          });
+        }
+      }, 0);
+    },
+    [boardId, navigate, orgId, projectId, queryClient, showHeaderLoading, t]
+  );
 
   useEffect(() => {
     if (orgId) writeStoredLastOrganizationId(orgId);
   }, [orgId]);
+
+  useEffect(() => {
+    if (leavingAfterPromote && module !== 'ai-hitl') {
+      setLeavingAfterPromote(false);
+    }
+  }, [leavingAfterPromote, module]);
 
   if (!projectId) {
     return <Navigate to={buildProjectsPickerPath(orgId)} replace />;
@@ -227,6 +289,11 @@ export default function Phase1Shell({
       organizationId: orgId,
     });
     return <Navigate to={hitlPath} replace />;
+  }
+
+  // Promoted / linked: leave HITL host (F5 on /ai-hitl/review must not keep Gate2 UI).
+  if (module === 'ai-hitl' && projectRow && !aiHitlIncomplete && !leavingAfterPromote) {
+    return <Navigate to={postPromotePath} replace />;
   }
 
   if (projectRow && !canAccessProjectModule(module, caps)) {

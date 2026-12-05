@@ -1,0 +1,37 @@
+sequenceDiagram
+    actor User as User
+    participant Client as Client
+    participant Gateway as ApiGateway
+    participant ProjectSvc as ProjectService
+    participant BFF as GatewayBFF
+
+    User->>Client: Mo /app/projects
+    Client->>Gateway: GET /api/projects?organizationId=
+    Gateway->>ProjectSvc: listProjects
+    ProjectSvc-->>Client: Danh sach
+
+    alt Tao thu cong
+        User->>Client: /app/projects/new
+        Client->>Gateway: POST /api/projects
+        ProjectSvc-->>Client: 201 project
+    else Tao AI
+        User->>Client: /app/projects/new-ai
+        Note over Client: Xem 06 project-draft
+    end
+
+    User->>Client: Vao /:projectId/overview
+    Client->>Gateway: GET /api/projects/:id/overview
+    opt BFF
+        Gateway->>BFF: Cung path overview
+    end
+    Client->>Client: Loc nav theo deliveryPhase
+
+    alt Phase requirement_analysis
+        Client-->>User: Tab analysis
+    else Phase development
+        Client-->>User: list board planning
+    end
+
+    alt Khong membership
+        ProjectSvc-->>Client: 403
+    end

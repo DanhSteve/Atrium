@@ -16,6 +16,7 @@ export const PHASE4_LOOKUP_MODULES = Object.freeze([
   'list',
   'board',
   'test-cases',
+  'output-test-cases',
   'change-requests',
   'files',
   'activity',

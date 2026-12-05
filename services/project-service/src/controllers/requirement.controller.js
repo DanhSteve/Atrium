@@ -616,6 +616,10 @@ async function startPhaseAiPlanning(req, res) {
     const rerunTools = Array.isArray(rerunToolsRaw)
       ? rerunToolsRaw.map((s) => String(s || '').trim()).filter(Boolean)
       : [];
+    const rerunSectionsRaw = req.body?.rerunSections;
+    const rerunSections = Array.isArray(rerunSectionsRaw)
+      ? rerunSectionsRaw.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
     const data = await startPhaseAiPlanningRun({
       userId,
       organizationId,
@@ -626,6 +630,7 @@ async function startPhaseAiPlanning(req, res) {
       feedback: req.body?.feedback || '',
       impactScope,
       rerunTools,
+      rerunSections,
       action: req.body?.action || '',
       decision: req.body?.decision || '',
       runId: req.body?.runId || '',

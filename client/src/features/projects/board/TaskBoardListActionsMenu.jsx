@@ -19,6 +19,8 @@ export default function TaskBoardListActionsMenu({
   lists = [],
   boards = [],
   currentBoardId = '',
+  canManageLists = false,
+  isProjectBoard = false,
   onClose,
   onOpenAddCard,
   onRefresh,
@@ -161,7 +163,24 @@ export default function TaskBoardListActionsMenu({
   );
 
   const body =
-    view === 'copy' ? (
+    view === 'settings' ? (
+      <>
+        {header('Cài đặt cột', () => setView('menu'))}
+        <label className="flex items-center gap-2 rounded-lg px-2 py-3 text-sm">
+          <input
+            type="checkbox"
+            checked={Boolean(panelList?.autoCreateTestCases)}
+            disabled={submitting}
+            onChange={(e) => run(async () => {
+              await taskAPI.updateBoardListSettings(currentBoardId, listId, {
+                autoCreateTestCases: e.target.checked,
+              }, boardApiOpts);
+            })}
+          />
+          Tự động tạo ca kiểm thử khi thẻ vào cột
+        </label>
+      </>
+    ) : view === 'copy' ? (
       <>
         {header(t('taskBoard.copyListTitle'), () => setView('menu'))}
         <label className={`mb-1 block text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>{t('taskBoard.listNameLabel')}</label>
@@ -315,6 +334,11 @@ export default function TaskBoardListActionsMenu({
           </button>
         </div>
         <div className="space-y-0.5">
+          {canManageLists && isProjectBoard && !['done', 'completed'].includes(String(panelList?.statusKey || '').toLowerCase()) ? (
+            <button type="button" className={itemBtn} onClick={() => setView('settings')}>
+              Cài đặt cột
+            </button>
+          ) : null}
           <button
             type="button"
             className={itemBtn}

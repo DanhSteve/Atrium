@@ -145,6 +145,33 @@ class TaskBoardController {
     }
   }
 
+  async patchListSettings(req, res) {
+    try {
+      const userId = asUserId(req);
+      const { boardId, listId } = req.params;
+      if (!userId) return boardUnauthorized(res);
+      if (!validOid(boardId) || !validOid(listId) || typeof req.body?.autoCreateTestCases !== 'boolean') {
+        return boardValidation(res, 'Cài đặt cột không hợp lệ');
+      }
+      const data = await boardService.patchListSettings({ userId, boardId, listId, autoCreateTestCases: req.body.autoCreateTestCases });
+      return res.json({ success: true, data });
+    } catch (err) {
+      return sendError(res, err, err.statusCode || 400, 'Không thể lưu cài đặt cột', 'TASK_BOARD_LIST_SETTINGS_FAILED');
+    }
+  }
+
+  async retryAutoTestCase(req, res) {
+    try {
+      const userId = asUserId(req);
+      if (!userId) return boardUnauthorized(res);
+      if (!validOid(req.params.cardId)) return boardValidation(res, 'cardId không hợp lệ');
+      const data = await boardService.retryAutoTestCase({ userId, cardId: req.params.cardId });
+      return res.json({ success: true, data });
+    } catch (err) {
+      return sendError(res, err, err.statusCode || 400, 'Không thể thử lại', 'AUTO_TEST_CASE_RETRY_FAILED');
+    }
+  }
+
   async createCard(req, res) {
     try {
       const userId = asUserId(req);

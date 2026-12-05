@@ -36,6 +36,7 @@ const WORK_ITEM_MODULES = new Set([
   'timeline',
   'execution-control',
   'test-cases',
+  'output-test-cases',
 ]);
 
 const RELEASE_MODULES = new Set([

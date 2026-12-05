@@ -114,6 +114,8 @@ export function deriveClosureReportView(snapshot, selection = emptySelection(), 
   let reopenCount = quality.reopenCount;
   let sprintFilterActive = false;
   let userFilterActive = false;
+  let userWorkSliceMissing = false;
+  let crScopedToUser = false;
   let resourcesNotLinkedToSprint = false;
 
   let filteredSprints = sprints;
@@ -159,10 +161,50 @@ export function deriveClosureReportView(snapshot, selection = emptySelection(), 
       plannedHours = Number(row.plannedHours) || 0;
       actualHours = Number(row.actualHours) || 0;
       reopenCount = Number(row.reopenCount) || 0;
+    } else {
+      plannedHours = 0;
+      actualHours = 0;
+      reopenCount = 0;
     }
     const member = filteredMembers[0];
     if (member) {
       throughputTotal = Number(member.tasksDone) || 0;
+    }
+    if (row?.work && typeof row.work === 'object') {
+      work = {
+        total: Number(row.work.total) || 0,
+        doneCount: Number(row.work.doneCount) || 0,
+        incompleteCount: Number(row.work.incompleteCount) || 0,
+        overdueCompletedCount: Number(row.work.overdueCompletedCount) || 0,
+        overdueOpenCount: Number(row.work.overdueOpenCount) || 0,
+      };
+      onTime = row.onTime == null ? null : Boolean(row.onTime);
+      velocityHoursAverage =
+        row.velocityHoursAverage == null ? 0 : Number(row.velocityHoursAverage) || 0;
+      throughputTotal = work.doneCount;
+      bugCount = Number(row.bugCount) || 0;
+      defectRate = row.defectRate == null ? null : Number(row.defectRate);
+      filteredVelocity = asArray(row.velocityHoursBySprint);
+      const typed =
+        row.byIssueType && typeof row.byIssueType === 'object' ? row.byIssueType : {};
+      issueTypeRows = ['story', 'task', 'bug'].map((type) => ({
+        key: type,
+        label: issueTypeLabel(type),
+        count: Number(typed[type]?.count) || 0,
+        avgLeadTimeHours: typed[type]?.avgLeadTimeHours ?? null,
+      }));
+    } else {
+      userWorkSliceMissing = true;
+    }
+    const byCreator = progress.changeRequests?.byCreator;
+    if (byCreator && typeof byCreator === 'object') {
+      const mine = byCreator[key] && typeof byCreator[key] === 'object' ? byCreator[key] : {};
+      crStatusRows = Object.entries(mine).map(([status, count]) => ({
+        key: status,
+        label: crStatusLabel(status),
+        count: Number(count) || 0,
+      }));
+      crScopedToUser = true;
     }
   }
 
@@ -248,7 +290,12 @@ export function deriveClosureReportView(snapshot, selection = emptySelection(), 
           actualHours: Number(row?.actualHours) || 0,
           varianceHours: row?.varianceHours != null ? Number(row.varianceHours) || 0 : null,
           reopenCount: Number(row?.reopenCount) || 0,
-          tasksDone: Number(member?.tasksDone) || 0,
+          tasksDone: Number(row?.work?.doneCount ?? member?.tasksDone) || 0,
+          incompleteCount: Number(row?.work?.incompleteCount) || 0,
+          bugCount: Number(row?.bugCount) || 0,
+          onTime: row?.onTime == null ? null : Boolean(row.onTime),
+          overdueCompletedCount: Number(row?.work?.overdueCompletedCount) || 0,
+          overdueOpenCount: Number(row?.work?.overdueOpenCount) || 0,
           technologiesHandled: asArray(row?.technologiesHandled),
         },
       ];
@@ -295,8 +342,12 @@ export function deriveClosureReportView(snapshot, selection = emptySelection(), 
       reopenCount: reopenCount == null ? null : Number(reopenCount),
       plannedHours,
       actualHours,
-      memberCount: filteredMembers.length || membersAll.length,
-      unassignedDoneCount: Number(personnel.unassignedDoneCount) || 0,
+      memberCount: userFilterActive
+        ? filteredMembers.length || (filteredByUser.length ? 1 : 0)
+        : membersAll.length,
+      overdueCompletedCount: Number(work.overdueCompletedCount) || 0,
+      overdueOpenCount: Number(work.overdueOpenCount) || 0,
+      unassignedDoneCount: userFilterActive ? 0 : Number(personnel.unassignedDoneCount) || 0,
     },
     charts: {
       workPie,
@@ -318,6 +369,9 @@ export function deriveClosureReportView(snapshot, selection = emptySelection(), 
     flags: {
       sprintFilterActive,
       userFilterActive,
+      userLabel: userFilterActive ? resolveUserLabel(nameByUserId, key) : null,
+      userWorkSliceMissing,
+      crScopedToUser,
       resourcesNotLinkedToSprint,
     },
     slicers: {

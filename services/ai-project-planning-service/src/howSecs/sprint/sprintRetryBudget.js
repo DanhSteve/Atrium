@@ -3,11 +3,15 @@
  */
 
 function defaultRetryBudget(env = {}) {
-  const maxApiCalls = Math.max(1, Number(env.SPRINT_LLM_MAX_API_CALLS) || 3);
-  const maxValidationRepairs = Math.max(0, Number(env.SPRINT_LLM_MAX_VALIDATION_REPAIRS) || 2);
+  const maxValidationRepairs = Math.max(0, Number(env.SPRINT_LLM_MAX_VALIDATION_REPAIRS) || 4);
   const maxSchemaRepairs = Math.max(0, Number(env.SPRINT_LLM_MAX_SCHEMA_REPAIRS) || 2);
   const perCallTimeoutMs = Math.max(5_000, Number(env.SPRINT_LLM_TIMEOUT_MS) || 180_000);
-  const wallMs = Math.max(perCallTimeoutMs, Number(env.SPRINT_LLM_DEADLINE_MS) || 600_000);
+  // Mỗi lần sửa validate là một lần propose. Cap gọi API thấp hơn thì lần sửa thứ 3–4 không chạy.
+  const callsNeeded = 1 + maxValidationRepairs;
+  const configuredCalls = Math.max(1, Number(env.SPRINT_LLM_MAX_API_CALLS) || callsNeeded);
+  const maxApiCalls = Math.max(callsNeeded, configuredCalls);
+  const neededWallMs = perCallTimeoutMs * callsNeeded + 60_000;
+  const wallMs = Math.max(neededWallMs, Number(env.SPRINT_LLM_DEADLINE_MS) || neededWallMs);
   return {
     maxApiCalls,
     usedApiCalls: 0,

@@ -37,6 +37,40 @@ function pushError(errors, entry) {
   return [...(Array.isArray(errors) ? errors : []), entry];
 }
 
+const ALLOCATION_FAIL_CODES = new Set([
+  'dependency_order',
+  'duplicate_task',
+  'duplicate_pbi',
+  'effort_mismatch',
+  'not_ready',
+  'pbi_not_in_allow',
+  'sprint_id_not_in_allow',
+  'task_not_in_allow',
+]);
+
+function logSprintAllocationCheck(allocationValidation, { executionStatus, repairsUsed, repairsMax }) {
+  const issues = Array.isArray(allocationValidation?.issues) ? allocationValidation.issues : [];
+  const failing = issues.filter((issue) => ALLOCATION_FAIL_CODES.has(issue.code));
+  const shown = (failing.length ? failing : issues).slice(0, 8);
+  const codes = shown.map((issue) => issue.code).filter(Boolean);
+  console.info(
+    '[ScheduleTool] sprint_validate',
+    `status=${allocationValidation?.status || 'n/a'}`,
+    `execution=${executionStatus || 'repair'}`,
+    `repairs=${repairsUsed}/${repairsMax}`,
+    `issueCodes=${codes.join(',') || 'none'}`
+  );
+  if (allocationValidation?.status === VALIDATION_STATUS.VALIDATED) return;
+  for (const issue of shown) {
+    const parts = ['[ScheduleTool] sprint_validate_issue', `code=${issue.code || 'unknown'}`];
+    if (issue.sprintId) parts.push(`sprint=${issue.sprintId}`);
+    if (issue.taskId) parts.push(`task=${issue.taskId}`);
+    if (issue.pbiId) parts.push(`pbi=${issue.pbiId}`);
+    if (issue.message) parts.push(`message=${clip(issue.message, 180)}`);
+    console.info(...parts);
+  }
+}
+
 async function buildSprintSemantic({
   pack = {},
   container = {},
@@ -300,7 +334,16 @@ function buildSprintSecGraph() {
         inventIssues: expanded.inventIssues || [],
       });
 
+      const budgetBefore = state.retryBudget || defaultRetryBudget(state.env || {});
+      const repairLabel = {
+        repairsUsed: Number(budgetBefore.usedValidationRepairs) || 0,
+        repairsMax: Number(budgetBefore.maxValidationRepairs) || 0,
+      };
       if (allocationValidation.status === VALIDATION_STATUS.VALIDATED) {
+        logSprintAllocationCheck(allocationValidation, {
+          ...repairLabel,
+          executionStatus: EXECUTION_STATUS.DRAFT_READY,
+        });
         return {
           expanded,
           allocationValidation,
@@ -310,6 +353,10 @@ function buildSprintSecGraph() {
         };
       }
       if (allocationValidation.status === VALIDATION_STATUS.INSUFFICIENT_DATA) {
+        logSprintAllocationCheck(allocationValidation, {
+          ...repairLabel,
+          executionStatus: EXECUTION_STATUS.BLOCKED,
+        });
         return {
           expanded,
           allocationValidation,
@@ -321,6 +368,11 @@ function buildSprintSecGraph() {
       let budget = state.retryBudget;
       if (canValidationRepair(budget)) {
         budget = markValidationRepair(budget);
+        logSprintAllocationCheck(allocationValidation, {
+          executionStatus: 'repair',
+          repairsUsed: Number(budget.usedValidationRepairs) || 0,
+          repairsMax: Number(budget.maxValidationRepairs) || 0,
+        });
         const repairContext = packSprintRepairContext({
           facts,
           allocationProposal: state.allocationProposal,
@@ -334,6 +386,10 @@ function buildSprintSecGraph() {
           route: 'propose',
         };
       }
+      logSprintAllocationCheck(allocationValidation, {
+        ...repairLabel,
+        executionStatus: EXECUTION_STATUS.INCOMPLETE,
+      });
       return {
         expanded,
         allocationValidation,

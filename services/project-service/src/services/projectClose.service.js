@@ -11,7 +11,11 @@ const PlanningItem = require('../models/PlanningItem');
 const ApprovalRequest = require('../models/ApprovalRequest');
 const TaskActivityLog = require('../models/TaskActivityLog');
 
-const { buildProjectCloseSnapshot } = require('../utils/project/projectCloseSnapshot');
+const {
+  buildProjectCloseSnapshot,
+  attachUserWorkSlices,
+  USER_WORK_SLICE_VERSION,
+} = require('../utils/project/projectCloseSnapshot');
 const {
   asStringOid,
   countOpenSprints,
@@ -116,7 +120,7 @@ async function loadCloseInputs({ deps, projectId }) {
       ? leanFind(deps.ProjectMember, { projectId }, 'userId status joinDate leaveDate billable')
       : Promise.resolve([]),
     deps.ChangeRequest
-      ? leanFind(deps.ChangeRequest, { projectId, isActive: { $ne: false } }, 'status')
+      ? leanFind(deps.ChangeRequest, { projectId, isActive: { $ne: false } }, 'status createdBy')
       : Promise.resolve([]),
     deps.PlanningItem
       ? leanFind(deps.PlanningItem, { projectId, isActive: { $ne: false } }, 'type status targetDate')
@@ -276,8 +280,65 @@ async function completeProject({ userId, projectId, closeNotes, deps: depsOverri
   };
 }
 
+/**
+ * Snapshot đóng trước bản lát cắt theo người: tính từ task/CR còn trong DB và ghi một lần
+ * để lần xem sau không lệch khi việc bị sửa.
+ */
+async function ensureClosureReportUserSlices(shaped, depsOverrides) {
+  const snap = shaped?.closureSnapshot;
+  if (!snap || typeof snap !== 'object') return shaped;
+  if (Number(snap.resources?.userWorkSliceVersion) >= USER_WORK_SLICE_VERSION) return shaped;
+  const projectId = shaped._id || shaped.id;
+  if (!projectId) return shaped;
+
+  try {
+    const deps = await getDeps(depsOverrides);
+    const tasks = await leanFind(
+      deps.Task,
+      { projectId, isActive: { $ne: false } },
+      '_id status listId sprintId issueType type estimateHours assigneeId dueDate createdAt completedAt'
+    );
+    const listIds = Array.from(
+      new Set((tasks || []).map((t) => (t?.listId ? asStringOid(t.listId) : '')).filter(Boolean))
+    );
+    const lists = listIds.length
+      ? await leanFind(deps.TaskBoardList, { _id: { $in: listIds } }, '_id statusKey title')
+      : [];
+    const listsById = {};
+    for (const list of lists || []) listsById[asStringOid(list._id)] = list;
+    const changeRequests = deps.ChangeRequest
+      ? await leanFind(
+          deps.ChangeRequest,
+          { projectId, isActive: { $ne: false } },
+          'status createdBy'
+        )
+      : [];
+    const next = attachUserWorkSlices(snap, {
+      tasks: tasks || [],
+      listsById,
+      changeRequests: changeRequests || [],
+    });
+    await deps.Project.updateOne(
+      { _id: projectId, 'closureSnapshot.resources.userWorkSliceVersion': { $exists: false } },
+      {
+        $set: {
+          'closureSnapshot.resources.byUser': next.resources.byUser,
+          'closureSnapshot.resources.userWorkSliceVersion': USER_WORK_SLICE_VERSION,
+          'closureSnapshot.progress.changeRequests.byCreator':
+            next.progress.changeRequests.byCreator,
+        },
+      }
+    );
+    return { ...shaped, closureSnapshot: next };
+  } catch (err) {
+    logger.warn('[project-close] user work slice enrich failed: %s', err.message);
+    return shaped;
+  }
+}
+
 module.exports = {
   getCompleteProjectPreview,
   completeProject,
+  ensureClosureReportUserSlices,
   normalizeCloseNotes,
 };

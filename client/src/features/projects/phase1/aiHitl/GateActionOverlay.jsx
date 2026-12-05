@@ -1,15 +1,21 @@
+import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
 
 /**
  * Blocking wait while a Gate 1 / Gate 2 approve request is in flight.
- * Sits under review note dialogs (z-[10050]) so a force-reason prompt stays usable.
+ * Portaled to document.body. Default z-[80] stays under review note dialogs
+ * (z-[10050]) so a force-reason prompt stays usable.
+ * `coverDialogs` lifts above ConfirmDialog — used when the phase-2 confirm
+ * dialog would otherwise hide “Đang chuyển sang phase 2…”.
  */
-export default function GateActionOverlay({ message, hint }) {
-  if (!message) return null;
+export default function GateActionOverlay({ message, hint, coverDialogs = false }) {
+  if (!message || typeof document === 'undefined') return null;
 
-  return (
+  const layer = coverDialogs ? 'z-[10060]' : 'z-[80]';
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-background/80 backdrop-blur-sm"
+      className={`fixed inset-0 ${layer} flex items-center justify-center bg-background/80 backdrop-blur-sm`}
       role="alertdialog"
       aria-modal="true"
       aria-busy="true"
@@ -21,6 +27,7 @@ export default function GateActionOverlay({ message, hint }) {
         <p className="mt-4 text-center text-base font-semibold text-foreground">{message}</p>
         {hint ? <p className="mt-1.5 text-center text-sm text-muted-foreground">{hint}</p> : null}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

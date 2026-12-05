@@ -329,38 +329,6 @@ async function assertCanSuggestIntakeRoles(actorUserId, organizationId) {
 }
 
 /**
- * % quá tải tuần này từ forecast (task + họp + ngân sách vai trò).
- * Không có forecast thì dùng % cam kết đang lưu trên phân bổ dự án.
- */
-async function loadRealWorkloadByUser(organizationId, userIds, commitmentByUser) {
-  const { getUserForecastCapacity } = require('./forecastCapacity.service');
-  const out = new Map();
-  await Promise.all(
-    (userIds || []).map(async (uid) => {
-      const commitment = commitmentByUser.get(uid) || { allocatedPct: 0 };
-      let pct = Number(commitment.allocatedPct);
-      if (!Number.isFinite(pct)) pct = 0;
-      try {
-        const row = await getUserForecastCapacity({ organizationId, userId: uid });
-        const forecast = Number(row?.forecastWorkloadPct);
-        if (Number.isFinite(forecast)) pct = forecast;
-      } catch (err) {
-        logger.warn('[roleSuggest] forecast workload failed user=%s: %s', uid, err?.message || err);
-      }
-      const rounded = Math.round(pct * 100) / 100;
-      const availability =
-        rounded > 100 ? 'overallocated' : classifyAvailability(rounded);
-      out.set(uid, {
-        allocatedPct: rounded,
-        availablePct: Math.max(0, Math.round((100 - rounded) * 100) / 100),
-        availability,
-      });
-    })
-  );
-  return out;
-}
-
-/**
  * Hours left in the project window. Reuses computeUserRangeCapacity.
  * Null when either date is missing so the suggest payload stays unchanged.
  * Calendar fetch does not require org capacity admin.
@@ -549,19 +517,9 @@ async function listOrgRoleSuggestCandidates({
     loadByUser.set(uid, { allocatedPct, availablePct, availability, flat });
   }
 
-  if (needsOrgPosition) {
-    const forecastIds = userIds.filter((uid) => {
-      const position = positionByUser.get(uid);
-      return requestedKeys.some(
-        (key) => preferredOrgPositionCodes(key) && orgPositionMatchesRole(position, key)
-      );
-    });
-    const realLoad = await loadRealWorkloadByUser(orgId, forecastIds, loadByUser);
-    for (const [uid, load] of realLoad) {
-      const prev = loadByUser.get(uid) || {};
-      loadByUser.set(uid, { ...prev, ...load });
-    }
-  }
+  // allocatedPct trên roleSuggest = Commitment % (ProjectMember.allocations) — SoT.
+  // Không ghi đè bằng forecastWorkloadPct: forecast (used/allocationHours) có thể = 0
+  // khi chưa có task tuần này dù FTE đã nhận 40–100% → UI “0% đã nhận” sai.
 
   const hoursByUser = staffingMatch
     ? await loadStaffingMatchAvailableHours({

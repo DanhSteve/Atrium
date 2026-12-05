@@ -23,6 +23,7 @@ import {
 } from './projectWorkTypes';
 import { normalizePriorityConfig } from './projectPriorityConfig';
 import { planningStatusToListId } from './planningBoardStatus';
+import { applyContainerRollup } from './projectHubHierarchy';
 import {
   dateInputValueFromIso,
   resolveWorkItemDueDate,
@@ -297,12 +298,20 @@ function ProjectHubListRow({
   }, [isCreating, node.id, onCancelCreateChild]);
 
   const raw = node.raw || {};
+  const displayRaw = applyContainerRollup(
+    {
+      ...raw,
+      issueType: node.workType || raw.issueType || raw.type,
+      workType: node.workType,
+    },
+    node
+  );
   const rawId = String(raw._id || raw.id || '');
   const keyLabel = displayIssueKey(projectCode, rawId);
   const typeLabel = t(LABEL_KEYS[node.workType] || LABEL_KEYS.task);
   const isPlanning = node.kind === 'planning';
   const openable = node.kind === 'card' || isPlanning;
-  const assignee = resolveAssignee(raw);
+  const assignee = resolveAssignee(displayRaw);
   const reporter = resolveReporter(raw, assignableMembers);
   const planningSelectListId = isPlanning ? planningStatusToListId(raw.status, lists) : '';
   const listMeta = listMap[String(raw.listId || '')] || listMap[planningSelectListId] || null;
@@ -318,8 +327,8 @@ function ProjectHubListRow({
       : t('workspace.projectHubListResolutionOpen');
   const createdLabel = formatHubDateTime(raw.createdAt, locale) || '—';
   const updatedLabel = formatHubDateTime(raw.updatedAt || raw.createdAt, locale) || '—';
-  const startIso = resolveWorkItemStartDate(raw);
-  const dueIso = resolveWorkItemDueDate(raw, { isPlanning });
+  const startIso = resolveWorkItemStartDate(displayRaw);
+  const dueIso = resolveWorkItemDueDate(displayRaw, { isPlanning });
   const startInput = dateInputValueFromIso(startIso);
   const dueInput = dateInputValueFromIso(dueIso);
   const startLabel = formatHubDueDate(startIso, locale) || t('workspace.projectHubEmptyDate');

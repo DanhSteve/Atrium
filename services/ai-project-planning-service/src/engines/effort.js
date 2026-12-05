@@ -3,6 +3,7 @@
  * Heuristic refinements: area multipliers, name/AC scope, capability complexity.
  */
 const { resolveAllowedProjectRoleKey } = require('./roleKey');
+const { applyContainerEffortRollup } = require('./wbsAgileNaming');
 
 const MAX_EFFORT_HOURS = 80;
 const MIN_EFFORT_HOURS = 1;
@@ -204,7 +205,7 @@ function runEffortEngine(container, opts = {}) {
       level === 'story' ||
       level === 'work_package';
 
-    // Effort & Roles follow WBS leaf allocation only — containers get 0 (FE rollup Σ).
+    // Containers: skip leaf heuristic; Σ children applied after the leaf pass.
     if (isContainer || (!isLeaf && !task.parentId)) {
       task.effortHours = 0;
       task.requiredLevel = requiredLevel;
@@ -221,7 +222,7 @@ function runEffortEngine(container, opts = {}) {
       continue;
     }
 
-    // P1: official estimate from complexity — never use effortSeedHours as base.
+    // P1: official estimate from complexity — seed only backfills if heuristic fails.
     let hours =
       (COMPLEXITY_HOURS[complexity] ?? COMPLEXITY_HOURS.medium) *
       areaFactor(task) *
@@ -230,6 +231,12 @@ function runEffortEngine(container, opts = {}) {
     const blended = blendHoursWithHistory(hours, complexity, historyMetrics);
     if (blended.usedHistory) usedHistoryAny = true;
     hours = clampEffortHours(Math.min(blended.hours, maxHours));
+    if (hours == null || hours <= 0) {
+      if (Number.isFinite(seedHint) && seedHint > 0) {
+        hours = clampEffortHours(Math.min(seedHint, maxHours));
+      }
+      if (hours == null || hours <= 0) hours = MIN_EFFORT_HOURS;
+    }
     const storyPoints = COMPLEXITY_STORY_POINTS[complexity] ?? COMPLEXITY_STORY_POINTS.medium;
     const confidence = clamp01(blended.confidence);
 
@@ -269,6 +276,9 @@ function runEffortEngine(container, opts = {}) {
   const confidence =
     tasks.length > 0 ? clamp01(confidenceSum / tasks.length) : historyMetrics ? 0.6 : 0.55;
 
+  // Story/feature/epic effortHours = Σ descendant leaf hours (seed backlog / Gate2).
+  const rolledTasks = applyContainerEffortRollup(tasks);
+
   const effort = {
     estimatedHoursTotal,
     byRole,
@@ -283,17 +293,18 @@ function runEffortEngine(container, opts = {}) {
     status: 'ready',
     model: null,
     generatedAt: new Date().toISOString(),
-    tasks,
+    tasks: rolledTasks,
     effort,
     meta: {
       source: 'engine',
       llmCalls: 0,
-      taskCount: tasks.length,
+      taskCount: rolledTasks.length,
       maxEffortHours: maxHours,
       historyBlended: Boolean(historyMetrics),
       usedHistory: usedHistoryAny,
       qualityPlanDerivedHours,
       byPhase,
+      containerEffortRolledUp: true,
     },
   };
 }

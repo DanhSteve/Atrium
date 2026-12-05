@@ -15,14 +15,15 @@ const SCOPE_TO_TOOLS = Object.freeze({
   schedule: ['ScheduleTool'],
   releases: ['ScheduleTool'],
   sprint: ['ScheduleTool'],
-  effort: ['ScheduleTool'],
-  WBS: ['WbsTool', 'DependencyTool'],
-  wbs: ['WbsTool', 'DependencyTool'],
-  structure: ['WbsTool', 'DependencyTool'],
-  backlog: ['WbsTool', 'DependencyTool'],
+  // Effort before Schedule so hours are fresh when packing.
+  effort: ['EffortTool', 'ScheduleTool'],
+  WBS: ['WbsTool', 'DependencyTool', 'EffortTool'],
+  wbs: ['WbsTool', 'DependencyTool', 'EffortTool'],
+  structure: ['WbsTool', 'DependencyTool', 'EffortTool'],
+  backlog: ['WbsTool', 'DependencyTool', 'EffortTool'],
   risk: ['RiskTool'],
   quality: ['QualityPlanTool'],
-  requirement: ['WbsTool', 'DependencyTool'],
+  requirement: ['WbsTool', 'DependencyTool', 'EffortTool'],
 });
 
 /**

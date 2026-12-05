@@ -29,10 +29,12 @@ import { resolveHitlRequirementFlags } from './resolveHitlRequirementFlags';
 import {
   isPhaseInFlightStatus,
   protectPackDuringFreshRunAwait,
+  shouldDropStickyLiveRun,
   readStoredAwaitingFreshRun,
   writeStoredAwaitingFreshRun,
 } from './freshRunUiGuard';
 import { isHowRunWallTimedOut } from './WHAT_MONITOR_CONFIG';
+import { toolsForHowSections } from './howRerunClosure';
 import {
   aiHitlNavLinkedPackQueryKey,
   linkedPackIdFromRow,
@@ -47,6 +49,7 @@ import {
 } from '../../../../utils/aiHitlPath';
 import { mergeCanonicalSearch } from '../../../../utils/canonicalSearchParams';
 import { queryKeys } from '../../../../lib/queryKeys';
+import { mergeLiveExecutionEvents } from './executionEventUi';
 
 const LINKED_PACK_STALE_MS = 30_000;
 
@@ -127,6 +130,8 @@ function clearStaleReviewLiveRun(prev, { startedAt = null } = {}) {
       runId: null,
       gatePreview: null,
       gate: null,
+      activityLog: [],
+      executionEvents: [],
       startedAt: epochStartedAt,
     };
   }
@@ -140,9 +145,28 @@ function clearStaleReviewLiveRun(prev, { startedAt = null } = {}) {
     pipelineSubstep: 'prepare',
     pipelineStep: 1,
     currentTool: null,
+    activityLog: [],
+    executionEvents: [],
     // Reset wall clock so HOW re-run is not immediately treated as wall-stale.
     startedAt: epochStartedAt,
   };
+}
+
+/** Prefer longer / newer activityLog so mid-run poll never shrinks the overlay list. */
+function mergeLiveActivityLog(prevLog, nextLog) {
+  const prev = Array.isArray(prevLog) ? prevLog : [];
+  const next = Array.isArray(nextLog) ? nextLog : [];
+  if (!prev.length) return next.slice();
+  if (!next.length) return prev.slice();
+  if (next.length >= prev.length) return next.slice();
+  const prevLast = prev[prev.length - 1];
+  const nextLast = next[next.length - 1];
+  const prevAt = prevLast?.at ? new Date(prevLast.at).getTime() : 0;
+  const nextAt = nextLast?.at ? new Date(nextLast.at).getTime() : 0;
+  if (Number.isFinite(nextAt) && Number.isFinite(prevAt) && nextAt >= prevAt && next.length === prev.length) {
+    return next.slice();
+  }
+  return prev.slice();
 }
 
 /**
@@ -178,6 +202,8 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   const [tab, setTab] = useState(() => tabFromPath);
   const [busy, setBusy] = useState(false);
   const [gateActionLabel, setGateActionLabel] = useState('');
+  /** Phase-2 confirm dialog is z-[10050]; overlay must paint above it while import runs. */
+  const [gateOverlayCoversDialog, setGateOverlayCoversDialog] = useState(false);
   const [loading, setLoading] = useState(true);
   const [packId, setPackId] = useState(packIdFromQuery);
   const [pack, setPack] = useState(null);
@@ -217,6 +243,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     [requirementAccess, projectCaps]
   );
   const canRun = hitlFlags.canRun;
+  const canRunPhase = hitlFlags.canRunPhase;
   const canSubmit = hitlFlags.canSubmit;
   const canApprove = hitlFlags.canApprove;
   const canPromote = hitlFlags.canPromote;
@@ -253,9 +280,12 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
 
   const markAwaitingFreshRun = useCallback((phase) => {
     const next = phase === 'how' ? 'how' : phase === 'what' ? 'what' : null;
+    const phaseKey = next === 'how' ? 'phase_how' : 'phase_what';
+    const baselineRunId =
+      packRef.current?.aiAnalysis?.phaseRuns?.[phaseKey]?.remoteRunId || '';
     awaitingFreshRunRef.current = next;
     setAwaitingFreshRun(next);
-    writeStoredAwaitingFreshRun(packIdRef.current || packIdFromQuery, next);
+    writeStoredAwaitingFreshRun(packIdRef.current || packIdFromQuery, next, baselineRunId);
   }, [packIdFromQuery]);
 
   const clearAwaitingFreshRun = useCallback(() => {
@@ -311,9 +341,22 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       (!incoming || !isPhaseInFlightStatus(incoming.status))
     ) {
       nextLive = prevLive;
+    } else if (
+      !incoming &&
+      prevLive &&
+      isPhaseInFlightStatus(prevLive.status) &&
+      !shouldDropStickyLiveRun(next, prevLive)
+    ) {
+      // attachLiveRun soft-fail / transient getRun miss — do not wipe activityLog mid-run.
+      // A terminal phase omits liveRun on purpose; keeping the snapshot pins the spinner.
+      nextLive = prevLive;
     } else if (prevLive && incoming) {
       if (String(prevLive.runId || '') !== String(incoming.runId || '')) {
-        nextLive = incoming;
+        nextLive = {
+          ...incoming,
+          activityLog: mergeLiveActivityLog([], incoming.activityLog),
+          executionEvents: mergeLiveExecutionEvents([], incoming.executionEvents),
+        };
       } else if (
         !prevLive.runId &&
         isPhaseInFlightStatus(prevLive.status) &&
@@ -325,11 +368,24 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         const prevStep = Number(prevLive.pipelineStep) || 0;
         const nextStep = Number(incoming.pipelineStep) || 0;
         // Same run: never regress business progress (post–Data Gate claim gaps).
+        const mergedLog = mergeLiveActivityLog(prevLive.activityLog, incoming.activityLog);
+        const mergedExec = mergeLiveExecutionEvents(
+          prevLive.executionEvents,
+          incoming.executionEvents
+        );
         if (prevLive.pipelineSubstep && (!incoming.pipelineSubstep || nextStep < prevStep)) {
           nextLive = {
             ...incoming,
             pipelineStep: prevLive.pipelineStep,
             pipelineSubstep: prevLive.pipelineSubstep,
+            activityLog: mergedLog,
+            executionEvents: mergedExec,
+          };
+        } else {
+          nextLive = {
+            ...incoming,
+            activityLog: mergedLog,
+            executionEvents: mergedExec,
           };
         }
       }
@@ -389,9 +445,10 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
 
   useEffect(() => {
     if (!shouldPollWhat) return undefined;
+    // 1s while overlay is open so activityLog heartbeats surface promptly.
     const timer = setInterval(() => {
       refresh().catch(() => {});
-    }, 2000);
+    }, 1000);
     return () => clearInterval(timer);
   }, [shouldPollWhat, refresh]);
 
@@ -492,9 +549,9 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   ].includes(howStatusNorm);
   const packHowEligible =
     packStatusEarly === 'approved' || packStatusEarly === 'project_linked';
-  /** Every PO sees re-run HOW when Gate1 done and HOW not currently running (or wall-stale). */
+  /** Re-run HOW only when this account can call phase-run (PO / PM). */
   const canRerunHow =
-    canReviewGate2Po &&
+    canRunPhase &&
     packHowEligible &&
     !howInFlight &&
     (howHasResult || howWallStaleEarly);
@@ -524,20 +581,27 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       feedback = '',
       impactScope = null,
       rerunTools = null,
+      rerunSections = null,
     } = {}) => {
-      if (!organizationId || !packId || busy) return;
+      if (!canRunPhase || !organizationId || !packId || busy) return;
       const useForce = force === true;
       const scopes = Array.isArray(impactScope)
         ? impactScope.map((s) => String(s || '').trim()).filter(Boolean)
         : [];
-      const tools = Array.isArray(rerunTools)
-        ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
+      const sections = Array.isArray(rerunSections)
+        ? rerunSections.map((s) => String(s || '').trim()).filter(Boolean)
         : [];
-      const selective = useForce && tools.length > 0;
+      const tools = sections.length
+        ? toolsForHowSections(sections)
+        : Array.isArray(rerunTools)
+          ? rerunTools.map((s) => String(s || '').trim()).filter(Boolean)
+          : [];
+      const selective = useForce && (sections.length > 0 || tools.length > 0);
       const fullForce = useForce && !scopes.length && !selective;
+      const resetsWbs = tools.includes('WbsTool') || sections.includes('tasks');
       setBusy(true);
-      onHowStarted({ clearResults: fullForce || (selective && tools.includes('WbsTool')) });
-      if (fullForce || (selective && tools.includes('WbsTool'))) setGate2Decisions({});
+      onHowStarted({ clearResults: fullForce || (selective && resetsWbs) });
+      if (fullForce || (selective && resetsWbs)) setGate2Decisions({});
       try {
         await requirementAPI.startPhaseAiPlanning(organizationId, packId, {
           phase: 'how',
@@ -545,7 +609,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
           ...(projectId ? { projectId: String(projectId) } : {}),
           ...(feedback ? { feedback: String(feedback) } : {}),
           ...(scopes.length ? { impactScope: scopes } : {}),
-          ...(selective ? { rerunTools: tools } : {}),
+          ...(selective ? { rerunSections: sections, rerunTools: tools } : {}),
         });
         toast.success(
           scopes.length
@@ -568,13 +632,13 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         setBusy(false);
       }
     },
-    [organizationId, packId, projectId, busy, onHowStarted, refresh, clearAwaitingFreshRun, t]
+    [canRunPhase, organizationId, packId, projectId, busy, onHowStarted, refresh, clearAwaitingFreshRun, t]
   );
 
   const startHowFirst = useCallback(() => startHowManual({ force: false }), [startHowManual]);
   const rerunHow = useCallback(() => startHowManual({ force: true }), [startHowManual]);
   const rerunHowSelected = useCallback(
-    (tools) => startHowManual({ force: true, rerunTools: tools }),
+    (sections) => startHowManual({ force: true, rerunSections: sections }),
     [startHowManual]
   );
   const refreshScheduleHow = useCallback(
@@ -583,7 +647,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         force: true,
         feedback: 'Refresh schedule after Gate2 assignment edits',
         impactScope: ['resource', 'schedule'],
-        rerunTools: ['ScheduleTool'],
+        rerunSections: ['assignments'],
       }),
     [startHowManual]
   );
@@ -1331,6 +1395,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
   } = {}) => {
     if (!organizationId || !packId || busy) return;
     setBusy(true);
+    setGateOverlayCoversDialog(true);
     setGateActionLabel(
       t('requirements.gate2PromotePhase2Overlay') || 'Đang chuyển sang phase 2…'
     );
@@ -1356,8 +1421,9 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         t('requirements.gate2PromotePhase2Success') ||
           t('requirements.gate2ConfirmAndPromoteSuccess')
       );
+      // Leave HITL immediately — do not refresh pack on this page (keeps Gate2 UI mounted).
       onPromoted?.(promotePayload);
-      await refresh().catch(() => {});
+      return;
     } catch (err) {
       toast.error(
         formatGate2FeasibilityToast(err, {
@@ -1371,6 +1437,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     } finally {
       setBusy(false);
       setGateActionLabel('');
+      setGateOverlayCoversDialog(false);
     }
   };
 
@@ -1751,7 +1818,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
             awaitingFreshRun={awaitingFreshRun}
             canStartWhat={canStartWhat}
             canRerunWhat={canRerunWhat}
-            canRunHow={canRun && (packStatus === 'approved' || packStatus === 'project_linked')}
+            canRunHow={canRunPhase && (packStatus === 'approved' || packStatus === 'project_linked')}
             canRerunHow={canRerunHow}
             whatStartBusy={busy}
             howStartBusy={busy}
@@ -1800,7 +1867,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
             gate2Proposals={gate2Proposals}
             gate2ReviewPlan={gate2ReviewPlan}
             onGate2TrackSubmit={onGate2TrackSubmit}
-            onGate2RefreshSchedule={refreshScheduleHow}
+            onGate2RefreshSchedule={canRunPhase ? refreshScheduleHow : null}
             onGate2ProposeChange={onGate2ProposeChange}
             onGate2DecideChange={onGate2DecideChange}
             onGate2KeepOriginal={onGate2KeepOriginal}
@@ -1817,6 +1884,7 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
       <GateActionOverlay
         message={gateActionLabel}
         hint={t('requirements.gateActionPleaseWait') || 'Vui lòng không đóng trang.'}
+        coverDialogs={gateOverlayCoversDialog}
       />
       <ConfirmDialog
         isOpen={Boolean(ackDialog)}
@@ -1832,6 +1900,8 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
         onClose={() => setPromotePhase2Dialog(null)}
         onConfirm={() => {
           const meta = promotePhase2Dialog || {};
+          // Close first so the confirm layer is not the only visible surface.
+          // Overlay (coverDialogs) still paints above the exit animation.
           setPromotePhase2Dialog(null);
           return runGate2PromoteToPhase2(meta);
         }}

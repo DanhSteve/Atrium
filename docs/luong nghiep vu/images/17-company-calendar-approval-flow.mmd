@@ -1,0 +1,28 @@
+sequenceDiagram
+    actor User as User
+    participant Client as Client
+    participant Gateway as ApiGateway
+    participant ProjectSvc as ProjectService
+    participant VoiceSvc as VoiceService
+    participant Local as BrowserLocalStorage
+
+    User->>Client: Mo /app/company/calendar
+    par Compose
+        Client->>Gateway: GET /api/tasks
+        Gateway->>ProjectSvc: Deadlines
+        Client->>Gateway: GET /api/meetings
+        Gateway->>VoiceSvc: Meetings
+        Client->>Local: Doc event local
+    end
+    Client-->>User: Lich gop
+
+    User->>Client: Mo /app/company/approvals
+    Client->>Gateway: GET /api/projects/approvals/inbox
+    Gateway->>ProjectSvc: Pending theo orgId
+    alt Co quyen
+        ProjectSvc-->>Client: Danh sach
+        User->>Client: Approve/Reject
+        Client->>Gateway: POST /api/projects/approvals/:id/decide
+    else Thieu orgId
+        Client-->>User: Inbox rong
+    end

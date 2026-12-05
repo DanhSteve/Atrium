@@ -98,6 +98,7 @@ function normalizeListKey(value) {
 
 export function isReadyForQaList(list) {
   if (!list) return false;
+  if (list.autoCreateTestCases === true) return true;
   const statusKey = normalizeListKey(list.statusKey);
   if (statusKey === 'qa' || statusKey === 'review') return true;
   const title = normalizeListKey(list.title);

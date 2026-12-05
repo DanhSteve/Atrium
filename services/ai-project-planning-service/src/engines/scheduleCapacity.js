@@ -1,7 +1,8 @@
 /**
  * Ported from project-service/src/utils/aiAnalysis/aiAnalysisScheduleCapacity.js.
  */
-const { greedyAssignFromShortlists, assignOpenLeavesFromRolePool } = require('./assignment');
+const { assignPlanningLeaves } = require('./assignment');
+const { rollupContainerDatesIntoTaskDates } = require('./wbsContainerDateRollup');
 const { buildTaskGraph } = require('./sequencingCpm');
 const { levelScheduleAroundCriticalPath } = require('./scheduleFloatLeveling');
 const { buildSchedulePlan } = require('./sprintReleasePlan');
@@ -447,13 +448,15 @@ function runScheduleCapacity(container, options = {}) {
     theoreticalCpm?.criticalPath ||
     [];
 
-  const greedyAssignments =
+  const realAssignments =
     options.assignments ||
-    greedyAssignFromShortlists(container?.resource?.recommendations || [], {
-      maxTasksPerUser: options.maxTasksPerUser || 12,
+    assignPlanningLeaves({
+      recommendations: container?.resource?.recommendations || [],
       tasks: container?.planning?.tasks || [],
+      employees: options.employees || [],
       featureOwners: container?.resource?.featureOwners || [],
       criticalWorkIds,
+      maxTasksPerUser: options.maxTasksPerUser || 12,
       policy: options.policy || null,
       globalAssign:
         options.globalAssign ||
@@ -461,15 +464,6 @@ function runScheduleCapacity(container, options = {}) {
         container?.resource?.matching?.assignmentPolicy?.globalAssign ||
         null,
     });
-  // Role-pool fill for leaves greedy left empty — same rules as Gate2 display pool.
-  const realAssignments = assignOpenLeavesFromRolePool({
-    assignments: greedyAssignments,
-    tasks: container?.planning?.tasks || [],
-    employees: options.employees || [],
-    recommendations: container?.resource?.recommendations || [],
-    criticalWorkIds,
-    container,
-  });
   // Pack may pad UNASSIGNED for date stamps; keep resource.assignments people-only.
   const packed = packScheduleCapacity({
     tasks: container?.planning?.tasks || [],
@@ -535,19 +529,22 @@ function taskDatesFromSchedule(schedule = []) {
 }
 
 function applyScheduleCapacityToContainer(container, result) {
-  const taskDates =
+  const leafTaskDates =
     result.taskDates &&
     typeof result.taskDates === 'object' &&
     Object.keys(result.taskDates).length
       ? result.taskDates
       : taskDatesFromSchedule(result.schedule);
+  const planningTasks = container?.planning?.tasks || [];
+  // Epic/feature/story dates = min start / max due of descendant leaves (SoT).
+  const taskDates = rollupContainerDatesIntoTaskDates(planningTasks, leafTaskDates);
   const next = {
     ...container,
     planning: {
       ...(container?.planning || {}),
       completion: result.completion,
       milestones: Array.isArray(result.milestones) ? result.milestones : [],
-      tasks: (container?.planning?.tasks || []).map((task) => {
+      tasks: planningTasks.map((task) => {
         const tid = String(task?.id || task?.taskId || '').trim();
         const dates = taskDates[tid] || {};
         return {
@@ -555,6 +552,7 @@ function applyScheduleCapacityToContainer(container, result) {
           startDate: dates.startDate || null,
           dueDate: dates.dueDate || null,
           ...(dates.leveled ? { leveled: true } : {}),
+          ...(dates.containerRolledUp ? { containerDateRolledUp: true } : {}),
         };
       }),
     },

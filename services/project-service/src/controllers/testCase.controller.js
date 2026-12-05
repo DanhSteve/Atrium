@@ -91,6 +91,10 @@ async function createItem(req, res) {
       sourceUcKey: req.body?.sourceUcKey,
       status: req.body?.status,
       workItemId: req.body?.workItemId,
+      boardId: req.body?.boardId,
+      preconditions: req.body?.preconditions,
+      steps: req.body?.steps,
+      expectedResult: req.body?.expectedResult,
     });
     return res.status(201).json({ success: true, data });
   } catch (err) {

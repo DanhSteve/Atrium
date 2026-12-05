@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   DndContext,
   PointerSensor,
@@ -33,9 +34,17 @@ import {
   mergeIssueWithOverlay,
   unwrapPlanningEntity,
 } from './projectHubUtils';
+import { useProjectHubBoardDetail } from './useProjectHubQueries';
+import { queryKeys } from '../../../lib/queryKeys';
 import { visibleCreateMenuTypes, isBoardCreateType, isPlanningCreateType } from './projectWorkTypes';
 import { useProjectWorkTypes } from './useProjectWorkTypes';
-import { buildBacklogTree, isBoardSprintReady, typesInBand } from './projectHubHierarchy';
+import {
+  applyContainerRollup,
+  buildBacklogTree,
+  flattenBacklogIssues,
+  isBoardSprintReady,
+  typesInBand,
+} from './projectHubHierarchy';
 
 const PLAN_VIEWS = [
   { id: 'backlog', labelKey: 'workspace.projectHubTabPlanning' },
@@ -45,9 +54,11 @@ const PLAN_VIEWS = [
 const SPRINT_ORDER = { active: 0, planned: 1, closed: 2 };
 
 function isPlanningFeature(issue) {
+  const type = String(issue?.issueType || issue?.type || '').toLowerCase();
   return (
     String(issue?.kind || '') === 'planning' ||
-    String(issue?.issueType || issue?.type || '').toLowerCase() === 'feature'
+    type === 'feature' ||
+    type === 'epic'
   );
 }
 
@@ -106,12 +117,29 @@ export default function ProjectHubPlanningPanel({
   workflowTransitionsByFrom = null,
 }) {
   const { t } = useAppStrings();
+  const queryClient = useQueryClient();
   const [view, setView] = useState('backlog');
+  const parentCardCount = Array.isArray(boardCards) ? boardCards.length : 0;
+  // Shell thường giữ board dạng lists (cards: []). Sprint đã tải riêng nên backlog trống.
+  // Query full dùng cùng cache với GET board có thẻ — kể cả cache lists bị xóa cards.
+  const fullBoardQuery = useProjectHubBoardDetail(boardId, apiCtx, {
+    includeCards: true,
+    enabled: Boolean(boardId) && parentCardCount === 0,
+    refetchOnMount: 'always',
+  });
+  const queriedCards = Array.isArray(fullBoardQuery.data?.cards) ? fullBoardQuery.data.cards : [];
+  const backlogSourceCards = parentCardCount > 0 ? boardCards : queriedCards;
   const items = Array.isArray(planningItems) ? planningItems : [];
   const [overlay, setOverlay] = useState({});
   const [sprintOverride, setSprintOverride] = useState({});
-  const loading = Boolean(planningLoading);
-  const loadError = Boolean(planningError);
+  const loading = Boolean(
+    planningLoading ||
+      (Boolean(boardId) &&
+        parentCardCount === 0 &&
+        fullBoardQuery.isPending &&
+        queriedCards.length === 0)
+  );
+  const loadError = Boolean(planningError || (parentCardCount === 0 && fullBoardQuery.isError));
   const [search, setSearch] = useState('');
   const [epicFilter, setEpicFilter] = useState('');
   const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -186,7 +214,8 @@ export default function ProjectHubPlanningPanel({
   const reload = useCallback(() => {
     onReloadPlanning?.();
     onReloadSprints?.();
-  }, [onReloadPlanning, onReloadSprints]);
+    if (parentCardCount === 0) void fullBoardQuery.refetch();
+  }, [onReloadPlanning, onReloadSprints, parentCardCount, fullBoardQuery]);
 
   const epics = useMemo(() => items.filter((i) => i.type === 'epic'), [items]);
   const features = useMemo(() => items.filter((i) => i.type === 'feature'), [items]);
@@ -214,8 +243,8 @@ export default function ProjectHubPlanningPanel({
   );
 
   const mergedBoardCards = useMemo(
-    () => (boardCards || []).map((c) => mergeIssueWithOverlay(c, overlay)),
-    [boardCards, overlay]
+    () => (backlogSourceCards || []).map((c) => mergeIssueWithOverlay(c, overlay)),
+    [backlogSourceCards, overlay]
   );
 
   const allIssues = useMemo(() => {
@@ -269,6 +298,15 @@ export default function ProjectHubPlanningPanel({
     [features, effectiveSprintId]
   );
 
+  const knownSprintIds = useMemo(() => {
+    const ids = new Set();
+    for (const sprint of sortedSprints) {
+      const id = String(sprint?._id || sprint?.id || '');
+      if (id) ids.add(id);
+    }
+    return ids;
+  }, [sortedSprints]);
+
   const productBacklogTree = useMemo(
     () =>
       buildBacklogTree({
@@ -278,14 +316,15 @@ export default function ProjectHubPlanningPanel({
         config: workTypeConfig,
         matchesFilters,
         sprintId: null,
+        knownSprintIds,
       }),
-    [epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters]
+    [epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters, knownSprintIds]
   );
 
   const productBacklogRoots = productBacklogTree.roots || [];
 
   const productBacklog = useMemo(
-    () => productBacklogRoots.map((r) => r.issue).filter(Boolean),
+    () => flattenBacklogIssues(productBacklogRoots),
     [productBacklogRoots]
   );
 
@@ -301,16 +340,17 @@ export default function ProjectHubPlanningPanel({
         config: workTypeConfig,
         matchesFilters,
         sprintId: sid,
+        knownSprintIds,
       });
       map.set(sid, tree.roots || []);
     }
     return map;
-  }, [sortedSprints, epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters]);
+  }, [sortedSprints, epics, featuresForTree, cardsForTree, workTypeConfig, matchesFilters, knownSprintIds]);
 
   const issuesBySprint = useMemo(() => {
     const map = new Map();
     for (const [sid, roots] of sprintBacklogTrees.entries()) {
-      map.set(sid, (roots || []).map((r) => r.issue).filter(Boolean));
+      map.set(sid, flattenBacklogIssues(roots));
     }
     return map;
   }, [sprintBacklogTrees]);
@@ -352,6 +392,13 @@ export default function ProjectHubPlanningPanel({
 
   const patchCards = (updater) => {
     onPatchBoardCards?.(updater);
+    const bid = String(boardId || '').trim();
+    if (!bid || parentCardCount > 0) return;
+    queryClient.setQueryData(queryKeys.projectHub.boardDetail(bid, 'full'), (prev) => {
+      if (!prev || !Array.isArray(prev.cards)) return prev;
+      const nextCards = typeof updater === 'function' ? updater(prev.cards) : prev.cards;
+      return nextCards === prev.cards ? prev : { ...prev, cards: nextCards };
+    });
   };
 
   const patchPlanning = (updater) => {
@@ -931,6 +978,23 @@ export default function ProjectHubPlanningPanel({
     />
   );
 
+  const renderTreeRows = (rows, containerId, depth = 0) =>
+    (rows || []).map((row) => {
+      const issue = row?.issue;
+      if (!issue) return null;
+      const children = Array.isArray(row.children) ? row.children : [];
+      const issueId = String(issue._id || issue.id || '');
+      return (
+        <Fragment key={issueId || `${containerId}:${depth}`}>
+          {renderIssueRow(applyContainerRollup(issue, row), containerId, {
+            depth,
+            hasChildren: children.length > 0,
+          })}
+          {renderTreeRows(children, containerId, depth + 1)}
+        </Fragment>
+      );
+    });
+
   if (loading) {
     return (
       <div className={`px-4 py-8 text-center text-sm ${muted}`} role="status">
@@ -1057,14 +1121,7 @@ export default function ProjectHubPlanningPanel({
                       t={t}
                       isDarkMode={isDarkMode}
                     >
-                      {sprintRoots.map((root) => {
-                        const rootId = String(root?.issue?._id || root?.issue?.id || '');
-                        const children = Array.isArray(root?.children) ? root.children : [];
-                        return renderIssueRow(root.issue, `sprint:${sid}`, {
-                          depth: 0,
-                          hasChildren: children.length > 0,
-                        });
-                      })}
+                      {renderTreeRows(sprintRoots, `sprint:${sid}`)}
                     </ProjectHubSprintSection>
                   );
                 })
@@ -1108,13 +1165,7 @@ export default function ProjectHubPlanningPanel({
                           {t('workspace.projectHubPlanBacklogEmpty')}
                         </p>
                       ) : (
-                        productBacklogRoots.map((root) => {
-                          const children = Array.isArray(root?.children) ? root.children : [];
-                          return renderIssueRow(root.issue, 'backlog', {
-                            depth: 0,
-                            hasChildren: children.length > 0,
-                          });
-                        })
+                        renderTreeRows(productBacklogRoots, 'backlog')
                       )}
                     </BacklogDropZone>
                     <ProjectHubInlineCreateBar

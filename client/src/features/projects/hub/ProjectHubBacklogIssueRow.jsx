@@ -26,6 +26,7 @@ import {
 function typeLabel(type, t) {
   const raw = String(type || '').toLowerCase();
   if (raw === 'feature') return t('workspace.projectHubIssueTypeFeature');
+  if (raw === 'subtask') return t('workspace.projectHubIssueTypeSubtask');
   const key = normalizeIssueType(type);
   if (key === 'story') return t('workspace.projectHubIssueTypeStory');
   if (key === 'bug') return t('workspace.projectHubIssueTypeBug');
@@ -69,10 +70,13 @@ export default function ProjectHubBacklogIssueRow({
   onToggleExpand = null,
 }) {
   const issueId = String(issue?._id || issue?.id || '');
+  const issueType = String(issue?.issueType || issue?.type || '').toLowerCase();
+  const isPlanningRow =
+    String(issue?.kind || '') === 'planning' || issueType === 'epic' || issueType === 'feature';
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `issue:${issueId}`,
     data: { type: 'issue', issueId, containerId },
-    disabled: busy || !issueId,
+    disabled: busy || !issueId || isPlanningRow,
   });
   const style = transform ? { transform: CSS.Translate.toString(transform) } : undefined;
   /** Chỉ thụt title — không padding cả hàng (tránh lệch cột Status/Due). */
@@ -132,7 +136,8 @@ export default function ProjectHubBacklogIssueRow({
         : 'border-border text-muted-foreground';
 
   const rawType = String(issue?.issueType || issue?.type || 'task').toLowerCase();
-  const type = rawType === 'feature' ? 'feature' : normalizeIssueType(rawType);
+  const type =
+    rawType === 'feature' || rawType === 'subtask' ? rawType : normalizeIssueType(rawType);
   const childTotal = Number(childStats?.total) || 0;
   const childDone = Number(childStats?.done) || 0;
   const childLabel =

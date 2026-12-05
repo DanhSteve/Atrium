@@ -213,6 +213,8 @@ const LEAD_PERMS = Object.freeze([
 const PO_PERMS = Object.freeze([
   ...VIEW_ONLY,
   'project:roles',
+  /** Phase 4 — PO business acceptance đóng dự án (SoD với handover:accept). */
+  'project:complete',
   'epic:create',
   'epic:update',
   'story:create',
@@ -535,6 +537,7 @@ const SOD_LOCKED_BY_ROLE_KEY = Object.freeze({
     'planning:po_review',
     'handover:accept',
     'uat:sign_off',
+    'project:complete',
   ]),
   project_manager: Object.freeze([
     'planning:pm_review',

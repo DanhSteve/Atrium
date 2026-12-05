@@ -31,6 +31,19 @@ const { serializeAgentPhaseError } = require('../run/serializeAgentPhaseError');
 const { publishGatePreview } = require('../engines/frUnderstanding/pipelineProgress');
 const { reduceProgressState } = require('../run/progressStateReducer');
 const {
+  ACTIVITY_LOG_CAP,
+  buildActivityLogEntriesForProgress,
+  shouldAppendActivityLog,
+} = require('../run/activityLog');
+const {
+  EXECUTION_EVENTS_CAP,
+  EVENT_TYPES,
+  executionEventFromActivity,
+  shouldAppendExecutionEvent,
+  buildExecutionEvent,
+} = require('../run/executionEvents');
+const { emitLifecycle } = require('../run/executionObserver');
+const {
   assertCallbackConfigured,
   notifyRunAccepted,
   notifyJobResult,
@@ -383,6 +396,11 @@ async function deliverRunCallback(
       },
       { deleteCheckpoint }
     );
+    emitLifecycle(
+      String(runId),
+      finalStatus === 'completed' ? EVENT_TYPES.EXECUTION_COMPLETED : EVENT_TYPES.EXECUTION_FAILED,
+      { status: finalStatus, node: finalStatus }
+    ).catch(() => {});
     return updated;
   } catch (error) {
     const errorPatch = {
@@ -502,7 +520,13 @@ async function claimRunExecution(
     },
     { returnDocument: 'after' }
   ).lean();
-  if (freshClaim) return { run: freshClaim, executionLeaseOwner };
+  if (freshClaim) {
+    emitLifecycle(String(runId), EVENT_TYPES.EXECUTION_STARTED, {
+      node: 'execute',
+      status: 'running',
+    }).catch(() => {});
+    return { run: freshClaim, executionLeaseOwner };
+  }
 
   // Lease reclaim while already running — do not wipe in-flight progress
   const run = await PlanningRun.findOneAndUpdate(
@@ -664,13 +688,20 @@ async function executeClaimedRun(runId) {
       // saveCheckpoint mid-run only when AGENT_CHECKPOINT_TELEMETRY=1 (projection).
       const checkpointTelemetry =
         String(process.env.AGENT_CHECKPOINT_TELEMETRY || '').trim() === '1';
+      // Serialize progress writes so activityLog / progressVersion stay ordered for live poll.
+      let progressChain = Promise.resolve();
+      const onProgress = (evt) => {
+        const next = progressChain.then(() => reportPipelineProgress(runId, evt));
+        progressChain = next.catch(() => {});
+        return next;
+      };
       const commonPhaseOpts = {
         container: cpState?.container || run.input?.container,
         pack: packWithLocale,
         snapshot: runtimeSnapshot,
         snapshotId: run.snapshotId,
         runId,
-        onProgress: (evt) => reportPipelineProgress(runId, evt),
+        onProgress,
         onCheckpoint: checkpointTelemetry
           ? (agentState) =>
               saveCheckpoint(runId, {
@@ -1122,6 +1153,12 @@ async function cancelRun(req, res) {
       { status: doc.status, error: doc.error, checkpoint: null, explicitTerminal: doc.status === 'cancelled' },
       { deleteCheckpoint }
     );
+    if (doc.status === 'cancelled') {
+      emitLifecycle(String(doc._id || req.params.runId), EVENT_TYPES.EXECUTION_CANCELLED, {
+        status: 'cancelled',
+        node: 'cancelled',
+      }).catch(() => {});
+    }
     return res.json({ success: true, data: toPublicRun(doc) });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -1172,75 +1209,165 @@ async function cancelLegacyDataGateRun(runId, reason = 'data_gate_removed') {
 
 async function reportPipelineProgress(runId, evt) {
   try {
+    const now = new Date();
+    const id = String(runId);
     const doc = await PlanningRun.findById(runId)
       .select(
-        'pipelineStep pipelineSubstep currentNode currentTool currentToolNames progressVersion status'
+        'pipelineStep pipelineSubstep currentNode currentTool currentToolNames progressVersion status activityLog executionEvents'
       )
       .lean();
     if (!doc) return;
 
-    const result = reduceProgressState(doc, evt, { runId: String(runId), now: new Date() });
-    if (result.action === 'ignore') {
-      if (result.reason === 'stale_seq' || result.reason === 'backward_substep') {
-        console.info(
-          JSON.stringify({
-            event: 'what.progress.stale',
-            runId: String(runId),
-            reason: result.reason,
-            seq: result.event?.seq,
-            progressVersion: doc.progressVersion || 0,
-          })
-        );
-      }
-      return;
-    }
-    if (result.action === 'idempotent') return;
-
-    const next = result.next;
-    const $set = {
-      progressVersion: next.progressVersion,
-      progressUpdatedAt: next.progressUpdatedAt,
-    };
-    if (next.pipelineStep != null) $set.pipelineStep = next.pipelineStep;
-    if (next.pipelineSubstep) {
-      $set.pipelineSubstep = next.pipelineSubstep;
-      // Clear gate flag when advancing business progress (not waiting_human pause)
-      if (result.event?.status !== 'waiting_human') {
-        $set.gate = null;
-      }
-    }
-    if (next.currentNode != null) $set.currentNode = next.currentNode;
-    if (Object.prototype.hasOwnProperty.call(next, 'currentTool')) {
-      $set.currentTool = next.currentTool;
-    }
-    if (Array.isArray(next.currentToolNames)) {
-      $set.currentToolNames = next.currentToolNames;
-    }
-
-    await PlanningRun.updateOne({ _id: runId }, { $set });
-
+    const result = reduceProgressState(doc, evt, { runId: id, now });
+    // Stale business progress must not append — out-of-order activity confuses the Monitor.
     if (
-      result.from.pipelineSubstep !== next.pipelineSubstep ||
-      result.from.pipelineStep !== next.pipelineStep
+      result.action === 'ignore' &&
+      (result.reason === 'stale_seq' || result.reason === 'backward_substep')
     ) {
       console.info(
         JSON.stringify({
-          event: 'what.progress.transition',
-          runId: String(runId),
-          from: {
-            step: result.from.pipelineStep,
-            substep: result.from.pipelineSubstep,
-          },
-          to: {
-            step: next.pipelineStep,
-            substep: next.pipelineSubstep,
-          },
-          node: next.currentNode || null,
-          tool: next.currentTool || null,
-          seq: next.progressVersion,
+          event: 'what.progress.stale',
+          runId: id,
+          reason: result.reason,
+          seq: result.event?.seq,
+          progressVersion: doc.progressVersion || 0,
         })
       );
+      return;
     }
+
+    const existingLog = Array.isArray(doc.activityLog) ? doc.activityLog : [];
+    const lastEntry = existingLog.length ? existingLog[existingLog.length - 1] : null;
+    // Activity rows still apply when progress is idempotent / empty_event (activity-only ticks).
+    const candidates = buildActivityLogEntriesForProgress(evt, result.event || null, now);
+    const toPush = [];
+    let prev = lastEntry;
+    for (const row of candidates) {
+      if (!shouldAppendActivityLog(prev, row)) continue;
+      toPush.push(row);
+      prev = row;
+    }
+
+    const existingExec = Array.isArray(doc.executionEvents) ? doc.executionEvents : [];
+    const lastExec = existingExec.length ? existingExec[existingExec.length - 1] : null;
+    const toPushExec = [];
+    let prevExec = lastExec;
+    for (const activityRow of toPush) {
+      const execRow = executionEventFromActivity(
+        id,
+        activityRow,
+        {
+          ...(result.event || {}),
+          executionEventType: evt?.executionEventType || null,
+          durationMs: evt?.durationMs,
+          status: evt?.status || result.event?.status || null,
+        },
+        now
+      );
+      if (!execRow || !shouldAppendExecutionEvent(prevExec, execRow)) continue;
+      toPushExec.push(execRow);
+      prevExec = execRow;
+    }
+    // Pipeline transition only when this tick has no activity row — avoids
+    // dumping "Chuyển bước" next to the same-second assign/analyze line.
+    if (
+      result.action === 'apply' &&
+      result.next &&
+      !toPush.length &&
+      (result.from.pipelineSubstep !== result.next.pipelineSubstep ||
+        result.from.pipelineStep !== result.next.pipelineStep)
+    ) {
+      const fromSub = result.from.pipelineSubstep || String(result.from.pipelineStep || '');
+      const toSub = result.next.pipelineSubstep || String(result.next.pipelineStep || '');
+      const transition = buildExecutionEvent({
+        executionId: id,
+        eventType: EVENT_TYPES.PIPELINE_TRANSITION,
+        node: result.next.currentNode || null,
+        tool: result.next.currentTool || null,
+        agents: Array.isArray(result.next.currentToolNames)
+          ? result.next.currentToolNames
+          : [],
+        at: now,
+        label: fromSub && toSub ? `${fromSub} → ${toSub}` : null,
+        metadata: {
+          fromStep: result.from.pipelineStep,
+          fromSubstep: result.from.pipelineSubstep,
+          toStep: result.next.pipelineStep,
+          toSubstep: result.next.pipelineSubstep,
+        },
+      });
+      if (transition && shouldAppendExecutionEvent(prevExec, transition)) {
+        toPushExec.push(transition);
+        prevExec = transition;
+      }
+    }
+
+    const update = {};
+    if (result.action === 'apply' && result.next) {
+      const next = result.next;
+      const $set = {
+        progressVersion: next.progressVersion,
+        progressUpdatedAt: next.progressUpdatedAt,
+      };
+      if (next.pipelineStep != null) $set.pipelineStep = next.pipelineStep;
+      if (next.pipelineSubstep) {
+        $set.pipelineSubstep = next.pipelineSubstep;
+        // Clear gate flag when advancing business progress (not waiting_human pause)
+        if (result.event?.status !== 'waiting_human') {
+          $set.gate = null;
+        }
+      }
+      if (next.currentNode != null) $set.currentNode = next.currentNode;
+      if (Object.prototype.hasOwnProperty.call(next, 'currentTool')) {
+        $set.currentTool = next.currentTool;
+      }
+      if (Array.isArray(next.currentToolNames)) {
+        $set.currentToolNames = next.currentToolNames;
+      }
+      update.$set = $set;
+
+      if (
+        result.from.pipelineSubstep !== next.pipelineSubstep ||
+        result.from.pipelineStep !== next.pipelineStep
+      ) {
+        console.info(
+          JSON.stringify({
+            event: 'what.progress.transition',
+            runId: id,
+            from: {
+              step: result.from.pipelineStep,
+              substep: result.from.pipelineSubstep,
+            },
+            to: {
+              step: next.pipelineStep,
+              substep: next.pipelineSubstep,
+            },
+            node: next.currentNode || null,
+            tool: next.currentTool || null,
+            seq: next.progressVersion,
+          })
+        );
+      }
+    }
+
+    if (toPush.length || toPushExec.length) {
+      update.$push = {};
+      if (toPush.length) {
+        update.$push.activityLog = {
+          $each: toPush,
+          $slice: -ACTIVITY_LOG_CAP,
+        };
+      }
+      if (toPushExec.length) {
+        update.$push.executionEvents = {
+          $each: toPushExec,
+          $slice: -EXECUTION_EVENTS_CAP,
+        };
+      }
+    }
+
+    if (!update.$set && !update.$push) return;
+    await PlanningRun.updateOne({ _id: runId }, update);
   } catch (err) {
     console.warn('[planning] pipeline progress', err?.message || err);
   }
@@ -1276,6 +1403,10 @@ async function pauseRunForDataGate(run, phaseOut) {
       executionLeaseExpiresAt: null,
     },
   });
+  emitLifecycle(runId, EVENT_TYPES.AGENT_NEEDS_REVIEW, {
+    node: 'gate:data_review',
+    status: 'waiting_human',
+  }).catch(() => {});
   console.info(`[planning] pause runId=${runId} gate=data_review`);
 }
 

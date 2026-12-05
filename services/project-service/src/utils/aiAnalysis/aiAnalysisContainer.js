@@ -184,6 +184,8 @@ function emptyResourceShell() {
     assignments: [],
     assignmentsMeta: {},
     schedule: [],
+    containerOwners: [],
+    capacityConflicts: [],
   };
 }
 
@@ -419,6 +421,13 @@ function ensureAiAnalysisContainer(raw) {
           ? resourceSrc.assignmentsMeta
           : {},
       schedule: Array.isArray(resourceSrc.schedule) ? resourceSrc.schedule : [],
+      // Epic/story owners (Schedule) — must survive ensure() or Gate2 Phân công hides them.
+      ...(Array.isArray(resourceSrc.containerOwners)
+        ? { containerOwners: resourceSrc.containerOwners }
+        : {}),
+      ...(Array.isArray(resourceSrc.capacityConflicts)
+        ? { capacityConflicts: resourceSrc.capacityConflicts }
+        : {}),
     },
     phaseRuns:
       working.phaseRuns && typeof working.phaseRuns === 'object' ? working.phaseRuns : {},

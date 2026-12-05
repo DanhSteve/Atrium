@@ -453,6 +453,9 @@ export default function Phase2Gate2ReviewPanel({
     (tab) => tab.hasConflict || Number(tab.conflictCount) > 0
   ).length;
   const hasSoftWarnings = missingCount > 0 || conflictSectionCount > 0;
+  const assignmentScheduleDrift =
+    activeSection === 'assignments' && activeRows.some((row) => row.scheduleDrift);
+  const scheduleNeedsRefresh = scheduleDirty || assignmentScheduleDrift;
 
   const submitTrack = () => {
     if (typeof onTrackSubmit !== 'function' || !activeTrack) return;
@@ -461,14 +464,14 @@ export default function Phase2Gate2ReviewPanel({
       reviewDecisions: decisions,
       reviewVersion: bundle.reviewVersion,
       decisionsComplete: decisionsOk,
-      hasSoftWarnings: hasSoftWarnings || !decisionsOk || scheduleDirty,
-      scheduleDirty,
+      hasSoftWarnings: hasSoftWarnings || !decisionsOk || scheduleNeedsRefresh,
+      scheduleDirty: scheduleNeedsRefresh,
     });
   };
 
   const handleTrackSubmit = () => {
     if (typeof onTrackSubmit !== 'function' || !activeTrack) return;
-    if (scheduleDirty) {
+    if (scheduleNeedsRefresh) {
       setDirtySubmitOpen(true);
       return;
     }
@@ -654,12 +657,12 @@ export default function Phase2Gate2ReviewPanel({
             </p>
           ) : null}
           {activeSection === 'assignments' &&
-          (scheduleDirty ||
+          (scheduleNeedsRefresh ||
             assignmentsNeedScheduleRefresh(resolveAiContainer(pack), sourceRows) ||
             activeRows.some((r) => r.scheduleDerived)) ? (
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-100">
               <p>
-                {scheduleDirty
+                {scheduleNeedsRefresh
                   ? labelOf(
                       t,
                       'requirements.gate2ScheduleDirtyBanner',
@@ -696,7 +699,7 @@ export default function Phase2Gate2ReviewPanel({
             showSubmit={allowDecide}
             busy={busy}
             t={t}
-            headerTone={activeHasIssue || scheduleDirty ? 'warn' : 'ok'}
+            headerTone={activeHasIssue || scheduleNeedsRefresh ? 'warn' : 'ok'}
             tableConfig={assignmentTableConfig}
           />
           <Gate2SprintScopePanel

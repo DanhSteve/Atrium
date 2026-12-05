@@ -134,6 +134,55 @@ function whitelistLiveRun(publicRun, page) {
     progressUpdatedAt: publicRun.progressUpdatedAt || null,
     pipelineStep: publicRun.pipelineStep ?? null,
     pipelineSubstep: publicRun.pipelineSubstep || null,
+    activityLog: Array.isArray(publicRun.activityLog)
+      ? publicRun.activityLog
+          .slice(-48)
+          .filter((row) => row && typeof row === 'object')
+          .map((row) => ({
+            at: row.at || null,
+            kind: row.kind ? String(row.kind).slice(0, 32) : null,
+            agents: Array.isArray(row.agents)
+              ? row.agents.map((name) => String(name || '').trim()).filter(Boolean).slice(0, 8)
+              : [],
+            requirementIds: Array.isArray(row.requirementIds)
+              ? row.requirementIds
+                  .map((id) => String(id || '').trim().slice(0, 64))
+                  .filter(Boolean)
+                  .slice(0, 24)
+              : [],
+            textKey: row.textKey ? String(row.textKey).slice(0, 128) : null,
+            label: row.label ? String(row.label).slice(0, 200) : null,
+          }))
+      : [],
+    executionEvents: Array.isArray(publicRun.executionEvents)
+      ? publicRun.executionEvents
+          .slice(-64)
+          .filter((row) => row && typeof row === 'object' && row.eventType)
+          .map((row) => ({
+            at: row.at || null,
+            executionId: row.executionId ? String(row.executionId).slice(0, 64) : null,
+            eventType: String(row.eventType).slice(0, 48),
+            agentId: row.agentId ? String(row.agentId).slice(0, 64) : null,
+            agents: Array.isArray(row.agents)
+              ? row.agents.map((name) => String(name || '').trim()).filter(Boolean).slice(0, 8)
+              : [],
+            requirementIds: Array.isArray(row.requirementIds)
+              ? row.requirementIds
+                  .map((id) => String(id || '').trim().slice(0, 64))
+                  .filter(Boolean)
+                  .slice(0, 24)
+              : [],
+            node: row.node ? String(row.node).slice(0, 64) : null,
+            tool: row.tool ? String(row.tool).slice(0, 64) : null,
+            textKey: row.textKey ? String(row.textKey).slice(0, 128) : null,
+            label: row.label ? String(row.label).slice(0, 200) : null,
+            durationMs:
+              row.durationMs != null && Number.isFinite(Number(row.durationMs))
+                ? Math.max(0, Math.round(Number(row.durationMs)))
+                : null,
+            status: row.status ? String(row.status).slice(0, 32) : null,
+          }))
+      : [],
     gate: publicRun.gate || null,
     gatePreview: slimGatePreview(publicRun.gatePreview, page),
   };

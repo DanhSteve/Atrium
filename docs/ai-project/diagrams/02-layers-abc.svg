@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620">
+  <defs>
+    <style type="text/css"><![CDATA[
+      .t{font-family:"Segoe UI",Inter,Arial,sans-serif}
+      .h1{font-size:22px;font-weight:700;fill:#0f172a}
+      .h2{font-size:15px;font-weight:700;fill:#0f172a}
+      .sm{font-size:12px;fill:#334155}
+      .xs{font-size:11px;fill:#64748b}
+    ]]></style>
+  </defs>
+  <rect width="1100" height="620" fill="#f8fafc"/>
+  <text class="t h1" x="40" y="40">02 — Ba layer dùng chung &amp; quan hệ</text>
+  <text class="t xs" x="40" y="60">Cùng một backbone · khác kính đọc</text>
+
+  <rect x="40" y="90" width="1020" height="480" fill="#f1f5f9" stroke="#64748b" stroke-width="2" stroke-dasharray="8 5" rx="16"/>
+  <text class="t h2" x="60" y="120">Layer C — Governance (bao quanh A + B)</text>
+  <text class="t sm" x="60" y="144">Evidence/provenance · confidence ≠ correctness · RBAC · budget/timeout/stop</text>
+  <text class="t sm" x="60" y="164">Version freeze · idempotency/retry · force+audit · observability (runId, snapshotId)</text>
+
+  <rect x="70" y="190" width="460" height="340" fill="#fff" stroke="#475569" stroke-width="2" rx="12"/>
+  <text class="t h2" x="90" y="222">Layer A — Workflow</text>
+  <text class="t sm" x="90" y="252">Orchestration tuyến tính</text>
+  <text class="t xs" x="90" y="280">INPUT → Normalize → SNAP</text>
+  <text class="t xs" x="90" y="300">→ WHAT → Gate1 → SRS</text>
+  <text class="t xs" x="90" y="320">→ HOW box → Feasibility</text>
+  <text class="t xs" x="90" y="340">→ Gate2 → Materialize → Ready</text>
+  <text class="t sm" x="90" y="380">Không vẽ vòng Agent trong A</text>
+  <text class="t xs" x="90" y="410">Conflict/Ambiguity trước Gate1</text>
+  <text class="t xs" x="90" y="430">Feasibility validator sau agent return</text>
+  <text class="t xs" x="90" y="450">Human decision chỉ ở Gate1/2</text>
+
+  <rect x="560" y="190" width="460" height="340" fill="#ecfdf5" stroke="#0d9488" stroke-width="2" rx="12"/>
+  <text class="t h2" x="580" y="222">Layer B — Agent Execution</text>
+  <text class="t sm" x="580" y="252">Bên trong WHAT / HOW</text>
+  <text class="t xs" x="580" y="280">Load state → assemble context</text>
+  <text class="t xs" x="580" y="300">→ LLM select → tool/subgraph</text>
+  <text class="t xs" x="580" y="320">→ evidence → evaluate local</text>
+  <text class="t xs" x="580" y="340">→ checkpoint → decide next</text>
+  <text class="t sm" x="580" y="380">SoT điều phối: LangGraph</text>
+  <text class="t xs" x="580" y="410">whatPhaseGraph / howPhaseGraph</text>
+  <text class="t xs" x="580" y="430">Early feasibility = signal only</text>
+  <text class="t xs" x="580" y="450">Stop: budget · wall · incompleteness</text>
+
+  <text class="t xs" x="70" y="560">Quan hệ: A chứa bước tuần tự · B chạy trong hộp phase · C siết mọi cạnh A/B</text>
+</svg>

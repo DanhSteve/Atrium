@@ -70,10 +70,13 @@ export default function ProjectHubBacklogIssueRow({
   onToggleExpand = null,
 }) {
   const issueId = String(issue?._id || issue?.id || '');
+  const issueType = String(issue?.issueType || issue?.type || '').toLowerCase();
+  const isPlanningRow =
+    String(issue?.kind || '') === 'planning' || issueType === 'epic' || issueType === 'feature';
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `issue:${issueId}`,
     data: { type: 'issue', issueId, containerId },
-    disabled: busy || !issueId,
+    disabled: busy || !issueId || isPlanningRow,
   });
   const style = transform ? { transform: CSS.Translate.toString(transform) } : undefined;
   /** Chỉ thụt title — không padding cả hàng (tránh lệch cột Status/Due). */

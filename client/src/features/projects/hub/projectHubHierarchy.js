@@ -495,6 +495,7 @@ function enrichIssueForBacklogRow(node) {
   // Row backlog dựa vào issue.issueType / issue.type và issue.epicId cho các thao tác.
   const next = {
     ...raw,
+    kind: node?.kind || raw.kind,
     issueType: issueType || raw.issueType || raw.type,
   };
 
@@ -717,6 +718,40 @@ export function flattenBacklogIssues(roots = []) {
  * @param {Set<string>|null} [params.knownSprintIds] sprint đang có trên board. Id lạ → backlog.
  * @returns {{ roots: Array<{ issue: object, children: Array<object> }> }}
  */
+/** Cây band không ra hàng nào — vẫn hiện thẻ đúng sprint / backlog. */
+function flatRowsForContainer(cards, sprintId, knownSprintIds) {
+  const list = Array.isArray(cards) ? cards : [];
+  const matching = list.filter((card) =>
+    sprintIdMatchesContainer({ sprintId: card?.sprintId || null }, sprintId, knownSprintIds)
+  );
+  if (!matching.length) return [];
+  const ids = new Set(matching.map((card) => entityRelId(card?._id || card?.id)));
+  const childrenByParent = new Map();
+  const top = [];
+  for (const card of matching) {
+    const parentId = entityRelId(card?.parentTaskId);
+    if (parentId && ids.has(parentId)) {
+      if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
+      childrenByParent.get(parentId).push(card);
+    } else {
+      top.push(card);
+    }
+  }
+  const toRow = (card) => {
+    const id = entityRelId(card?._id || card?.id);
+    const children = childrenByParent.get(id) || [];
+    return {
+      issue: {
+        ...card,
+        issueType: card?.issueType || card?.type || 'task',
+        kind: card?.kind === 'planning' ? 'planning' : 'card',
+      },
+      children: children.map(toRow),
+    };
+  };
+  return top.map(toRow);
+}
+
 export function buildBacklogTree({
   epics = [],
   features = [],
@@ -728,10 +763,14 @@ export function buildBacklogTree({
 } = {}) {
   const cfg = normalizeWorkTypeConfig(config);
   const { rootBandIndex } = backlogBands(cfg);
-  if (rootBandIndex < 0) return { roots: [] };
+  if (rootBandIndex < 0) {
+    return { roots: flatRowsForContainer(cards, sprintId, knownSprintIds) };
+  }
 
   const tree = buildListTree({ epics, features, cards, config: cfg });
-  if (!Array.isArray(tree) || tree.length === 0) return { roots: [] };
+  if (!Array.isArray(tree) || tree.length === 0) {
+    return { roots: flatRowsForContainer(cards, sprintId, knownSprintIds) };
+  }
 
   const roots = [];
   const pushedRootIds = new Set();
@@ -793,7 +832,46 @@ export function buildBacklogTree({
     }
   }
 
-  return { roots };
+  const visible = roots.length ? roots : flatRowsForContainer(cards, sprintId, knownSprintIds);
+  return { roots: groupBacklogRootsUnderEpics(visible, tree) };
+}
+
+/** Epic là hàng cha của story trong sprint / product backlog. Story không epic giữ nguyên. */
+function groupBacklogRootsUnderEpics(roots, listTree) {
+  const rows = Array.isArray(roots) ? roots : [];
+  if (!rows.length) return rows;
+
+  const byEpic = new Map();
+  const loose = [];
+  for (const row of rows) {
+    const epicId = entityRelId(row?.issue?.epicId);
+    if (!epicId) {
+      loose.push(row);
+      continue;
+    }
+    if (!byEpic.has(epicId)) byEpic.set(epicId, []);
+    byEpic.get(epicId).push(row);
+  }
+  if (!byEpic.size) return rows;
+
+  const grouped = [];
+  const used = new Set();
+  for (const node of listTree || []) {
+    if (String(node?.workType || '').toLowerCase() !== 'epic') continue;
+    const epicId = entityRelId(node.raw?._id || node.raw?.id);
+    const children = byEpic.get(epicId);
+    if (!epicId || !children?.length) continue;
+    used.add(epicId);
+    grouped.push({
+      issue: { ...enrichIssueForBacklogRow(node), kind: 'planning' },
+      children,
+    });
+  }
+  for (const [epicId, children] of byEpic) {
+    if (used.has(epicId)) continue;
+    loose.push(...children);
+  }
+  return [...grouped, ...loose];
 }
 
 function collectDescendantIds(node, out = new Set()) {

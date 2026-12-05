@@ -16,6 +16,7 @@ import { shouldShowHowMonitorResults } from './howMonitorResultsVisibility';
 import WhatMonitorResultsPanel from './WhatMonitorResultsPanel';
 import { shouldShowWhatMonitorResults } from './whatMonitorResultsVisibility';
 import { isHowRunWallTimedOut } from './WHAT_MONITOR_CONFIG';
+import { isPhaseInFlightStatus } from './freshRunUiGuard';
 import HowRerunToolPicker from './HowRerunToolPicker';
 import AiRunProgressOverlay from './AiRunProgressOverlay';
 import { resolveMonitorHeroText } from './MonitorRunLoadingCard';
@@ -475,14 +476,21 @@ export default function AiHitlMonitorPanel({
     phaseHow,
     liveRun,
   });
-  // Re-run / start loading: show in-progress checklist, not prior *_done + old tables.
-  if (awaitingFreshRun === 'what') phase = 'what';
-  else if (awaitingFreshRun === 'how') phase = 'how';
+  const whatStatus = String(phaseWhat?.status || '').trim().toLowerCase();
+  const howStatus = String(phaseHow?.status || '').trim().toLowerCase();
+  const liveStatus = String(liveRun?.status || '').trim().toLowerCase();
+  // A leaked awaiting flag must not keep the overlay up once the phase is terminal
+  // and there is no in-flight live run (results already saved, liveRun omitted).
+  const whatAwaiting =
+    awaitingFreshRun === 'what' &&
+    (isPhaseInFlightStatus(whatStatus) || isPhaseInFlightStatus(liveStatus));
+  const howAwaiting =
+    awaitingFreshRun === 'how' &&
+    (isPhaseInFlightStatus(howStatus) || isPhaseInFlightStatus(liveStatus));
+  if (whatAwaiting) phase = 'what';
+  else if (howAwaiting) phase = 'how';
 
   const packNorm = String(packStatus || '').trim().toLowerCase();
-  const howStatus = String(phaseHow?.status || '').trim().toLowerCase();
-  const whatStatus = String(phaseWhat?.status || '').trim().toLowerCase();
-  const liveStatus = String(liveRun?.status || '').trim().toLowerCase();
   const howNotStarted =
     packNorm === 'approved' &&
     ![
@@ -642,7 +650,7 @@ export default function AiHitlMonitorPanel({
         pipeline={pipeline}
         phaseDone={false}
         hasProposeOutput={!awaitingFreshRun && shouldShowWhatMonitorResults(pack)}
-        forceLoading={awaitingFreshRun === 'what'}
+        forceLoading={whatAwaiting}
         rerunWhatButton={rerunWhatButton}
         t={t}
       />
@@ -655,7 +663,7 @@ export default function AiHitlMonitorPanel({
         phaseDone={false}
         howNotStarted
         hasProposeOutput={false}
-        forceLoading={awaitingFreshRun === 'how'}
+        forceLoading={howAwaiting}
         startHowButton={startHowButton}
         howRerunPicker={howRerunPicker}
         t={t}
@@ -688,7 +696,7 @@ export default function AiHitlMonitorPanel({
             ? shouldShowHowMonitorResults(pack)
             : phase === 'how_done' && awaitingFreshRun !== 'how'
         }
-        forceLoading={awaitingFreshRun === 'how'}
+        forceLoading={howAwaiting}
         startHowButton={startHowButton}
         howRerunPicker={howRerunPicker}
         t={t}

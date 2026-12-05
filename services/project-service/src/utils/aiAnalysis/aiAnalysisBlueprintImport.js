@@ -36,6 +36,26 @@ function isLeafLevel(level) {
   return !isContainerLevel(level);
 }
 
+/** Nội dung epic/story/task — không dùng mã blueprint làm mô tả. */
+function blueprintWorkDescription(task) {
+  const desc = String(task?.description || '').trim();
+  const summary = String(task?.summary || '').trim();
+  const acText = String(task?.acceptanceCriteria || '').trim();
+  const acRefs = Array.isArray(task?.acRefs)
+    ? task.acRefs.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  const frIds = Array.isArray(task?.sourceFrIds)
+    ? task.sourceFrIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  const parts = [];
+  if (desc) parts.push(desc);
+  else if (summary) parts.push(summary);
+  if (acText) parts.push(acText);
+  else if (acRefs.length) parts.push(`Acceptance: ${acRefs.join(', ')}`);
+  if (frIds.length) parts.push(`Source FR: ${frIds.join(', ')}`);
+  return parts.join('\n\n').slice(0, 4000);
+}
+
 /**
  * Prefer task.startDate/dueDate from scheduleCapacity; fallback to schedule rows.
  */
@@ -275,6 +295,7 @@ function mapBlueprintTasksToImportPlan(
       sourceCapabilityIds: Array.isArray(t.sourceCapabilityIds) ? t.sourceCapabilityIds : [],
       suggestedRoleKey: t.suggestedRoleKey || '',
       effortHours: rolledEffort,
+      description: blueprintWorkDescription(t),
       startDate: dates.startDate,
       dueDate: dates.dueDate,
       sortOrder: t.sortOrder ?? index,
@@ -293,6 +314,7 @@ function mapBlueprintTasksToImportPlan(
 module.exports = {
   assertBlueprintReadyForProjectCreate,
   mapBlueprintTasksToImportPlan,
+  blueprintWorkDescription,
   resolveBlueprintTaskDates,
   sortBlueprintTasksParentsFirst,
   rollupContainerEffortHoursForPromote,

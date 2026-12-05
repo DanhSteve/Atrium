@@ -179,15 +179,31 @@ export default function Phase1Shell({
         return { ...prev, status: 'project_linked', projectId };
       });
       navigate(postPromotePath, { replace: true });
+      const promotedBoardId = String(
+        projectFromPayload?.defaultBoardId || boardId || ''
+      ).trim();
       // Invalidate after navigate so overview mount reads optimistic cache first (menu refresh).
+      // Board/sprint/planning must drop the pre-seed empty cache or Kế hoạch stays at 0 cards.
       window.setTimeout(() => {
         void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
         void queryClient.invalidateQueries({
           queryKey: aiHitlNavLinkedPackQueryKey(orgId, projectId),
         });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.sprints(projectId) });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.projectHub.planningItems(projectId),
+        });
+        if (promotedBoardId) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.projectHub.boardDetail(promotedBoardId, 'full'),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.projectHub.boardDetail(promotedBoardId, 'lists'),
+          });
+        }
       }, 0);
     },
-    [navigate, orgId, postPromotePath, projectId, queryClient, showHeaderLoading, t]
+    [boardId, navigate, orgId, postPromotePath, projectId, queryClient, showHeaderLoading, t]
   );
 
   useEffect(() => {

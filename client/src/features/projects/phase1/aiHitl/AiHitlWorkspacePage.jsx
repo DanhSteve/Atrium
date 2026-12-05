@@ -29,6 +29,7 @@ import { resolveHitlRequirementFlags } from './resolveHitlRequirementFlags';
 import {
   isPhaseInFlightStatus,
   protectPackDuringFreshRunAwait,
+  shouldDropStickyLiveRun,
   readStoredAwaitingFreshRun,
   writeStoredAwaitingFreshRun,
 } from './freshRunUiGuard';
@@ -279,9 +280,12 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
 
   const markAwaitingFreshRun = useCallback((phase) => {
     const next = phase === 'how' ? 'how' : phase === 'what' ? 'what' : null;
+    const phaseKey = next === 'how' ? 'phase_how' : 'phase_what';
+    const baselineRunId =
+      packRef.current?.aiAnalysis?.phaseRuns?.[phaseKey]?.remoteRunId || '';
     awaitingFreshRunRef.current = next;
     setAwaitingFreshRun(next);
-    writeStoredAwaitingFreshRun(packIdRef.current || packIdFromQuery, next);
+    writeStoredAwaitingFreshRun(packIdRef.current || packIdFromQuery, next, baselineRunId);
   }, [packIdFromQuery]);
 
   const clearAwaitingFreshRun = useCallback(() => {
@@ -340,9 +344,11 @@ export default function AiHitlWorkspacePage({ projectId, organizationId, onPromo
     } else if (
       !incoming &&
       prevLive &&
-      isPhaseInFlightStatus(prevLive.status)
+      isPhaseInFlightStatus(prevLive.status) &&
+      !shouldDropStickyLiveRun(next, prevLive)
     ) {
       // attachLiveRun soft-fail / transient getRun miss — do not wipe activityLog mid-run.
+      // A terminal phase omits liveRun on purpose; keeping the snapshot pins the spinner.
       nextLive = prevLive;
     } else if (prevLive && incoming) {
       if (String(prevLive.runId || '') !== String(incoming.runId || '')) {

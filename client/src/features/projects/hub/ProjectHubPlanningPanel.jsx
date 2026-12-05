@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   DndContext,
   PointerSensor,
@@ -33,6 +34,8 @@ import {
   mergeIssueWithOverlay,
   unwrapPlanningEntity,
 } from './projectHubUtils';
+import { useProjectHubBoardDetail } from './useProjectHubQueries';
+import { queryKeys } from '../../../lib/queryKeys';
 import { visibleCreateMenuTypes, isBoardCreateType, isPlanningCreateType } from './projectWorkTypes';
 import { useProjectWorkTypes } from './useProjectWorkTypes';
 import {
@@ -51,9 +54,11 @@ const PLAN_VIEWS = [
 const SPRINT_ORDER = { active: 0, planned: 1, closed: 2 };
 
 function isPlanningFeature(issue) {
+  const type = String(issue?.issueType || issue?.type || '').toLowerCase();
   return (
     String(issue?.kind || '') === 'planning' ||
-    String(issue?.issueType || issue?.type || '').toLowerCase() === 'feature'
+    type === 'feature' ||
+    type === 'epic'
   );
 }
 
@@ -112,12 +117,29 @@ export default function ProjectHubPlanningPanel({
   workflowTransitionsByFrom = null,
 }) {
   const { t } = useAppStrings();
+  const queryClient = useQueryClient();
   const [view, setView] = useState('backlog');
+  const parentCardCount = Array.isArray(boardCards) ? boardCards.length : 0;
+  // Shell thường giữ board dạng lists (cards: []). Sprint đã tải riêng nên backlog trống.
+  // Query full dùng cùng cache với GET board có thẻ — kể cả cache lists bị xóa cards.
+  const fullBoardQuery = useProjectHubBoardDetail(boardId, apiCtx, {
+    includeCards: true,
+    enabled: Boolean(boardId) && parentCardCount === 0,
+    refetchOnMount: 'always',
+  });
+  const queriedCards = Array.isArray(fullBoardQuery.data?.cards) ? fullBoardQuery.data.cards : [];
+  const backlogSourceCards = parentCardCount > 0 ? boardCards : queriedCards;
   const items = Array.isArray(planningItems) ? planningItems : [];
   const [overlay, setOverlay] = useState({});
   const [sprintOverride, setSprintOverride] = useState({});
-  const loading = Boolean(planningLoading);
-  const loadError = Boolean(planningError);
+  const loading = Boolean(
+    planningLoading ||
+      (Boolean(boardId) &&
+        parentCardCount === 0 &&
+        fullBoardQuery.isPending &&
+        queriedCards.length === 0)
+  );
+  const loadError = Boolean(planningError || (parentCardCount === 0 && fullBoardQuery.isError));
   const [search, setSearch] = useState('');
   const [epicFilter, setEpicFilter] = useState('');
   const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -192,7 +214,8 @@ export default function ProjectHubPlanningPanel({
   const reload = useCallback(() => {
     onReloadPlanning?.();
     onReloadSprints?.();
-  }, [onReloadPlanning, onReloadSprints]);
+    if (parentCardCount === 0) void fullBoardQuery.refetch();
+  }, [onReloadPlanning, onReloadSprints, parentCardCount, fullBoardQuery]);
 
   const epics = useMemo(() => items.filter((i) => i.type === 'epic'), [items]);
   const features = useMemo(() => items.filter((i) => i.type === 'feature'), [items]);
@@ -220,8 +243,8 @@ export default function ProjectHubPlanningPanel({
   );
 
   const mergedBoardCards = useMemo(
-    () => (boardCards || []).map((c) => mergeIssueWithOverlay(c, overlay)),
-    [boardCards, overlay]
+    () => (backlogSourceCards || []).map((c) => mergeIssueWithOverlay(c, overlay)),
+    [backlogSourceCards, overlay]
   );
 
   const allIssues = useMemo(() => {
@@ -369,6 +392,13 @@ export default function ProjectHubPlanningPanel({
 
   const patchCards = (updater) => {
     onPatchBoardCards?.(updater);
+    const bid = String(boardId || '').trim();
+    if (!bid || parentCardCount > 0) return;
+    queryClient.setQueryData(queryKeys.projectHub.boardDetail(bid, 'full'), (prev) => {
+      if (!prev || !Array.isArray(prev.cards)) return prev;
+      const nextCards = typeof updater === 'function' ? updater(prev.cards) : prev.cards;
+      return nextCards === prev.cards ? prev : { ...prev, cards: nextCards };
+    });
   };
 
   const patchPlanning = (updater) => {

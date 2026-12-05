@@ -140,36 +140,48 @@ function isDependencyEdge(value) {
   );
 }
 
+function questionsOf(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
+  const list = Array.isArray(row.openQuestions)
+    ? row.openQuestions
+    : Array.isArray(row.questions)
+      ? row.questions
+      : [];
+  return list.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+}
+
+function edgeListOf(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
+  if (Array.isArray(row.edges)) return row.edges;
+  if (Array.isArray(row.dependencies)) return row.dependencies;
+  if (Array.isArray(row.dependencyEdges)) return row.dependencyEdges;
+  return [];
+}
+
 /**
- * qwen-flash-character often returns a bare edge array, or one edge object,
- * instead of `{ edges, openQuestions }`.
+ * qwen-flash-character often returns a bare edge array, one edge object,
+ * or a one-item array wrapping `{ edges }` instead of `{ edges, openQuestions }`.
  */
 function readDependencyLlmPayload(data) {
   const empty = { edges: [], openQuestions: [] };
   if (!data || typeof data !== 'object') return empty;
 
-  const questionsOf = (row) => {
-    const list = Array.isArray(row.openQuestions)
-      ? row.openQuestions
-      : Array.isArray(row.questions)
-        ? row.questions
-        : [];
-    return list.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
-  };
-
   if (Array.isArray(data)) {
-    return { edges: data.filter(isDependencyEdge), openQuestions: [] };
+    const edges = [];
+    const openQuestions = [];
+    for (const item of data) {
+      if (isDependencyEdge(item)) {
+        edges.push(item);
+        continue;
+      }
+      edges.push(...edgeListOf(item).filter(isDependencyEdge));
+      openQuestions.push(...questionsOf(item));
+    }
+    return { edges, openQuestions };
   }
 
-  const edgeList = Array.isArray(data.edges)
-    ? data.edges
-    : Array.isArray(data.dependencies)
-      ? data.dependencies
-      : Array.isArray(data.dependencyEdges)
-        ? data.dependencyEdges
-        : isDependencyEdge(data)
-          ? [data]
-          : [];
+  const listed = edgeListOf(data);
+  const edgeList = listed.length ? listed : isDependencyEdge(data) ? [data] : [];
 
   return {
     edges: edgeList.filter(isDependencyEdge),

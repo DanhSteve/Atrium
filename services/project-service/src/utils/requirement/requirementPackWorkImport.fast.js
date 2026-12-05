@@ -361,6 +361,7 @@ async function createCardFast(ctx, {
     departmentId: null,
     divisionId: null,
     title: String(title || '').trim(),
+    summary: String(description || '').trim().slice(0, 500),
     description: String(description || '').trim().slice(0, 12000),
     assigneeId: synced.assigneeId || null,
     assignments: synced.assignments,
@@ -646,11 +647,7 @@ async function importBlueprintWorkItemsFast(input) {
       : null;
     const level = resolveBlueprintImportLevel(row);
     const title = String(row.name || blueprintTaskId).trim().slice(0, 240);
-    const frNote =
-      Array.isArray(row.sourceFrIds) && row.sourceFrIds.length
-        ? `\n\nSource FR: ${row.sourceFrIds.join(', ')}`
-        : '';
-    const description = `Blueprint task ${blueprintTaskId}${frNote}`.slice(0, 4000);
+    const description = String(row.description || '').trim().slice(0, 4000);
     const estimateHours =
       row.effortHours != null && Number.isFinite(Number(row.effortHours))
         ? Number(row.effortHours)

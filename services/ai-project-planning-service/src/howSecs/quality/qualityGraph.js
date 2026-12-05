@@ -7,6 +7,7 @@ const { isLlmEnabled } = require('../../runtime/ollamaGenerate');
 const { invokeHowSemanticLlm } = require('../../engines/howSemanticLlm');
 const { sliceByOutputBudget, clampOutputTokens } = require('../../runtime/modelOutputBudget');
 const { buildQualitySemantic } = require('./qualityContext');
+const { readQualityLlmCases } = require('./qualityPropose');
 
 /** Several executable cases per FR; slice the completion budget accordingly. */
 const QUALITY_TOKENS_PER_FR = 2200;
@@ -286,8 +287,14 @@ Ngôn ngữ mô tả: tiếng Việt. Giữ nguyên tên riêng và ID nguồn.`
     }
     llmCalls += llm.meta?.llmCalls || 1;
     model = llm.meta?.model || model;
-    if (llm.ok && Array.isArray(llm.data?.testCases)) testCases.push(...llm.data.testCases);
-    else lastFail = llm.meta || { fallbackReason: 'llm_failed' };
+    const cases = llm.ok ? readQualityLlmCases(llm.data) : null;
+    if (cases) testCases.push(...cases);
+    else {
+      lastFail = {
+        ...(llm.meta || {}),
+        fallbackReason: llm.meta?.fallbackReason || (llm.ok ? 'llm_shape' : 'llm_failed'),
+      };
+    }
   }
   if (!testCases.length && lastFail) {
     return { ok: false, data: null, meta: { ...lastFail, llmCalls, slicesSkipped } };

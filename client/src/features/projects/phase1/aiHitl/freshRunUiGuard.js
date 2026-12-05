@@ -29,9 +29,65 @@ const AWAITING_STORAGE_PREFIX = 'atrium:aiHitl:awaitingFresh:';
 
 /** Survives React remount even when packId is not yet on the URL. */
 let memoryAwaitingFreshRun = null;
+/** remoteRunId of the phase at the moment a re-run was requested. */
+let memoryAwaitingBaselineRunId = '';
 
 export function isPhaseInFlightStatus(status) {
   return PHASE_IN_FLIGHT.has(String(status || '').trim().toLowerCase());
+}
+
+/**
+ * Statuses for which attachLiveRun omits liveRun on purpose.
+ * `stopped` still fetches a live run, so a null liveRun there stays a soft miss.
+ */
+const LIVE_RUN_OMITTED_WHEN = new Set([
+  'ready',
+  'completed',
+  'confirmed',
+  'failed',
+  'error',
+  'incomplete',
+  'cancelled',
+]);
+
+/**
+ * Poll returned no liveRun while the local snapshot is still in-flight.
+ * Drop it when the owning phase is already terminal for this run — otherwise
+ * Monitor keeps the last spinner (meta gate / tool) after results are saved.
+ * A phase that is still pending/running is a transient getRun miss: keep the snapshot.
+ *
+ * @param {object|null} pack
+ * @param {object|null} prevLive
+ */
+function phaseStillRequestsLiveRun(meta) {
+  if (!meta || typeof meta !== 'object') return false;
+  const runId = String(meta.remoteRunId || meta.runId || '').trim();
+  if (!runId) return false;
+  const status = norm(meta.status);
+  return (
+    status === 'pending' ||
+    status === 'running' ||
+    status === 'stopped' ||
+    status === 'waiting_human'
+  );
+}
+
+export function shouldDropStickyLiveRun(pack, prevLive) {
+  if (!prevLive || !isPhaseInFlightStatus(prevLive.status)) return false;
+  const job = String(prevLive.job || '').trim();
+  const runs = pack?.aiAnalysis?.phaseRuns || {};
+  const metas = [];
+  if (job === 'phase_what' || job === 'phase_how') {
+    if (!runs[job]) return false;
+    metas.push(runs[job]);
+  } else {
+    if (runs.phase_what) metas.push(runs.phase_what);
+    if (runs.phase_how) metas.push(runs.phase_how);
+    if (!metas.length) return false;
+  }
+  // Omission is authoritative whenever that phase is no longer in-flight,
+  // including when the sticky snapshot still holds an older run id.
+  return metas.every((meta) => !phaseStillRequestsLiveRun(meta));
 }
 
 function norm(value) {
@@ -53,6 +109,28 @@ function awaitingStorageKey(packId) {
   return id ? `${AWAITING_STORAGE_PREFIX}${id}` : '';
 }
 
+function decodeAwaiting(raw) {
+  const text = String(raw || '').trim();
+  if (text === 'what' || text === 'how') return { phase: text, baselineRunId: '' };
+  const splitAt = text.indexOf(':');
+  if (splitAt <= 0) return null;
+  const phase = text.slice(0, splitAt);
+  if (phase !== 'what' && phase !== 'how') return null;
+  return { phase, baselineRunId: text.slice(splitAt + 1) };
+}
+
+function rememberAwaiting(phase, baselineRunId) {
+  if (phase === 'how' || phase === 'what') {
+    memoryAwaitingFreshRun = phase;
+    if (baselineRunId !== undefined) {
+      memoryAwaitingBaselineRunId = String(baselineRunId || '');
+    }
+    return;
+  }
+  memoryAwaitingFreshRun = null;
+  memoryAwaitingBaselineRunId = '';
+}
+
 /** Survive remount when goMonitorTab navigates review → monitor. */
 export function readStoredAwaitingFreshRun(packId) {
   if (memoryAwaitingFreshRun === 'how' || memoryAwaitingFreshRun === 'what') {
@@ -61,20 +139,26 @@ export function readStoredAwaitingFreshRun(packId) {
   const key = awaitingStorageKey(packId);
   if (!key || typeof sessionStorage === 'undefined') return null;
   try {
-    const raw = String(sessionStorage.getItem(key) || '').trim();
-    return raw === 'how' || raw === 'what' ? raw : null;
+    const decoded = decodeAwaiting(sessionStorage.getItem(key));
+    if (!decoded) return null;
+    rememberAwaiting(decoded.phase, decoded.baselineRunId);
+    return decoded.phase;
   } catch {
     return null;
   }
 }
 
-export function writeStoredAwaitingFreshRun(packId, phase) {
-  memoryAwaitingFreshRun = phase === 'how' || phase === 'what' ? phase : null;
+export function writeStoredAwaitingFreshRun(packId, phase, baselineRunId = undefined) {
+  rememberAwaiting(phase, baselineRunId);
   const key = awaitingStorageKey(packId);
   if (!key || typeof sessionStorage === 'undefined') return;
   try {
-    if (memoryAwaitingFreshRun) sessionStorage.setItem(key, memoryAwaitingFreshRun);
-    else sessionStorage.removeItem(key);
+    if (memoryAwaitingFreshRun) {
+      sessionStorage.setItem(
+        key,
+        `${memoryAwaitingFreshRun}:${memoryAwaitingBaselineRunId}`
+      );
+    } else sessionStorage.removeItem(key);
   } catch {
     /* ignore quota / private mode */
   }
@@ -98,6 +182,19 @@ export function isFreshRunEpochVisible(prev, next, awaiting) {
 
   // BE stamped the phase as in-flight → new epoch accepted.
   if (isPhaseInFlightStatus(nextPhaseStatus)) return true;
+
+  // Re-run finished before this client observed pending: remote id moved on
+  // and the phase is already terminal, so the ready pack is the new result.
+  const remote = phaseRunId(nextPhase);
+  const baseline = memoryAwaitingBaselineRunId;
+  if (
+    remote &&
+    baseline &&
+    remote !== baseline &&
+    PHASE_TERMINAL.has(nextPhaseStatus)
+  ) {
+    return true;
+  }
 
   if (!isPhaseInFlightStatus(nextLiveStatus)) return false;
 

@@ -476,6 +476,13 @@ async function applyApprovedTaskTransition(request) {
   }
   if (request.targetListId) {
     task.listId = request.targetListId;
+    const targetList = await TaskBoardList.findById(request.targetListId).lean();
+    if (targetList && require('./autoTestCase.service').shouldQueue(task, targetList, request.previousListId)) {
+      task.autoTestCase = require('./autoTestCase.service').pendingState(targetList._id);
+    } else if (String(request.previousListId || '') !== String(targetList?._id || '') &&
+               ['pending', 'processing', 'failed'].includes(task.autoTestCase?.status)) {
+      task.autoTestCase = undefined;
+    }
   } else if (toStatus === 'done' && task.boardId) {
     // tìm list done
     const lists = await TaskBoardList.find({ boardId: task.boardId, isArchived: false }).lean();

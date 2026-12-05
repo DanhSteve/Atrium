@@ -20,6 +20,13 @@ const taskSchema = new mongoose.Schema(
       maxlength: 12000,
       default: '',
     },
+    autoTestCase: {
+      status: { type: String, enum: ['pending', 'processing', 'ready', 'needs_input', 'failed'], default: null },
+      listId: { type: mongoose.Schema.Types.ObjectId, default: null },
+      attempts: { type: Number, default: 0 },
+      claimedAt: { type: Date, default: null },
+      error: { type: String, default: '' },
+    },
     assigneeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

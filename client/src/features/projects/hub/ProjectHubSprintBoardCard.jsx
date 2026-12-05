@@ -139,6 +139,7 @@ export default function ProjectHubSprintBoardCard({
   readyToDone = null,
   confirmingDone = false,
   onConfirmReadyToDone = null,
+  onRetryAutoTestCase = null,
 }) {
   const { t, locale } = useAppStrings();
   const issueId = String(card?._id || card?.id || '');
@@ -219,6 +220,17 @@ export default function ProjectHubSprintBoardCard({
             </span>
           ) : null}
         </div>
+        {card.autoTestCase?.status ? (
+          <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground" role="status">
+            <span>{({ pending: 'Đang chờ tạo ca kiểm thử', processing: 'Đang tạo ca kiểm thử', ready: 'Đã có ca kiểm thử', needs_input: 'Cần bổ sung tiêu chí kiểm thử', failed: 'Tạo ca kiểm thử thất bại' })[card.autoTestCase.status]}</span>
+            {['failed', 'needs_input'].includes(card.autoTestCase.status) && onRetryAutoTestCase ? (
+              <button type="button" className="text-primary underline" onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); void onRetryAutoTestCase(String(card._id || card.id)); }}>
+                Thử lại
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {showParent ? (
           <p className="mt-0.5 truncate text-[10px] text-muted-foreground" title={parentTitle}>
             {parentTitle}

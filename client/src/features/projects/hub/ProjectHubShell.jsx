@@ -217,6 +217,7 @@ export default function ProjectHubShell({
   onPatchBoardCards = null,
   workspaceSlug = '',
   boardSlot = null,
+  testCaseTarget = null,
   emptySlot = null,
   onBack = null,
   onBoardChange: _onBoardChange = null,
@@ -254,6 +255,11 @@ export default function ProjectHubShell({
   }, [activeModule]);
 
   const [visitedTabs, setVisitedTabs] = useState(() => ({}));
+  useEffect(() => {
+    if (!testCaseTarget?.id) return;
+    setVisitedTabs((prev) => ({ ...prev, testCases: true }));
+    setTab('testCases');
+  }, [testCaseTarget]);
   const prevHubProjectIdRef = useRef('');
   const [membersEpoch, setMembersEpoch] = useState(0);
   const [apiActivity, setApiActivity] = useState(null);
@@ -1371,7 +1377,11 @@ export default function ProjectHubShell({
         >
           <ProjectHubTestCasesPanel
             projectId={projectId}
+            initialCardId={testCaseTarget?.id || ''}
+            initialCardToken={testCaseTarget?.token || 0}
+            boardId={String(resolvedBoard?._id || boardId || '')}
             listActive={testCasesTabActive}
+            boardCardsReady={boardCardsReady || !boardId}
             isDarkMode={isDarkMode}
             boardCards={cards}
             boardLists={lists}

@@ -386,6 +386,24 @@ export const taskAPI = {
     });
   },
 
+  updateBoardListSettings: (boardId, listId, settings, opts = {}) => {
+    const ctx = extractWorkspaceApiContext(opts);
+    return requestWithWorkspaceFallback({
+      ctx,
+      workspaceRequest: () => apiClient.patch(`${workspaceBoardBase(ctx.workspaceSlug)}/${boardId}/lists/${listId}/settings`, settings),
+      legacyRequest: () => apiClient.patch(`${legacyBoardBase()}/${boardId}/lists/${listId}/settings`, settings),
+    });
+  },
+
+  retryAutoTestCases: (cardId, opts = {}) => {
+    const ctx = extractWorkspaceApiContext(opts);
+    return requestWithWorkspaceFallback({
+      ctx,
+      workspaceRequest: () => apiClient.post(`${workspaceBoardBase(ctx.workspaceSlug)}/cards/${cardId}/retry-test-cases`),
+      legacyRequest: () => apiClient.post(`${legacyBoardBase()}/cards/${cardId}/retry-test-cases`),
+    });
+  },
+
   createBoardCard: (boardId, payload = {}, opts = {}) => {
     const ctx = boardOptsFromArgs(payload, opts) || extractWorkspaceApiContext(opts);
     const body = stripWorkspaceKeys(payload);

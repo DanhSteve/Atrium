@@ -24,6 +24,7 @@ import {
 } from './phase3HubUiTokens';
 import {
   enrichTestCasesWithBoardCue,
+  isDoneList,
   isReadyForQaList,
   isWorkItemDone,
   partitionCatalogForCard,
@@ -84,11 +85,12 @@ function stripBakedColumnSuffix(title) {
 function formatWorkItemOptionLabel(card, listsById, { includeColumn = true } = {}) {
   const id = String(card?._id || card?.id || '');
   const base = stripBakedColumnSuffix(card?.title) || id;
-  if (!includeColumn) return base;
+  const label = `${String(card?.code || card?.key || id.slice(-6)).toUpperCase()} · ${base}`;
+  if (!includeColumn) return label;
   const list = resolveCardList(card, listsById);
   const column = String(list?.title || '').trim();
-  if (column) return `${base} — ${column}`;
-  return base;
+  if (column) return `${label} — ${column}`;
+  return label;
 }
 
 /**
@@ -99,11 +101,15 @@ function formatWorkItemOptionLabel(card, listsById, { includeColumn = true } = {
 export default function ProjectHubTestCasesPanel({
   projectId = '',
   listActive = true,
+  boardCardsReady = true,
   isDarkMode = false,
   canCreate = false,
   canExecute = false,
   boardCards = [],
   boardLists = [],
+  boardId = '',
+  initialCardId = '',
+  initialCardToken = 0,
   onPatchBoardCards = null,
   deliveryPhase = '',
   /** 'board_qa' | 'output' — menu tách riêng; không gộp theo phase. */
@@ -117,6 +123,11 @@ export default function ProjectHubTestCasesPanel({
   const [loadError, setLoadError] = useState(false);
   const [title, setTitle] = useState('');
   const [externalKey, setExternalKey] = useState('');
+  const [createCardId, setCreateCardId] = useState('');
+  const [cardSearch, setCardSearch] = useState('');
+  const [preconditions, setPreconditions] = useState('');
+  const [steps, setSteps] = useState('');
+  const [expectedResult, setExpectedResult] = useState('');
   /** Card đang kiểm thử (Ready for QA) — queue TC gắn card này. */
   const [focusCardId, setFocusCardId] = useState('');
   const [creating, setCreating] = useState(false);
@@ -125,13 +136,25 @@ export default function ProjectHubTestCasesPanel({
   const [filter, setFilter] = useState('all');
   const [detailId, setDetailId] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [visibleCounts, setVisibleCounts] = useState({ prepared: 20, catalog: 20, queue: 20 });
+  const loadMoreOnScroll = (section, total) => (event) => {
+    const element = event.currentTarget;
+    if (element.scrollTop + element.clientHeight >= element.scrollHeight - 80) {
+      setVisibleCounts((previous) => previous[section] >= total
+        ? previous
+        : { ...previous, [section]: previous[section] + 20 });
+    }
+  };
+  useEffect(() => {
+    if (!initialCardId) return;
+    setCreateCardId(initialCardId);
+    setCreateOpen(true);
+  }, [initialCardId, initialCardToken]);
   /** Accordion: card ids đang mở trong hàng đợi (mặc định mở card có TC cần sửa). */
   const [expandedQueueCardIds, setExpandedQueueCardIds] = useState(() => new Set());
   const queueExpandSeededRef = useRef('');
   /** Ignore stale list responses (tab switch / overlapping fetch). */
   const loadSeqRef = useRef(0);
-  /** Avoid wiping Pass/Fail by refetching every time user re-enters the tab. */
-  const loadedProjectRef = useRef('');
 
   const muted = 'text-muted-foreground';
   const titleCls = 'text-foreground';
@@ -166,6 +189,23 @@ export default function ProjectHubTestCasesPanel({
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
   }, [boardCards, listsById]);
 
+  const eligibleCreateCards = useMemo(() => (Array.isArray(boardCards) ? boardCards : [])
+    .filter((card) => {
+      const list = resolveCardList(card, listsById);
+      if (!list || isDoneList(list)) return false;
+      return ['task', 'story'].includes(String(card.issueType || 'task'));
+    })
+    .map((card) => ({
+      id: String(card._id || card.id),
+      label: formatWorkItemOptionLabel(card, listsById),
+    }))
+    .filter((card) => card.id)
+    .sort((a, b) => a.label.localeCompare(b.label)),
+  [boardCards, listsById]);
+  const createCardOptions = eligibleCreateCards.filter((card) =>
+    card.id === createCardId || card.label.toLowerCase().includes(cardSearch.toLowerCase())
+  );
+
   useEffect(() => {
     if (!focusCardId) {
       if (workItemOptions.length === 1) setFocusCardId(workItemOptions[0].id);
@@ -191,10 +231,9 @@ export default function ProjectHubTestCasesPanel({
     [liveItems, focusCardId, focusCard]
   );
 
-  const loadList = useCallback(async ({ force = false } = {}) => {
+  const loadList = useCallback(async () => {
     const pid = String(projectId || '').trim();
     if (!pid) return;
-    if (!force && loadedProjectRef.current === pid) return;
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(false);
@@ -202,32 +241,30 @@ export default function ProjectHubTestCasesPanel({
       const res = await projectAPI.listTestCases(pid);
       if (seq !== loadSeqRef.current) return;
       setItems(unwrapList(res));
-      loadedProjectRef.current = pid;
     } catch {
       if (seq !== loadSeqRef.current) return;
       setItems([]);
       setLoadError(true);
-      loadedProjectRef.current = '';
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [projectId]);
 
   useEffect(() => {
-    loadedProjectRef.current = '';
     loadSeqRef.current += 1;
     setItems([]);
   }, [projectId]);
 
   useEffect(() => {
     if (!listActive || !projectId) return undefined;
-    void loadList({ force: false });
+    void loadList();
     return undefined;
   }, [listActive, projectId, loadList]);
 
   /** Default create form open only when catalog empty (plan: collapsed when TCs exist). */
   useEffect(() => {
     if (loading) return;
+    if (initialCardId) return;
     if (!canCreate) {
       setCreateOpen(false);
       return;
@@ -241,6 +278,15 @@ export default function ProjectHubTestCasesPanel({
     const readyIds = new Set(workItemOptions.map((o) => o.id));
     return liveItems.filter((row) => readyIds.has(String(row?.workItemId || '').trim()));
   }, [focusCardId, partition.linked, liveItems, workItemOptions]);
+
+  const preparedItems = useMemo(() => {
+    const readyIds = new Set(workItemOptions.map((card) => card.id));
+    const currentBoardIds = new Set((Array.isArray(boardCards) ? boardCards : []).map((card) => String(card._id || card.id)));
+    return liveItems.filter((row) => {
+      const id = String(row.workItemId || '');
+      return id && currentBoardIds.has(id) && !readyIds.has(id);
+    });
+  }, [liveItems, boardCards, workItemOptions]);
 
   const counts = useMemo(() => {
     const source = isOutputMode ? liveItems : queueSource;
@@ -297,27 +343,34 @@ export default function ProjectHubTestCasesPanel({
   }, []);
 
   const catalogAttachRows = useMemo(() => {
-    if (!focusCardId) return [];
     return [...partition.suggested, ...partition.unlinkedOther];
-  }, [focusCardId, partition.suggested, partition.unlinkedOther]);
+  }, [partition.suggested, partition.unlinkedOther]);
 
   const onCreate = async (e) => {
     e?.preventDefault?.();
     const pid = String(projectId || '').trim();
     const nextTitle = String(title || '').trim();
-    if (!pid || !nextTitle || creating) return;
+    const selected = (Array.isArray(boardCards) ? boardCards : []).find((card) => String(card._id || card.id) === createCardId);
+    if (!pid || !nextTitle || !selected || !eligibleCreateCards.some((card) => card.id === createCardId) || creating) return;
     setCreating(true);
     try {
       const res = await projectAPI.createTestCase(pid, {
         title: nextTitle,
         externalKey: String(externalKey || '').trim(),
-        workItemId: String(focusCardId || '').trim() || undefined,
+        workItemId: createCardId,
+        boardId: String(boardId || selected.boardId || ''),
+        preconditions,
+        steps,
+        expectedResult,
       });
       const created = unwrapEntity(res);
       if (created) setItems((prev) => [created, ...prev]);
       else await loadList({ force: true });
       setTitle('');
       setExternalKey('');
+      setPreconditions('');
+      setSteps('');
+      setExpectedResult('');
       toast.success(t('workspace.phaseQaTestCaseCreated'));
     } catch (err) {
       toast.error(
@@ -549,7 +602,7 @@ export default function ProjectHubTestCasesPanel({
         <AdminLoadErrorState
           className="w-full max-w-sm"
           message={t('workspace.phaseQaLoadFail')}
-          onRetry={() => void loadList({ force: true })}
+          onRetry={() => void loadList()}
           disabled={loading}
         />
       </div>
@@ -656,7 +709,7 @@ export default function ProjectHubTestCasesPanel({
                   </option>
                 ))}
               </select>
-              {workItemOptions.length === 0 ? (
+              {boardCardsReady && workItemOptions.length === 0 ? (
                 <span className={`mt-1 text-[11px] font-normal ${muted}`}>
                   {t('workspace.phaseQaNoReadyCards')}
                 </span>
@@ -665,14 +718,14 @@ export default function ProjectHubTestCasesPanel({
           </div>
         </section>
 
+        <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,0.95fr)_minmax(0,1.5fr)] xl:items-start">
         {/* Catalog attach */}
-        {focusCardId && canCreate && catalogAttachRows.length > 0 ? (
-          <section className={sectionShell}>
+          <section className={`${sectionShell} order-2 min-w-0 overflow-hidden`}>
             <div className={`${sectionHead} flex flex-wrap items-center justify-between gap-2`}>
               <h4 className={`text-xs font-semibold ${titleCls}`}>
-                {t('workspace.phaseQaSectionCatalog')}
+                {t('workspace.phaseQaSectionCatalog')} ({catalogAttachRows.length})
               </h4>
-              {partition.suggested.length > 0 ? (
+              {focusCardId && canCreate && partition.suggested.length > 0 ? (
                 <button
                   type="button"
                   disabled={Boolean(attachingId)}
@@ -685,9 +738,13 @@ export default function ProjectHubTestCasesPanel({
                 </button>
               ) : null}
             </div>
-            <div className="px-3.5 py-3">
+            <div className="scrollbar-overlay max-h-[55vh] overflow-y-auto px-3.5 py-3 xl:max-h-[62vh]" onScroll={loadMoreOnScroll('catalog', catalogAttachRows.length)}>
+              {!focusCardId && catalogAttachRows.length > 0 ? (
+                <p className={`mb-3 text-xs ${muted}`}>Chọn thẻ đang kiểm thử để gắn ca từ catalog.</p>
+              ) : null}
+              {catalogAttachRows.length === 0 ? <p className={`py-6 text-center text-sm ${muted}`}>Chưa có ca kiểm thử chưa gắn thẻ.</p> : null}
               <ul className="divide-y divide-border/50 overflow-hidden rounded-lg border border-border/50">
-                {catalogAttachRows.map((row) => {
+                {catalogAttachRows.slice(0, visibleCounts.catalog).map((row) => {
                   const id = rowId(row);
                   const suggested = partition.suggested.some((s) => rowId(s) === id);
                   return (
@@ -704,7 +761,7 @@ export default function ProjectHubTestCasesPanel({
                       </div>
                       <button
                         type="button"
-                        disabled={Boolean(attachingId)}
+                        disabled={!focusCardId || !canCreate || Boolean(attachingId)}
                         aria-busy={attachingId === id || undefined}
                         onClick={() => void onAttach(id)}
                         className="shrink-0 rounded-full bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
@@ -717,17 +774,25 @@ export default function ProjectHubTestCasesPanel({
                   );
                 })}
               </ul>
+              {catalogAttachRows.length > visibleCounts.catalog ? (
+                <button type="button" className="mt-3 w-full rounded-lg border border-border px-3 py-2 text-xs font-semibold text-primary"
+                  onClick={() => setVisibleCounts((previous) => ({ ...previous, catalog: previous.catalog + 20 }))}>
+                  Xem thêm
+                </button>
+              ) : null}
             </div>
           </section>
-        ) : null}
 
         {/* Create TC */}
         {canCreate ? (
-          <section className={sectionShell}>
+          <section className={`${sectionShell} order-first min-w-0 md:col-span-2 xl:col-span-3`}>
             <button
               type="button"
               className={`${sectionHead} flex w-full items-center justify-between gap-2 text-left`}
-              onClick={() => setCreateOpen((v) => !v)}
+              onClick={() => {
+                if (!createOpen && focusCardId && !createCardId) setCreateCardId(focusCardId);
+                setCreateOpen((v) => !v);
+              }}
               aria-expanded={createOpen}
             >
               <h4 className={`flex items-center gap-1.5 text-xs font-semibold ${titleCls}`}>
@@ -742,9 +807,23 @@ export default function ProjectHubTestCasesPanel({
             </button>
             {createOpen ? (
               <form
-                className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-end"
+                className="flex flex-col gap-2 px-3.5 py-3"
                 onSubmit={(e) => void onCreate(e)}
               >
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Thẻ cần kiểm thử
+                  <input type="search" value={cardSearch} onChange={(e) => setCardSearch(e.target.value)}
+                    placeholder="Tìm theo mã hoặc tên thẻ" className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" />
+                  <select required value={createCardId} onChange={(e) => setCreateCardId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground">
+                    <option value="">Chọn thẻ trên bảng</option>
+                    {createCardOptions.map((card) => <option key={card.id} value={card.id}>{card.label}</option>)}
+                  </select>
+                  {createCardId && !eligibleCreateCards.some((card) => card.id === createCardId) ? (
+                    <span className="mt-1 block text-amber-500">Thẻ không còn hợp lệ. Hãy chọn lại.</span>
+                  ) : null}
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
                 <label className="min-w-0 flex-1 text-xs font-semibold text-muted-foreground">
                   {t('workspace.phaseQaFieldTitle')}
                   <input
@@ -768,14 +847,19 @@ export default function ProjectHubTestCasesPanel({
                     disabled={creating}
                   />
                 </label>
-                <p className={`self-center text-[11px] sm:max-w-[12rem] ${muted}`}>
-                  {focusCardId
-                    ? t('workspace.phaseQaCreateLinksFocus')
-                    : t('workspace.phaseQaCreateUnlinkedHint')}
-                </p>
+                </div>
+                <label className="text-xs font-semibold text-muted-foreground">Điều kiện
+                  <textarea value={preconditions} onChange={(e) => setPreconditions(e.target.value)} maxLength={2000} className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" />
+                </label>
+                <label className="text-xs font-semibold text-muted-foreground">Các bước kiểm thử
+                  <textarea value={steps} onChange={(e) => setSteps(e.target.value)} maxLength={4000} className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" />
+                </label>
+                <label className="text-xs font-semibold text-muted-foreground">Kết quả mong đợi
+                  <textarea value={expectedResult} onChange={(e) => setExpectedResult(e.target.value)} maxLength={2000} className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground" />
+                </label>
                 <button
                   type="submit"
-                  disabled={creating || !String(title || '').trim()}
+                  disabled={creating || !String(title || '').trim() || !eligibleCreateCards.some((card) => card.id === createCardId)}
                   className="rounded-full bg-primary px-3 py-2 text-xs font-semibold text-foreground disabled:opacity-50"
                 >
                   {creating ? t('common.loading') : t('workspace.phaseQaCreate')}
@@ -785,8 +869,31 @@ export default function ProjectHubTestCasesPanel({
           </section>
         ) : null}
 
+          <section className={`${sectionShell} order-1 min-w-0 overflow-hidden`}>
+            <h4 className={`${sectionHead} text-xs font-semibold ${titleCls}`}>Đã chuẩn bị ({preparedItems.length})</h4>
+            <div className="scrollbar-overlay max-h-[55vh] space-y-1 overflow-y-auto p-3 xl:max-h-[62vh]" onScroll={loadMoreOnScroll('prepared', preparedItems.length)}>
+              {preparedItems.length === 0 ? <p className={`py-6 text-center text-sm ${muted}`}>Chưa có ca kiểm thử được chuẩn bị.</p> : null}
+              {preparedItems.slice(0, visibleCounts.prepared).map((row) => {
+                const card = boardCards.find((item) => String(item._id || item.id) === String(row.workItemId));
+                return (
+                  <button key={rowId(row)} type="button" onClick={() => setDetailId(rowId(row))}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-left text-sm hover:bg-muted">
+                    <span className="block font-semibold">{row.code} · {row.title}</span>
+                    <span className="text-xs text-muted-foreground">{formatWorkItemOptionLabel(card, listsById)}</span>
+                  </button>
+                );
+              })}
+              {preparedItems.length > visibleCounts.prepared ? (
+                <button type="button" className="mt-3 w-full rounded-lg border border-border px-3 py-2 text-xs font-semibold text-primary"
+                  onClick={() => setVisibleCounts((previous) => ({ ...previous, prepared: previous.prepared + 20 }))}>
+                  Xem thêm
+                </button>
+              ) : null}
+            </div>
+          </section>
+
         {/* TC queue — theo card Ready for QA */}
-        <section className={sectionShell}>
+        <section className={`${sectionShell} order-3 min-w-0 overflow-hidden md:col-span-2 xl:col-span-1`}>
           <div className={sectionHead}>
             <h4 className={`text-xs font-semibold ${titleCls}`}>
               {t('workspace.phaseQaBoardQueueTitle')}
@@ -795,8 +902,10 @@ export default function ProjectHubTestCasesPanel({
               </span>
             </h4>
           </div>
-          <div className="px-3.5 py-3">
+          <div className="scrollbar-overlay max-h-[55vh] overflow-y-auto px-3.5 py-3 xl:max-h-[62vh]" onScroll={loadMoreOnScroll('queue', queueCardGroups.length)}>
             {loading && items.length === 0 ? (
+              <QueryStateView loading loadingClassName="py-6" skeletonLines={4} />
+            ) : !boardCardsReady ? (
               <QueryStateView loading loadingClassName="py-6" skeletonLines={4} />
             ) : workItemOptions.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-6 text-center">
@@ -814,7 +923,7 @@ export default function ProjectHubTestCasesPanel({
               </div>
             ) : (
               <ul className="space-y-2">
-                {queueCardGroups.map((group) => {
+                {queueCardGroups.slice(0, visibleCounts.queue).map((group) => {
                   const expanded = expandedQueueCardIds.has(group.cardId);
                   return (
                     <li
@@ -966,8 +1075,15 @@ export default function ProjectHubTestCasesPanel({
                 })}
               </ul>
             )}
+            {queueCardGroups.length > visibleCounts.queue ? (
+              <button type="button" className="mt-3 w-full rounded-lg border border-border px-3 py-2 text-xs font-semibold text-primary"
+                onClick={() => setVisibleCounts((previous) => ({ ...previous, queue: previous.queue + 20 }))}>
+                Xem thêm
+              </button>
+            ) : null}
           </div>
         </section>
+        </div>
           </>
         ) : null}
       </div>

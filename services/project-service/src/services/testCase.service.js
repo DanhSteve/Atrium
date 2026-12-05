@@ -89,8 +89,10 @@ async function assertWorkItemAllowsExecution(projectId, workItemId) {
  * Place open-bug on the project board so it appears in Sprint Board (not orphan backlog).
  * Prefer To Do list + active sprint when available.
  */
-async function resolveBoardPlacement(projectId) {
-  const board = await TaskBoard.findOne({ projectId, isActive: true }).sort({ createdAt: 1 }).lean();
+async function resolveBoardPlacement(projectId, preferredBoardId = null) {
+  const board = preferredBoardId
+    ? await TaskBoard.findOne({ _id: preferredBoardId, projectId, isActive: true }).lean()
+    : await TaskBoard.findOne({ projectId, isActive: true }).sort({ createdAt: 1 }).lean();
   if (!board?._id) {
     return { boardId: null, listId: null, sprintId: null, position: 1000 };
   }
@@ -332,6 +334,7 @@ async function enrichTestCasesWithBugRetestCue(projectId, rows) {
   };
   const isListReadyForQa = (bl) => {
     if (!bl) return false;
+    if (bl.autoCreateTestCases === true) return true;
     const statusKey = String(bl.statusKey || '')
       .trim()
       .toLowerCase();
@@ -376,14 +379,25 @@ async function getTestCase({ userId, projectId, testCaseId }) {
   return enriched;
 }
 
-async function assertWorkItemInProject(projectId, workItemId) {
+async function assertWorkItemInProject(projectId, workItemId, boardId = null) {
   // Catalog TCs (from UC) may omit workItemId until linked on QA board.
   if (workItemId == null || workItemId === '') return null;
   if (!validOid(workItemId)) throw badRequest('workItemId không hợp lệ');
-  const task = await Task.findOne({ _id: workItemId, projectId, isActive: true })
-    .select('_id')
+  const task = await Task.findOne({ _id: workItemId, projectId, isActive: true, ...(boardId ? { boardId } : {}) })
+    .select('_id boardId listId issueType status')
     .lean();
   if (!task) throw badRequest('workItem không thuộc project hoặc không tồn tại');
+  if (boardId) {
+    if (!validOid(boardId)) throw badRequest('boardId không hợp lệ');
+    const board = await TaskBoard.findOne({ _id: boardId, projectId, isActive: true }).select('_id').lean();
+    if (!board) throw badRequest('Bảng dự án không còn hoạt động');
+    if (!['task', 'story'].includes(String(task.issueType || 'task'))) throw badRequest('Chỉ chọn Task hoặc Story');
+    const list = await TaskBoardList.findOne({ _id: task.listId, boardId, isArchived: false }).select('title statusKey').lean();
+    const { isDoneListTitle } = require('./boardCapabilities');
+    if (!list || ['done', 'completed'].includes(String(list.statusKey || '').toLowerCase()) || isDoneListTitle(list.title)) {
+      throw badRequest('Thẻ đã hoàn thành hoặc rời bảng');
+    }
+  }
   return task._id;
 }
 
@@ -395,6 +409,10 @@ async function createTestCase({
   sourceUcKey,
   status,
   workItemId,
+  boardId,
+  preconditions,
+  steps,
+  expectedResult,
 }) {
   const project = await assertTestCasePermission({ userId, projectId, write: true });
   const normalizedTitle = String(title || '').trim();
@@ -402,7 +420,8 @@ async function createTestCase({
   const normalizedStatus = normalizeTestCaseStatus(status, 'draft');
   if (!normalizedStatus) throw badRequest('status không hợp lệ');
   if (!validOid(userId)) throw badRequest('userId không hợp lệ');
-  const linkedWorkItemId = await assertWorkItemInProject(projectId, workItemId);
+  if (boardId && !workItemId) throw badRequest('Chọn thẻ cần kiểm thử');
+  const linkedWorkItemId = await assertWorkItemInProject(projectId, workItemId, boardId);
   const ucKey = String(sourceUcKey || externalKey || '')
     .trim()
     .slice(0, 64);
@@ -411,7 +430,7 @@ async function createTestCase({
   for (let attempt = 0; attempt < CODE_RETRY_MAX; attempt += 1) {
     const total = await TestCase.countDocuments({ projectId });
     try {
-      return await TestCase.create({
+      const created = await TestCase.create({
         organizationId: project.organizationId,
         projectId,
         code: `TC-${total + attempt + 1}`,
@@ -420,8 +439,21 @@ async function createTestCase({
         sourceUcKey: ucKey,
         status: normalizedStatus,
         workItemId: linkedWorkItemId,
+        preconditions: String(preconditions || '').slice(0, 2000),
+        steps: String(steps || '').slice(0, 4000),
+        expectedResult: String(expectedResult || '').slice(0, 2000),
         createdBy: userId,
       });
+      if (linkedWorkItemId) {
+        try {
+          await Task.updateOne({ _id: linkedWorkItemId, 'autoTestCase.status': { $in: ['pending', 'needs_input', 'failed'] } }, {
+            $set: { 'autoTestCase.status': 'ready', 'autoTestCase.error': '' },
+          });
+        } catch {
+          // The case was already saved; the worker will reconcile the card state.
+        }
+      }
+      return created;
     } catch (err) {
       if (err?.code !== 11000) throw err;
       lastError = err;
@@ -453,6 +485,10 @@ async function patchTestCase({ userId, projectId, testCaseId, patch = {} }) {
     item.status = status;
   }
   if (patch.workItemId !== undefined) {
+    if (String(item.workItemId || '') !== String(patch.workItemId || '') &&
+        (item.lastResult || item.linkedBugId)) {
+      throw conflict('Ca đã chạy hoặc đã mở bug, không thể đổi thẻ', 'TEST_CASE_LINK_LOCKED');
+    }
     item.workItemId = await assertWorkItemInProject(projectId, patch.workItemId);
   }
   // Reset Pass/Fail (+ unlink bug) để QA retest — không xóa bug task trên Board.
@@ -464,6 +500,11 @@ async function patchTestCase({ userId, projectId, testCaseId, patch = {} }) {
   }
   await item.save();
   const out = item.toObject();
+  if (item.workItemId && patch.workItemId !== undefined) {
+    await Task.updateOne({ _id: item.workItemId, 'autoTestCase.status': { $in: ['pending', 'needs_input', 'failed'] } }, {
+      $set: { 'autoTestCase.status': 'ready', 'autoTestCase.error': '' },
+    });
+  }
   if (
     item.workItemId &&
     (patch.status !== undefined ||
@@ -571,12 +612,14 @@ async function openBugFromTestCase({ userId, projectId, testCaseId }) {
 
   // Bug gắn dưới card FR; tên bug = mã + tiêu đề TC (không copy tên FR).
   let parentTitle = '';
+  let parentBoardId = null;
   const workItemId = item.workItemId ? String(item.workItemId) : '';
   if (workItemId && validOid(workItemId)) {
     const parent = await Task.findOne({ _id: workItemId, projectId, isActive: true })
-      .select('title')
+      .select('title boardId')
       .lean();
     parentTitle = String(parent?.title || '').trim();
+    parentBoardId = parent?.boardId || null;
   }
   const shortParent = parentTitle
     .replace(/\s*[—–-]\s*(Ready for QA|To Do|In Progress|Done)\s*$/i, '')
@@ -592,7 +635,7 @@ async function openBugFromTestCase({ userId, projectId, testCaseId }) {
     .filter(Boolean)
     .join(' ');
 
-  const placement = await resolveBoardPlacement(projectId);
+  const placement = await resolveBoardPlacement(projectId, parentBoardId);
   const bug = await Task.create({
     organizationId: project.organizationId,
     projectId,

@@ -76,6 +76,11 @@ async function loadOpenBugsForTestCases(projectId, testCases) {
 }
 
 async function evaluateForWorkItem(projectId, workItemId) {
+  const pendingTask = await Task.findOne({ _id: workItemId, projectId, isActive: true })
+    .select('autoTestCase').lean();
+  if (['pending', 'processing', 'failed'].includes(pendingTask?.autoTestCase?.status)) {
+    return { ready: false, reason: 'auto_test_case_pending', passCount: 0, totalActive: 0, openBugCount: 0, workItemId: String(workItemId) };
+  }
   const testCases = await TestCase.find({
     projectId,
     workItemId,
@@ -155,13 +160,16 @@ async function listReadyToDoneMap({ userId, projectId }) {
 
   // Mark already-Done cards as not ready (hide Confirm on Done column).
   const workItemIds = Object.keys(out);
-  if (workItemIds.length) {
+  {
     const tasks = await Task.find({
-      _id: { $in: workItemIds },
       projectId,
       isActive: true,
+      $or: [
+        { _id: { $in: workItemIds } },
+        { 'autoTestCase.status': { $in: ['pending', 'processing', 'failed'] } },
+      ],
     })
-      .select('_id listId status')
+      .select('_id listId status autoTestCase')
       .lean();
     const listIds = [...new Set(tasks.map((t) => String(t.listId || '')).filter(Boolean))];
     const lists = listIds.length
@@ -170,6 +178,10 @@ async function listReadyToDoneMap({ userId, projectId }) {
     const listById = new Map(lists.map((l) => [String(l._id), l]));
     for (const task of tasks) {
       const wid = String(task._id);
+      if (['pending', 'processing', 'failed'].includes(task.autoTestCase?.status)) {
+        out[wid] = { ready: false, reason: 'auto_test_case_pending', passCount: 0, totalActive: 0, openBugCount: 0 };
+        continue;
+      }
       const list = listById.get(String(task.listId || ''));
       const statusKey = String(list?.statusKey || task.status || '')
         .trim()

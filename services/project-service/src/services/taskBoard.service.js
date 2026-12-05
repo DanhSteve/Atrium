@@ -876,6 +876,8 @@ async function getBoardDetailScopedCards({ userId, board, boardOid, epicId, feat
     'workGroupChannelId',
     'title',
     'description',
+    'autoTestCase',
+    'sourceUcKey',
     'summary',
     'priority',
     'dueDate',
@@ -996,6 +998,7 @@ async function getBoardDetailScopedCards({ userId, board, boardOid, epicId, feat
     epicId: c.epicId || null,
     featureId: c.featureId || null,
     issueType: normalizeIssueType(c.issueType),
+    autoTestCase: c.autoTestCase || null,
     sourceWbsArtifactId: c.sourceWbsArtifactId ? String(c.sourceWbsArtifactId) : null,
     sourceFrKey: c.sourceFrKey || '',
     sourceUcKey: c.sourceUcKey || '',
@@ -1226,6 +1229,7 @@ async function getBoardDetail({ userId, boardId, includeCards, epicId, featureId
     workGroupChannelId: c.workGroupChannelId || null,
     title: c.title,
     description: c.description,
+    autoTestCase: c.autoTestCase || null,
     summary: c.summary,
     priority: c.priority,
     dueDate: c.dueDate,
@@ -1423,6 +1427,20 @@ async function createList({ userId, boardId, title }) {
     isArchived: false,
   });
   return row.toObject();
+}
+
+async function patchListSettings({ userId, boardId, listId, autoCreateTestCases }) {
+  const board = await ensureBoardManageLists(boardId, userId);
+  if (!board) throw new Error('Không có quyền quản lý cột');
+  const list = await TaskBoardList.findOne({ _id: listId, boardId, isArchived: false });
+  if (!list) throw new Error('Cột không tồn tại');
+  const statusKey = String(list.statusKey || '').toLowerCase();
+  if (autoCreateTestCases && (!board.projectId || ['done', 'completed'].includes(statusKey) || isDoneListTitle(list.title))) {
+    throw new Error('Chỉ bật được cho cột dự án chưa hoàn thành');
+  }
+  list.autoCreateTestCases = autoCreateTestCases;
+  await list.save();
+  return list.toObject();
 }
 
 async function decorateCardScheduleWarnings(projectId, card) {
@@ -2016,6 +2034,12 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
 
   card.listId = targetListId;
   card.position = computeCardInsertPosition(siblings, targetIndex);
+  if (require('./autoTestCase.service').shouldQueue(card, list, beforeMove.listId)) {
+    card.autoTestCase = require('./autoTestCase.service').pendingState(targetListId);
+  } else if (String(beforeMove.listId || '') !== String(targetListId) &&
+             ['pending', 'processing', 'failed'].includes(card.autoTestCase?.status)) {
+    card.autoTestCase = undefined;
+  }
   if (ownerTeamId !== undefined) {
     const scope = await fetchTaskWorkspaceScope(userId, board.organizationId);
     const nextOwner = normalizeOwnerTeamId(ownerTeamId);
@@ -2030,6 +2054,7 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
 
   // Parent returned to Ready for QA after rework — clear face chip + sync stale done status.
   const movingToReadyForQa =
+    list.autoCreateTestCases === true ||
     isReadyForQaListTitle(list.title) ||
     listStatusKey === 'qa' ||
     listStatusKey === 'review';
@@ -3011,6 +3036,8 @@ async function moveAllCardsInList({ userId, listId, toListId }) {
   const cards = await Task.find({ listId: src._id, isActive: true }).sort({ position: 1 }).lean();
   for (const card of cards) {
     nextPos += 1000;
+    const queueAutoTestCase = require('./autoTestCase.service').shouldQueue(card, dst, src._id) &&
+      String(srcBoard.projectId || '') === String(dstBoard.projectId || '');
     await Task.updateOne(
       { _id: card._id },
       {
@@ -3020,6 +3047,7 @@ async function moveAllCardsInList({ userId, listId, toListId }) {
           organizationId: dstBoard.organizationId,
           ...boardScopeTaskFields(dstBoard),
           position: nextPos,
+          autoTestCase: queueAutoTestCase ? require('./autoTestCase.service').pendingState(toListId) : null,
         },
       }
     );
@@ -3032,6 +3060,21 @@ async function moveAllCardsInList({ userId, listId, toListId }) {
     content: `${cards.length} thẻ vừa được chuyển vào danh sách "${dst.title}"`,
   });
   return { movedCount: cards.length };
+}
+
+async function retryAutoTestCase({ userId, cardId }) {
+  const card = await Task.findOne({ _id: cardId, isActive: true }).lean();
+  if (!card?.boardId) throw new Error('Thẻ không tồn tại');
+  const board = await ensureBoardEditAccess(card.boardId, userId);
+  if (!board || !board.projectId) throw new Error('Không có quyền xử lý thẻ');
+  const list = await TaskBoardList.findOne({ _id: card.listId, boardId: board._id, isArchived: false }).lean();
+  if (!list?.autoCreateTestCases || !['task', 'story'].includes(String(card.issueType || 'task'))) {
+    throw new Error('Cột chưa bật tự động tạo ca kiểm thử');
+  }
+  await Task.updateOne({ _id: cardId, 'autoTestCase.status': { $ne: 'processing' } }, {
+    $set: { autoTestCase: require('./autoTestCase.service').pendingState(list._id) },
+  });
+  return { status: 'pending' };
 }
 
 async function archiveList({ userId, boardId, listId }) {
@@ -3238,6 +3281,7 @@ module.exports = {
   getBoardDetail,
   listBoardAssignableMembers,
   createList,
+  patchListSettings,
   createCard,
   moveCard,
   updateCard,
@@ -3248,6 +3292,7 @@ module.exports = {
   copyList,
   moveList,
   moveAllCardsInList,
+  retryAutoTestCase,
   setListWatch,
   archiveList,
   archiveBoard,

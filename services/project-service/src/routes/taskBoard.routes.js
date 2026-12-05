@@ -18,6 +18,7 @@ router.get('/', controller.listBoards.bind(controller));
 
 // Card — segment cố định trước /:boardId
 router.patch('/cards/:cardId/move', controller.moveCard.bind(controller));
+router.post('/cards/:cardId/retry-test-cases', controller.retryAutoTestCase.bind(controller));
 router.post('/cards/:cardId/copy', controller.copyCard.bind(controller));
 router.delete('/cards/:cardId', controller.archiveCard.bind(controller));
 router.post('/cards/:cardId/comments', controller.addCardComment.bind(controller));
@@ -26,6 +27,7 @@ router.post('/features/:featureId/workgroup', controller.createWorkGroup.bind(co
 
 // List actions (có boardId — khớp mount gateway)
 router.patch('/:boardId/lists/:listId', controller.reorderList.bind(controller));
+router.patch('/:boardId/lists/:listId/settings', controller.patchListSettings.bind(controller));
 router.post('/:boardId/lists/:listId/copy', controller.copyList.bind(controller));
 router.post('/:boardId/lists/:listId/move', controller.moveList.bind(controller));
 router.post('/:boardId/lists/:listId/move-all-cards', controller.moveAllCardsInList.bind(controller));

@@ -20,6 +20,7 @@ export default function TaskBoardCardActionsMenu({
   workspaceSlug = '',
   onClose,
   onOpenCard,
+  onCreateTestCase,
   onRefresh,
 }) {
   const { t } = useAppStrings();
@@ -135,6 +136,12 @@ export default function TaskBoardCardActionsMenu({
           </button>
         </div>
         <div className="space-y-0.5">
+          {onCreateTestCase && ['task', 'story'].includes(String(card.issueType || 'task')) ? (
+            <button type="button" className={itemBtn} onClick={() => {
+              onCreateTestCase(card);
+              onClose?.();
+            }}>Tạo ca kiểm thử</button>
+          ) : null}
           <button
             type="button"
             className={itemBtn}

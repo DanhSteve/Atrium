@@ -36,6 +36,7 @@ const taskBoardListSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    autoCreateTestCases: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

@@ -12,7 +12,6 @@ import { pickHighestReadyCandidate } from './gate2/assignmentCatalogEdit.js';
 import { enrichAssignmentRowsWithSchedule } from './gate2/assignmentScheduleTrust.js';
 import {
   resolveLeafEffortHours,
-  resolveOwnerEffortHours,
   isContainerOwnerRecommendation,
   sortAssignmentRowsByWbs,
 } from './gate2/assignmentWbsOrder.js';
@@ -252,7 +251,6 @@ function sortWbsTreeForGate2(nodes = []) {
   const roots = [];
 
   for (const n of byId.values()) {
-    const id = String(n.id);
     const pid =
       n.parentId != null && n.parentId !== '' ? String(n.parentId) : null;
     if (pid && byId.has(pid)) {
@@ -834,6 +832,7 @@ function resolveSuggestedCandidate(shortlist = [], assignment = null, effortHour
 }
 
 function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
+  const planningTasks = Array.isArray(container?.planning?.tasks) ? container.planning.tasks : [];
   const taskById = buildTaskById(container);
   const finalAssign = new Map();
   for (const a of container?.resource?.assignments || []) {
@@ -1067,107 +1066,6 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
       })
     );
   }
-
-  const planningTasks = Array.isArray(container?.planning?.tasks)
-    ? container.planning.tasks
-    : [];
-
-  // Epic/story cards always appear. Owner comes from containerOwners, never a leaf shortlist.
-  const ownerByWbs = new Map();
-  for (const owner of Array.isArray(container?.resource?.containerOwners)
-    ? container.resource.containerOwners
-    : []) {
-    const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
-    if (wbsId && !ownerByWbs.has(wbsId)) ownerByWbs.set(wbsId, owner);
-  }
-  const ownerNodes = [];
-  const seenOwnerIds = new Set();
-  const pushOwnerNode = (task, owner) => {
-    const wbsId = String(task?.id || task?.taskId || owner?.wbsId || owner?.taskId || '').trim();
-    if (!wbsId || seenOwnerIds.has(wbsId)) return;
-    const level = String(owner?.level || task?.level || '').toLowerCase();
-    if (level !== 'epic' && level !== 'story' && level !== 'module') return;
-    seenOwnerIds.add(wbsId);
-    ownerNodes.push({ wbsId, task, owner: owner || null, level });
-  };
-  for (const task of planningTasks) pushOwnerNode(task, ownerByWbs.get(String(task?.id || task?.taskId || '')));
-  for (const owner of ownerByWbs.values()) {
-    const wbsId = String(owner?.wbsId || owner?.taskId || '').trim();
-    pushOwnerNode(taskById.get(wbsId), owner);
-  }
-  for (const node of ownerNodes) {
-    const { wbsId, task, owner, level } = node;
-    if (!task) continue;
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const r = rows[i];
-      const isOwnerRow =
-        String(r?.assignmentKind || '') === 'container_owner' ||
-        String(r?.logicalId || '').startsWith('asg-owner:');
-      if (String(r?.id) === wbsId && !isOwnerRow) rows.splice(i, 1);
-    }
-    const userId = String(owner?.userId || '').trim();
-    const hasUser = Boolean(userId) && userId !== 'UNASSIGNED';
-    const effortHours = resolveOwnerEffortHours(owner || { level, wbsId }, task, planningTasks);
-    const displayName = hasUser
-      ? resolveAssigneeLabel(userId, owner, null, nameByUserId)
-      : '—';
-    const levelLabel =
-      level === 'epic' || level === 'module'
-        ? tr(t, 'requirements.gate2OwnerEpic', 'Epic owner')
-        : tr(t, 'requirements.gate2OwnerStory', 'Story owner');
-    const taskTitle = task.name || task.title || wbsId;
-    const overload = Boolean(owner?.overload);
-    const ownerRec = recs.find((row) => String(row?.taskId || '') === wbsId);
-    const ownerShortlist = Array.isArray(ownerRec?.shortlist) && ownerRec.shortlist.length
-      ? ownerRec.shortlist
-      : Array.isArray(ownerRec?.candidates)
-        ? ownerRec.candidates
-        : [];
-    let candidateOptions = candidateOptionsFromShortlist(ownerShortlist, nameByUserId);
-    if (hasUser && !candidateOptions.some((option) => option.userId === userId)) {
-      candidateOptions = [
-        {
-          userId,
-          displayName: displayName === '—' ? '' : displayName,
-          score:
-            owner?.score != null && Number.isFinite(Number(owner.score))
-              ? Number(owner.score)
-              : null,
-          availableHours: null,
-        },
-        ...candidateOptions,
-      ];
-    }
-    rows.push(
-      makeAssignmentRow({
-        logicalId: `asg-owner:${wbsId}`,
-        id: wbsId,
-        title: `${levelLabel}: ${taskTitle}`,
-        assignee: displayName,
-        assigneeUserId: hasUser ? userId : '',
-        suggestedRoleKey: task?.suggestedRoleKey || '',
-        candidateOptions,
-        taskIds: [wbsId],
-        effortHours,
-        score:
-          owner?.score != null && Number.isFinite(Number(owner.score))
-            ? Number(owner.score)
-            : null,
-        overload,
-        status: overload ? 'OVERLOAD' : hasUser ? 'READY' : 'UNASSIGNED',
-        summary: hasUser
-          ? [levelLabel, displayName, effortHours != null ? `${effortHours}h` : '']
-              .filter(Boolean)
-              .join(' · ')
-          : tr(t, 'requirements.gate2SynthUnassigned', 'unassigned'),
-        assignmentKind: 'container_owner',
-        wbsLevel: level,
-        level,
-      })
-    );
-    coveredTaskIds.add(wbsId);
-  }
-
   const projectStart =
     pack?.overview?.startDate ||
     pack?.calendar?.startDate ||
@@ -1176,71 +1074,6 @@ function assignmentRows(container, { nameByUserId = {}, t, pack = null } = {}) {
   // Dates for owners/containers come from planning.tasks SoT (BE Schedule) — no FE rollup.
   const enriched = enrichAssignmentRowsWithSchedule(rows, container, { projectStart });
   return sortAssignmentRowsByWbs(enriched, planningTasks);
-}
-
-function isoDay(value) {
-  const match = String(value || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : '';
-}
-
-function dateSpanByTask(schedule) {
-  const map = new Map();
-  for (const row of Array.isArray(schedule) ? schedule : []) {
-    const id = String(row?.taskId || '').trim();
-    const day = isoDay(row?.dateKey);
-    if (!id || !day) continue;
-    const current = map.get(id);
-    if (!current) {
-      map.set(id, { startDate: day, dueDate: day });
-      continue;
-    }
-    if (day < current.startDate) current.startDate = day;
-    if (day > current.dueDate) current.dueDate = day;
-  }
-  return map;
-}
-
-function scheduleRows(container) {
-  const tasks = Array.isArray(container?.planning?.tasks) ? container.planning.tasks : [];
-  const scheduleList = Array.isArray(container?.resource?.schedule)
-    ? container.resource.schedule
-    : [];
-  const spans = dateSpanByTask(scheduleList);
-  const scheduleUserByTask = new Map();
-  for (const row of scheduleList) {
-    const tid = String(row?.taskId || '').trim();
-    if (!tid || scheduleUserByTask.has(tid)) continue;
-    scheduleUserByTask.set(tid, String(row?.userId || '').trim());
-  }
-  const rows = [];
-  for (const task of tasks) {
-    const id = String(task?.id || task?.taskId || '').trim();
-    if (!id || !isLeafTaskRow(task)) continue;
-    const span = spans.get(id);
-    const startDate = isoDay(task.startDate) || span?.startDate || '';
-    const dueDate = isoDay(task.dueDate) || span?.dueDate || '';
-    if (!startDate && !dueDate) continue;
-    const effortHours =
-      task.effortHours != null && Number.isFinite(Number(task.effortHours))
-        ? Number(task.effortHours)
-        : null;
-    const unassignedSlot = scheduleUserByTask.get(id) === 'UNASSIGNED';
-    rows.push(
-      withAiProvenance({
-        logicalId: `sch:${id}`,
-        id,
-        section: 'schedule',
-        sectionLabel: SECTION_LABELS.schedule,
-        title: task.name || task.title || id,
-        startDate: startDate || null,
-        dueDate: dueDate || null,
-        effortHours,
-        status: unassignedSlot ? 'UNASSIGNED' : task.leveled ? 'LEVELED' : 'SCHEDULED',
-        summary: [startDate, dueDate].filter(Boolean).join(' – '),
-      })
-    );
-  }
-  return rows;
 }
 
 /**

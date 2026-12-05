@@ -12,6 +12,7 @@ import {
   isAnalysisViewModule,
   isModuleAllowedForPhase,
   isPlanningViewModule,
+  PHASE_MODULE_LABEL_KEYS,
 } from '../../../utils/projectPhaseNav';
 import {
   ARTIFACT_KIND_BY_MODULE,
@@ -22,7 +23,6 @@ import {
   isPlanningUnlocked,
   resolvePlanningResourcesStep,
 } from './nav/phase1NavConfig';
-import { PHASE_MODULE_LABEL_KEYS } from '../../../utils/projectPhaseNav';
 import {
   buildProjectsModulePath,
   buildProjectsPickerPath,
@@ -178,11 +178,16 @@ export default function Phase1Shell({
         }
         return { ...prev, status: 'project_linked', projectId };
       });
-      navigate(postPromotePath, { replace: true });
       const promotedBoardId = String(
         projectFromPayload?.defaultBoardId || boardId || ''
       ).trim();
-      // Invalidate after navigate so overview mount reads optimistic cache first (menu refresh).
+      const promotedPath = resolvePostHitlProjectPath({
+        projectId,
+        project: { ...projectFromPayload, deliveryPhase: nextPhase },
+        boardId: promotedBoardId,
+      });
+      navigate(promotedPath, { replace: true });
+      // The destination reads the optimistic cache before the queries refetch.
       // Board/sprint/planning must drop the pre-seed empty cache or Kế hoạch stays at 0 cards.
       window.setTimeout(() => {
         void queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.project(projectId) });
@@ -203,18 +208,17 @@ export default function Phase1Shell({
         }
       }, 0);
     },
-    [boardId, navigate, orgId, postPromotePath, projectId, queryClient, showHeaderLoading, t]
+    [boardId, navigate, orgId, projectId, queryClient, showHeaderLoading, t]
   );
 
   useEffect(() => {
     if (orgId) writeStoredLastOrganizationId(orgId);
   }, [orgId]);
 
-  // Drop the promote leave-lock once the URL is no longer /ai-hitl.
   useEffect(() => {
-    if (!leavingAfterPromote) return;
-    if (String(module) === 'ai-hitl') return;
-    setLeavingAfterPromote(false);
+    if (leavingAfterPromote && module !== 'ai-hitl') {
+      setLeavingAfterPromote(false);
+    }
   }, [leavingAfterPromote, module]);
 
   if (!projectId) {

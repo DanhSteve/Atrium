@@ -2,7 +2,6 @@
  * Ported from project-service/src/utils/aiAnalysis/aiAnalysisScheduleCapacity.js.
  */
 const { assignPlanningLeaves } = require('./assignment');
-const { assignContainerOwners } = require('./containerOwnerAssign');
 const { rollupContainerDatesIntoTaskDates } = require('./wbsContainerDateRollup');
 const { buildTaskGraph } = require('./sequencingCpm');
 const { levelScheduleAroundCriticalPath } = require('./scheduleFloatLeveling');
@@ -465,13 +464,6 @@ function runScheduleCapacity(container, options = {}) {
         container?.resource?.matching?.assignmentPolicy?.globalAssign ||
         null,
     });
-  // Epic/story owners — separate field; capacity after leaf hours.
-  const { containerOwners, meta: containerOwnerMeta } = assignContainerOwners({
-    tasks: container?.planning?.tasks || [],
-    assignments: realAssignments,
-    employees: options.employees || [],
-    recommendations: container?.resource?.recommendations || [],
-  });
   // Pack may pad UNASSIGNED for date stamps; keep resource.assignments people-only.
   const packed = packScheduleCapacity({
     tasks: container?.planning?.tasks || [],
@@ -505,7 +497,6 @@ function runScheduleCapacity(container, options = {}) {
     model: null,
     generatedAt: new Date().toISOString(),
     assignments: realAssignments,
-    containerOwners,
     schedule: leveled.schedule,
     taskDates: leveled.taskDates,
     capacityConflicts: packed.capacityConflicts,
@@ -516,7 +507,6 @@ function runScheduleCapacity(container, options = {}) {
       ...packed.meta,
       leveledCount: leveled.leveledCount || 0,
       pastDeadline,
-      containerOwners: containerOwnerMeta || null,
     },
   };
 }
@@ -569,9 +559,6 @@ function applyScheduleCapacityToContainer(container, result) {
     resource: {
       ...(container?.resource || {}),
       assignments: result.assignments,
-      ...(Array.isArray(result.containerOwners)
-        ? { containerOwners: result.containerOwners }
-        : {}),
       schedule: result.schedule,
       capacityConflicts: Array.isArray(result.capacityConflicts)
         ? result.capacityConflicts

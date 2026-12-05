@@ -535,28 +535,23 @@ function childInBacklogContainer(
   childIssue,
   sprintId,
   parentInContainer,
-  { pullChildren = false, knownSprintIds = null } = {}
+  knownSprintIds
 ) {
-  if (pullChildren) return true;
   const own = containerSprintId(childIssue, knownSprintIds);
-  if (own) return sprintIdMatchesContainer(childIssue, sprintId, knownSprintIds);
+  if (own) return own === String(sprintId ?? '');
   return Boolean(parentInContainer);
 }
 
-function rowsUnderNode(node, { sprintId, matchesFilters, parentInContainer, pullChildren, knownSprintIds }) {
+function rowsUnderNode(node, { sprintId, matchesFilters, parentInContainer, knownSprintIds }) {
   const rows = [];
   for (const childNode of node?.children || []) {
     const childIssue = enrichIssueForBacklogRow(childNode);
-    const inContainer = childInBacklogContainer(childIssue, sprintId, parentInContainer, {
-      pullChildren,
-      knownSprintIds,
-    });
+    const inContainer = childInBacklogContainer(childIssue, sprintId, parentInContainer, knownSprintIds);
     // Luôn đi tiếp xuống task/subtask. Story không thuộc sprint này không được chặn con đã gán sprint.
     const nested = rowsUnderNode(childNode, {
       sprintId,
       matchesFilters,
       parentInContainer: inContainer,
-      pullChildren: false,
       knownSprintIds,
     });
     if (!inContainer) {
@@ -703,9 +698,9 @@ export function flattenBacklogIssues(roots = []) {
 }
 
 /**
- * Backlog 2-tier tree:
+ * Backlog tree:
  * - Roots: direct rows for "cấp 2" (work type band index 1) + promotion từ "cấp 3" khi parent không visible
- * - Children: task/subtask lồng dưới story (kể cả khi task chưa có sprint riêng).
+ * - Children: nested tasks inherit the parent sprint unless they have their own.
  *
  * @param {object} params
  * @param {Array} params.epics
@@ -788,6 +783,7 @@ export function buildBacklogTree({
   const stack = tree.map((node) => ({ node, ancestorIsRootBand: false })).reverse();
   const bandRoots = [];
   const seenBandRootIds = new Set();
+  const cardIdsInBandTrees = new Set();
   while (stack.length) {
     const { node, ancestorIsRootBand } = stack.pop();
     if (!node) continue;
@@ -801,6 +797,9 @@ export function buildBacklogTree({
     }
     const kids = Array.isArray(node.children) ? node.children : [];
     const nextAncestor = ancestorIsRootBand || isRootBand;
+    if (nextAncestor && node.kind === 'card') {
+      cardIdsInBandTrees.add(entityRelId(node.raw?._id || node.raw?.id));
+    }
     for (let i = kids.length - 1; i >= 0; i -= 1) {
       stack.push({ node: kids[i], ancestorIsRootBand: nextAncestor });
     }
@@ -810,13 +809,11 @@ export function buildBacklogTree({
     const rootIssue = enrichIssueForBacklogRow(rootNode);
     const rootInContainer = sprintIdMatchesContainer(rootIssue, sprintId, knownSprintIds);
     const rootMatches = matchesFilters ? matchesFilters(rootIssue) : true;
-    const rootIsFeature = String(rootNode.workType || '').toLowerCase() === 'feature';
 
     const childRows = rowsUnderNode(rootNode, {
       sprintId,
       matchesFilters,
       parentInContainer: rootInContainer,
-      pullChildren: rootIsFeature && rootInContainer,
       knownSprintIds,
     });
 
@@ -832,8 +829,14 @@ export function buildBacklogTree({
     }
   }
 
-  const visible = roots.length ? roots : flatRowsForContainer(cards, sprintId, knownSprintIds);
-  return { roots: groupBacklogRootsUnderEpics(visible, tree) };
+  if (roots.length) return { roots: groupBacklogRootsUnderEpics(roots, tree) };
+
+  // Cards visited through band roots already use the inherited sprint.
+  const fallbackCards = (Array.isArray(cards) ? cards : []).filter(
+    (card) => !cardIdsInBandTrees.has(entityRelId(card?._id || card?.id))
+  );
+  const fallbackRows = flatRowsForContainer(fallbackCards, sprintId, knownSprintIds);
+  return { roots: groupBacklogRootsUnderEpics(fallbackRows, tree) };
 }
 
 /** Epic là hàng cha của story trong sprint / product backlog. Story không epic giữ nguyên. */

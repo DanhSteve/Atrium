@@ -294,9 +294,6 @@ async function createPlanningItemFast(ctx, {
     ...(nextStartDate ? { startDate: nextStartDate } : {}),
     ...(nextDueDate ? { dueDate: nextDueDate } : {}),
   });
-  if (assigneeOid) {
-    ctx.assigneeIds.add(String(assigneeOid));
-  }
   return row.toObject();
 }
 
@@ -652,11 +649,28 @@ async function importBlueprintWorkItemsFast(input) {
       row.effortHours != null && Number.isFinite(Number(row.effortHours))
         ? Number(row.effortHours)
         : null;
-    const assigneeId = row.assigneeUserId || null;
+    const assigneeId = parseOid(row.assigneeUserId);
     const links = resolveBlueprintParentLinks(parentRef);
 
     try {
       const planningType = planningTypeForLevel(level);
+      if (!planningType && !isCardLevel(level)) {
+        stats.skipped += 1;
+        stats.warnings.push({
+          blueprintTaskId,
+          message: `unsupported_level:${level}`,
+        });
+        continue;
+      }
+
+      if (assigneeId) {
+        await ensureAssigneeBoardAccessFast({
+          boardId: ctx.board._id,
+          assigneeId,
+          actorId: userId,
+        });
+      }
+
       if (planningType) {
         const created = await createPlanningItemFast(ctx, {
           userId,
@@ -679,27 +693,11 @@ async function importBlueprintWorkItemsFast(input) {
           featureId: planningType === 'feature' ? created._id : null,
         });
         stats.planningItems += 1;
-        if (assigneeId) stats.assigned += 1;
-        continue;
-      }
-
-      if (!isCardLevel(level)) {
-        stats.skipped += 1;
-        stats.warnings.push({
-          blueprintTaskId,
-          message: `unsupported_level:${level}`,
-        });
+        if (created.assigneeId) stats.assigned += 1;
         continue;
       }
 
       const issueType = cardIssueTypeForLevel(level);
-      if (assigneeId) {
-        await ensureAssigneeBoardAccessFast({
-          boardId: ctx.board._id,
-          assigneeId,
-          actorId: userId,
-        });
-      }
 
       const card = await createCardFast(ctx, {
         userId,

@@ -1,7 +1,7 @@
 const amqp = require('amqplib');
 const { randomUUID } = require('crypto');
 
-const EXCHANGE = process.env.RABBITMQ_EXCHANGE || 'voicehub.topic';
+const EXCHANGE = process.env.RABBITMQ_EXCHANGE || 'atrium.topic';
 const ROUTING_KEY = process.env.RABBITMQ_FRIEND_DM_ROUTING_KEY || 'friend.dm';
 
 let connection = null;
@@ -15,23 +15,30 @@ async function getChannel() {
 
   if (!connectPromise) {
     connectPromise = (async () => {
-      const conn = await amqp.connect(url);
-      connection = conn;
-      conn.on('error', (err) => {
-        console.error('[rabbitPublisher] connection error', err.message);
+      try {
+        const conn = await amqp.connect(url);
+        connection = conn;
+        conn.on('error', (err) => {
+          console.error('[rabbitPublisher] connection error', err.message);
+          channel = null;
+          connection = null;
+          connectPromise = null;
+        });
+        conn.on('close', () => {
+          channel = null;
+          connection = null;
+          connectPromise = null;
+        });
+        const ch = await conn.createChannel();
+        await ch.assertExchange(EXCHANGE, 'topic', { durable: true });
+        channel = ch;
+        return ch;
+      } catch (err) {
         channel = null;
         connection = null;
         connectPromise = null;
-      });
-      conn.on('close', () => {
-        channel = null;
-        connection = null;
-        connectPromise = null;
-      });
-      const ch = await conn.createChannel();
-      await ch.assertExchange(EXCHANGE, 'topic', { durable: true });
-      channel = ch;
-      return ch;
+        throw err;
+      }
     })();
   }
 

@@ -1,4 +1,4 @@
-const { mongoose } = require('/shared/config/mongo');
+const { mongoose } = require('@enterprise/shared/config/mongo');
 
 const scopeRoleAccessSchema = new mongoose.Schema(
   {
@@ -10,7 +10,7 @@ const scopeRoleAccessSchema = new mongoose.Schema(
     },
     scopeType: {
       type: String,
-      enum: ['division', 'department', 'team'],
+      enum: ['division', 'department', 'team', 'ou'],
       required: true,
       index: true,
     },

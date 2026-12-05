@@ -8,18 +8,42 @@ yarn.lock
 pnpm-lock.yaml
 
 # ========================
-# Environment Variables
+# Environment Variables & secrets
 # ========================
+# Không commit secret. File local vẫn nằm trên máy; server/Swarm phải giữ .env ngoài git.
 .env
-.env.local
-.env.*.local
-.env.development
-.env.production
-*.env
-client/.env
-client/.env.local
-services/**/.env
-services/**/.env.local
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+env-backup-*/
+
+# TLS private material và keypair
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.keystore
+id_rsa
+id_rsa.pub
+*credentials*.json
+*serviceAccount*.json
+*service-account*.json
+
+# Thư mục nội bộ — không đưa vào source (docs lớn; devops có log nginx ~1GB)
+/docs/
+/devops/
+/scripts/
+
+# Local analysis cache (false-positive noise for secret scanners)
+.grapuco/
+
+# Local CD SSH keypair (never commit)
+/atrium-cd-deploy
+/atrium-cd-deploy.pub
 
 # ========================
 # Build Outputs
@@ -82,6 +106,13 @@ coverage/
 ehthumbs.db
 Thumbs.db
 Desktop.ini
+# Windows reserved device names (cannot be indexed by Git)
+/nul
+/NUL
+/con
+/CON
+/prn
+/PRN
 
 # ========================
 # Python Cache
@@ -98,6 +129,13 @@ __pycache__/
 *.backup
 .cache
 .temp/
+# Client local build/debug dumps (redirected npm/vite/lint output)
+/client/build-error.txt
+/client/build-npm-*.txt
+/client/lint-error.txt
+/client/npm-build-verbose*.txt
+/client/vite-debug.txt
+/client/vite.log
 
 # ========================
 # MongoDB
@@ -110,11 +148,20 @@ data/db/
 # Docker
 # ========================
 docker-compose.override.yml
-.dockerignore
 
 # ========================
 # Misc
 # ========================
-*.pem
 .vercel
 *.tsbuildinfo
+
+# ========================
+# Local scratch / agent noise (không commit)
+# ========================
+/tmp/
+/deep-research-report.md
+/summary 1.md
+# Plan Mode local drafts (repo chỉ track vài plan đã chốt)
+.cursor/plans/*.plan.md
+!.cursor/plans/.gitkeep
+

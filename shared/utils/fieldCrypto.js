@@ -29,12 +29,12 @@ function isEncryptionEnabled() {
 }
 
 function deriveFieldKey(masterBuf, kid) {
-  return crypto.hkdfSync('sha256', masterBuf, Buffer.from('voicehub-field'), Buffer.from(`kid:${kid}`), 32);
+  return crypto.hkdfSync('sha256', masterBuf, Buffer.from('atrium-field'), Buffer.from(`kid:${kid}`), 32);
 }
 
 /** HMAC blind index (phone lookup / unique) */
 function deriveBlindKey(masterBuf) {
-  return crypto.hkdfSync('sha256', masterBuf, Buffer.from('voicehub-blind'), Buffer.from('pii'), 32);
+  return crypto.hkdfSync('sha256', masterBuf, Buffer.from('atrium-blind'), Buffer.from('pii'), 32);
 }
 
 /**
@@ -50,6 +50,21 @@ function phoneBlindIndex(normalizedPhone) {
     return h.digest('hex');
   }
   return crypto.createHash('sha256').update(`phone|${normalizedPhone}`).digest('hex');
+}
+
+/** HMAC blind index cho email (login / unique) khi email at-rest được mã hóa. */
+function emailBlindIndex(normalizedEmail) {
+  const email = String(normalizedEmail || '')
+    .trim()
+    .toLowerCase();
+  if (!email) return null;
+  const master = parseMasterKey();
+  if (master) {
+    const h = crypto.createHmac('sha256', deriveBlindKey(master));
+    h.update(`email|${email}`);
+    return h.digest('hex');
+  }
+  return crypto.createHash('sha256').update(`email|${email}`).digest('hex');
 }
 
 function parseEnvelopeString(value) {
@@ -172,6 +187,7 @@ module.exports = {
   isEncrypted,
   isEncryptionEnabled,
   phoneBlindIndex,
+  emailBlindIndex,
   safeRedact,
   parseMasterKey,
 };

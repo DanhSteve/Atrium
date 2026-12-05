@@ -25,10 +25,21 @@ const meetingSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Organization',
     },
+    departmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+      index: true,
+    },
     /** Kênh voice workspace (roomId SFU = channelId) */
     voiceChannelId: {
       type: mongoose.Schema.Types.ObjectId,
       default: null,
+    },
+    /** Mã phòng lobby tự do (vd. room-abc123) */
+    lobbyRoomId: {
+      type: String,
+      default: null,
+      trim: true,
     },
     participants: [
       {
@@ -71,13 +82,13 @@ const meetingSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
-    recordingUrl: {
-      type: String,
+    durationSec: {
+      type: Number,
       default: null,
     },
-    isRecording: {
-      type: Boolean,
-      default: false,
+    deletedAt: {
+      type: Date,
+      default: null,
     },
   },
   {
@@ -89,6 +100,7 @@ const meetingSchema = new mongoose.Schema(
 meetingSchema.index({ hostId: 1 });
 meetingSchema.index({ serverId: 1 });
 meetingSchema.index({ organizationId: 1 });
+meetingSchema.index({ organizationId: 1, departmentId: 1, startTime: 1 });
 meetingSchema.index({ status: 1 });
 meetingSchema.index({ startTime: 1 });
 meetingSchema.index({ voiceChannelId: 1, status: 1 });

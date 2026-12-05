@@ -1,10 +1,14 @@
 require('dotenv').config();
 const app = require('./app');
-const { connectDB, connectRedis, disconnectDB, logger } = require('/shared');
+const { connectDB, connectRedis, disconnectDB, logger } = require('@enterprise/shared');
 const {
-  startNotificationDispatchWorker,
+  runNotificationDispatchWorkerLoop,
   stopNotificationDispatchWorker,
 } = require('./workers/notificationDispatch.worker');
+const {
+  runOrgEventsConsumerLoop,
+  stopOrgEventsConsumer,
+} = require('./workers/orgEventsConsumer');
 
 const PORT = process.env.PORT || 3003;
 
@@ -14,9 +18,9 @@ connectDB()
     // Kết nối Redis
     connectRedis();
 
-    startNotificationDispatchWorker().catch((err) => {
-      logger.error('notificationDispatchWorker failed:', err.message);
-    });
+    runNotificationDispatchWorkerLoop();
+
+    runOrgEventsConsumerLoop();
 
     // Khởi động server
     const server = app.listen(PORT, () => {
@@ -30,6 +34,11 @@ connectDB()
           await stopNotificationDispatchWorker();
         } catch (e) {
           logger.error('stopNotificationDispatchWorker', e.message);
+        }
+        try {
+          await stopOrgEventsConsumer();
+        } catch (e) {
+          logger.error('stopOrgEventsConsumer', e.message);
         }
         try {
           await disconnectDB();

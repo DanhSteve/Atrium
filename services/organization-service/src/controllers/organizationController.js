@@ -1,4 +1,18 @@
 const Organization = require('../models/Organization');
+const {
+  orgUnauthorized,
+  orgAccessDenied,
+  orgNotFound,
+  orgValidation,
+  orgConflict,
+  orgCatch,
+  orgOperationalError,
+  orgFail,
+  sendServiceError,
+} = require('../utils/orgApiError');
+const { requireObjectId } = require('../utils/validateInput');
+const { toPublicOrganization } = require('../utils/orgDto');
+const { membershipCountMap } = require('../utils/membershipCountMap');
 const Membership = require('../models/Membership');
 const Branch = require('../models/Branch');
 const Division = require('../models/Division');
@@ -9,14 +23,54 @@ const ChannelAccess = require('../models/ChannelAccess');
 const ChannelRoleAccess = require('../models/ChannelRoleAccess');
 const ScopeRoleAccess = require('../models/ScopeRoleAccess');
 const axios = require('axios');
-const { emitRealtimeEvent } = require('/shared');
-const { syncUserOrgRole } = require('../services/rolePermissionOrgSync');
+const { emitRealtimeEvent } = require('../clients/realtime.client');
+const { syncUserOrgRole, ensureDefaultOrgRoles } = require('../services/rolePermissionOrgSync');
 const { syncHierarchyRoles } = require('../services/hierarchyRoleSync');
+const { ensureDepartmentDefaultChannels } = require('../services/departmentChannelProvision.service');
 const { purgeOrganizationEverywhere } = require('../services/organizationCascadePurge');
 const { resolveTaskWorkspaceScope } = require('../services/taskWorkspaceScope.service');
+const {
+  buildOrganizationStructureData,
+  buildAccessibleChannelData,
+  fetchOrgNotificationUnread,
+} = require('../services/orgShellData.service');
+const {
+  getCachedAccessibleChannelData,
+  getCachedOrganizationStructureData,
+  invalidateOrgReadCache,
+  invalidateOrgAcl,
+} = require('../services/orgReadCache.service');
+const { publishOrgEvent, ORG_EVENT_TYPES } = require('../messaging/orgEvents.publisher');
+const { getOrgShellVersion } = require('../services/orgShellRealtime.service');
+const { buildDocumentsOverview } = require('../services/documentsOverview.service');
+const { fetchUserRolesInOrg } = require('../utils/orgRoles');
+const { resolveOrgAccess, toObjectId } = require('../utils/orgAccess');
+const { canIncludeInactiveStructure } = require('../utils/orgElevatedAccess');
+const {
+  normalizeRoleChannelPermissions,
+  hasAnyRoleChannelPermission,
+} = require('../utils/orgChannelAclHelpers');
+const { assertCanCreateOrganization } = require('../utils/singleCompanyPolicy');
+const { assertTextLimits, assertHttpUrl } = require('../utils/orgTextLimits');
+const { toPlainId, MAX_MEMBER_IDS } = require('../utils/orgMemberIds');
 
-const getUserId = (req) => req.user?.id || req.user?.userId || req.user?._id;
+const getUserId = (req) => {
+  const raw = req.user?.id || req.user?.userId || req.user?._id;
+  const s = raw != null ? String(raw).trim() : '';
+  return s || null;
+};
 const MAX_OWNED_ORGS_PER_USER = 3;
+
+function readRoleAccessEntries(body) {
+  const entries = Array.isArray(body?.entries) ? body.entries : [];
+  if (entries.length > MAX_MEMBER_IDS) {
+    throw Object.assign(new Error(`Tối đa ${MAX_MEMBER_IDS} vai trò mỗi lần lưu.`), {
+      statusCode: 400,
+      errorCode: 'ORG_BATCH_TOO_LARGE',
+    });
+  }
+  return entries;
+}
 const RESERVED_SLUGS = new Set(['admin', 'system', 'support', 'api', 'workspace', 'root']);
 const STRUCTURE_PROVISION = {
   PENDING: 'pending',
@@ -24,10 +78,6 @@ const STRUCTURE_PROVISION = {
   READY: 'ready',
   FAILED: 'failed',
 };
-const ROLE_PERMISSION_BASE = String(
-  process.env.ROLE_PERMISSION_SERVICE_URL || 'http://role-permission-service:3015'
-).replace(/\/$/, '');
-const GATEWAY_INTERNAL_TOKEN = String(process.env.GATEWAY_INTERNAL_TOKEN || '').trim();
 const DEFAULT_STRUCTURE_BLUEPRINT = {
   branches: [
     {
@@ -45,25 +95,33 @@ const DEFAULT_STRUCTURE_BLUEPRINT = {
   ],
 };
 
-const normalizeHierarchyBlueprint = (raw) => {
+const normalizeHierarchyBlueprint = (raw, { allowEmpty = false } = {}) => {
   const fallback = DEFAULT_STRUCTURE_BLUEPRINT;
-  if (!raw || typeof raw !== 'object') return fallback;
+  if (!raw || typeof raw !== 'object') return allowEmpty ? { branches: [] } : fallback;
   const sourceBranches = Array.isArray(raw.branches) ? raw.branches : [];
-  if (sourceBranches.length === 0) return fallback;
+  if (sourceBranches.length === 0) return allowEmpty ? { branches: [] } : fallback;
   const branches = sourceBranches
     .map((branch, bIdx) => {
       const branchName = String(branch?.name || '').trim() || `Chi nhánh ${bIdx + 1}`;
+      const branchLocation = String(branch?.location || '').trim();
+      assertTextLimits({ name: branchName, description: branchLocation });
       const divisionsRaw = Array.isArray(branch?.divisions) ? branch.divisions : [];
       const divisions = divisionsRaw
         .map((division, dIdx) => {
           const divisionName = String(division?.name || '').trim() || `Khối ${dIdx + 1}`;
+          assertTextLimits({ name: divisionName });
           const departmentsRaw = Array.isArray(division?.departments) ? division.departments : [];
           const departments = departmentsRaw
             .map((department, depIdx) => {
               const departmentName = String(department?.name || '').trim() || `Phòng ban ${depIdx + 1}`;
+              assertTextLimits({ name: departmentName });
               const teamsRaw = Array.isArray(department?.teams) ? department.teams : [];
               const teams = teamsRaw
-                .map((team, tIdx) => ({ name: String(team?.name || '').trim() || `Team ${tIdx + 1}` }))
+                .map((team, tIdx) => {
+                  const teamName = String(team?.name || '').trim() || `Team ${tIdx + 1}`;
+                  assertTextLimits({ name: teamName });
+                  return { name: teamName };
+                })
                 .slice(0, 30);
               return { name: departmentName, teams: teams.length ? teams : [{ name: 'Team chung' }] };
             })
@@ -76,7 +134,7 @@ const normalizeHierarchyBlueprint = (raw) => {
         .slice(0, 30);
       return {
         name: branchName,
-        location: String(branch?.location || '').trim(),
+        location: branchLocation,
         divisions: divisions.length ? divisions : [{ name: 'Khối mặc định', departments: [{ name: 'Phòng ban chung', teams: [{ name: 'Team chung' }] }] }],
       };
     })
@@ -111,138 +169,9 @@ const buildDefaultChannels = ({ organizationId, branchId, divisionId, department
 
 const shortId = (id) => String(id || '').slice(-6);
 
-function roleInternalHeaders() {
-  const h = { 'Content-Type': 'application/json' };
-  if (GATEWAY_INTERNAL_TOKEN) h['x-gateway-internal-token'] = GATEWAY_INTERNAL_TOKEN;
-  return h;
-}
-
-async function fetchUserRolesInOrg(userId, orgId) {
-  if (!userId || !orgId) return [];
-  try {
-    const res = await axios.get(
-      `${ROLE_PERMISSION_BASE}/api/roles/user/${encodeURIComponent(String(userId))}/server/${encodeURIComponent(
-        String(orgId)
-      )}`,
-      {
-        headers: roleInternalHeaders(),
-        timeout: 8000,
-        validateStatus: () => true,
-      }
-    );
-    if (res.status !== 200 || !Array.isArray(res.data?.data)) return [];
-    return res.data.data
-      .map((r) => ({
-        id: String(r?._id || r?.id || '').trim(),
-        name: String(r?.name || '').trim(),
-      }))
-      .filter((r) => r.id);
-  } catch {
-    return [];
-  }
-}
-
 async function fetchUserRoleNamesInOrg(userId, orgId) {
   const roles = await fetchUserRolesInOrg(userId, orgId);
   return roles.map((r) => r.name).filter(Boolean);
-}
-
-function normalizeRoleChannelPermissions(raw = {}) {
-  return {
-    canSee: Boolean(raw.canSee),
-    canRead: Boolean(raw.canRead),
-    canWrite: Boolean(raw.canWrite),
-    canDelete: Boolean(raw.canDelete),
-    canVoice: Boolean(raw.canVoice),
-  };
-}
-
-function mergeRoleChannelPermissions(acc, next) {
-  return {
-    canSee: acc.canSee || next.canSee,
-    canRead: acc.canRead || next.canRead,
-    canWrite: acc.canWrite || next.canWrite,
-    canDelete: acc.canDelete || next.canDelete,
-    canVoice: acc.canVoice || next.canVoice,
-  };
-}
-
-function hasAnyRoleChannelPermission(permissions) {
-  const p = normalizeRoleChannelPermissions(permissions);
-  return p.canSee || p.canRead || p.canWrite || p.canDelete || p.canVoice;
-}
-
-function buildScopeRoleAclMap(rows, userRoleIds) {
-  const byScopeId = new Map();
-  for (const row of rows || []) {
-    if (!userRoleIds.has(String(row.roleId))) continue;
-    const scopeKey = String(row.scopeId);
-    const roleKey = String(row.roleId);
-    if (!byScopeId.has(scopeKey)) byScopeId.set(scopeKey, new Map());
-    const roleMap = byScopeId.get(scopeKey);
-    const prev = roleMap.get(roleKey) || {
-      canSee: false,
-      canRead: false,
-      canWrite: false,
-      canDelete: false,
-      canVoice: false,
-    };
-    roleMap.set(
-      roleKey,
-      mergeRoleChannelPermissions(prev, normalizeRoleChannelPermissions(row.permissions))
-    );
-  }
-  return byScopeId;
-}
-
-function buildChannelRoleAclMap(rows, userRoleIds) {
-  const byChannelId = new Map();
-  for (const row of rows || []) {
-    if (!userRoleIds.has(String(row.roleId))) continue;
-    const channelKey = String(row.channel);
-    const roleKey = String(row.roleId);
-    if (!byChannelId.has(channelKey)) byChannelId.set(channelKey, new Map());
-    const roleMap = byChannelId.get(channelKey);
-    const prev = roleMap.get(roleKey) || {
-      canSee: false,
-      canRead: false,
-      canWrite: false,
-      canDelete: false,
-      canVoice: false,
-    };
-    roleMap.set(
-      roleKey,
-      mergeRoleChannelPermissions(prev, normalizeRoleChannelPermissions(row.permissions))
-    );
-  }
-  return byChannelId;
-}
-
-function resolveEffectiveRolePerm(
-  channelRoleMap,
-  divisionRoleMap,
-  departmentRoleMap,
-  teamRoleMap,
-  channel,
-  roleId
-) {
-  const channelKey = String(channel._id);
-  const fromChannel = channelRoleMap.get(channelKey)?.get(roleId);
-  if (fromChannel && hasAnyRoleChannelPermission(fromChannel)) return fromChannel;
-
-  const teamKey = String(channel.team || '');
-  const fromTeam = teamKey ? teamRoleMap.get(teamKey)?.get(roleId) : null;
-  if (fromTeam && hasAnyRoleChannelPermission(fromTeam)) return fromTeam;
-
-  const depKey = String(channel.department || '');
-  const fromDept = depKey ? departmentRoleMap.get(depKey)?.get(roleId) : null;
-  if (fromDept && hasAnyRoleChannelPermission(fromDept)) return fromDept;
-
-  const divKey = String(channel.division || '');
-  const fromDiv = divKey ? divisionRoleMap.get(divKey)?.get(roleId) : null;
-  if (fromDiv && hasAnyRoleChannelPermission(fromDiv)) return fromDiv;
-
-  return null;
 }
 
 async function persistScopeRoleAccess(orgId, scopeType, scopeId, entries, actorId) {
@@ -266,7 +195,7 @@ async function persistScopeRoleAccess(orgId, scopeType, scopeId, entries, actorI
         permissions,
         updatedBy: actorId || null,
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   }
 
@@ -288,19 +217,6 @@ async function persistScopeRoleAccess(orgId, scopeType, scopeId, entries, actorI
     roleId: String(row.roleId),
     permissions: normalizeRoleChannelPermissions(row.permissions),
   }));
-}
-
-function hasExecutiveRbacRole(roleNames) {
-  return (roleNames || []).some((name) => {
-    const n = String(name || '').trim().toLowerCase();
-    if (!n) return false;
-    if (n.includes('quản trị') || n.includes('quan tri') || n.includes('administrator')) {
-      return true;
-    }
-    if (n === 'admin' || n.includes('owner') || n.includes('chủ sở')) return true;
-    if (n === 'hr' || n.includes('nhân sự') || n.includes('nhan su')) return true;
-    return false;
-  });
 }
 
 const seedHierarchyStructure = async ({ organizationId, ownerId, blueprint }) => {
@@ -375,6 +291,15 @@ const seedHierarchyStructure = async ({ organizationId, ownerId, blueprint }) =>
       )
     : [];
   const departmentByKey = new Map(departmentsSeed.map((item, idx) => [item.__key, departments[idx]]));
+
+  for (const department of departments) {
+    await ensureDepartmentDefaultChannels({
+      orgId: organizationId,
+      departmentId: department._id,
+      department,
+      actorId: ownerId,
+    });
+  }
 
   const teamsSeed = [];
   for (let bIdx = 0; bIdx < normalized.branches.length; bIdx += 1) {
@@ -472,6 +397,12 @@ const runStructureSeedInBackground = ({ organizationId, ownerId, normalizedBluep
         }
       );
 
+      await invalidateOrgReadCache(organizationId, {
+        eventType: ORG_EVENT_TYPES.CHANNEL_PROVISIONED,
+      });
+
+      const { emitOrgShellUpdated } = require('../services/orgShellRealtime.service');
+      emitOrgShellUpdated(organizationId).catch(() => null);
       emitRealtimeEvent({
         event: 'organization:structure_ready',
         userId: String(ownerId),
@@ -507,18 +438,93 @@ exports.getMyOrganizations = async (req, res, next) => {
   try {
     const userId = getUserId(req);
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
-    const memberships = await Membership.find({ user: userId, status: 'active' })
-      .populate({ path: 'organization', match: { isActive: true } })
-      .select('organization role');
+    const userRef = toObjectId(userId);
+    if (!userRef) {
+      return orgUnauthorized(res);
+    }
+    let memberships = await Membership.find({ user: userRef, status: 'active' })
+      .select('organization role')
+      .lean();
+
+    // ?mutualWith=<userId> — chỉ org cả hai đều active (FriendChat panel; tránh N× getMembers).
+    const mutualWithRaw = String(req.query?.mutualWith || '').trim();
+    if (mutualWithRaw) {
+      const peerRef = toObjectId(mutualWithRaw);
+      if (!peerRef) {
+        return orgValidation(res, 'mutualWith không hợp lệ');
+      }
+      const myOrgIds = memberships.map((m) => m.organization).filter(Boolean);
+      if (!myOrgIds.length) {
+        return res.json({ status: 'success', data: [] });
+      }
+      const peerRows = await Membership.find({
+        user: peerRef,
+        organization: { $in: myOrgIds },
+        status: 'active',
+      })
+        .select('organization')
+        .lean();
+      const peerOrgSet = new Set(peerRows.map((r) => String(r.organization)));
+      memberships = memberships.filter((m) => peerOrgSet.has(String(m.organization)));
+    }
+
+    const orgIds = memberships.map((m) => m.organization).filter(Boolean);
+    const orgDocs = orgIds.length
+      ? await Organization.find({ _id: { $in: orgIds }, isActive: true }).lean()
+      : [];
+    const orgMap = Object.fromEntries(orgDocs.map((o) => [String(o._id), o]));
+
+    const countRows = orgIds.length
+      ? await Membership.aggregate([
+          { $match: { organization: { $in: orgIds }, status: 'active' } },
+          { $group: { _id: '$organization', n: { $sum: 1 } } },
+        ])
+      : [];
+    const memberCountByOrg = membershipCountMap(countRows);
+
+    /** head / leader theo cấu trúc phòng-team — hiển thị chức vụ (không thay membership.role). */
+    const headOrgIds = new Set();
+    const leaderOrgIds = new Set();
+    /** orgId → [{ roleKey, roleLabel }] — gán catalog + vai từ vị trí / grant cá nhân. */
+    let orgRolesByOrgId = new Map();
+    if (orgIds.length) {
+      const { mapOrganizationRolesByOrgId } = require('../services/effectiveOrgRoles.service');
+      const [headDepts, leaderTeams, rolesByOrg] = await Promise.all([
+        Department.find({ organization: { $in: orgIds }, head: userRef })
+          .select('organization')
+          .lean(),
+        Team.find({ organization: { $in: orgIds }, leader: userRef })
+          .select('organization')
+          .lean(),
+        mapOrganizationRolesByOrgId(userId, orgIds.map(String)),
+      ]);
+      for (const d of headDepts) {
+        if (d?.organization) headOrgIds.add(String(d.organization));
+      }
+      for (const t of leaderTeams) {
+        if (t?.organization) leaderOrgIds.add(String(t.organization));
+      }
+      orgRolesByOrgId = rolesByOrg;
+    }
 
     const organizations = memberships
-      .filter((membership) => !!membership.organization)
-      .map((membership) => ({
-        ...membership.organization.toObject(),
-        myRole: membership.role,
-      }));
+      .map((membership) => {
+        const org = orgMap[String(membership.organization)];
+        if (!org) return null;
+        const oid = String(membership.organization);
+        let myStructureRole = null;
+        if (headOrgIds.has(oid)) myStructureRole = 'head';
+        else if (leaderOrgIds.has(oid)) myStructureRole = 'leader';
+        return toPublicOrganization(org, {
+          myRole: membership.role,
+          myStructureRole,
+          myOrganizationRoles: orgRolesByOrgId.get(oid) || [],
+          memberCount: memberCountByOrg[oid] ?? 0,
+        });
+      })
+      .filter(Boolean);
 
     res.json({ status: 'success', data: organizations });
   } catch (error) {
@@ -528,22 +534,27 @@ exports.getMyOrganizations = async (req, res, next) => {
 
 exports.createOrganization = async (req, res, next) => {
   try {
-    const { name, description, logo, slug, status, type, teamSize, industry, structureBlueprint } = req.body;
+    const canCreate = await assertCanCreateOrganization(req, res, orgConflict);
+    if (!canCreate) return;
+
+    const { name, description, logo, slug, status, type, teamSize, industry, structureBlueprint, skipDefaultStructure } =
+      req.body;
     const userId = getUserId(req);
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
     const normalizedName = String(name || '').trim();
     if (normalizedName.length < 2) {
-      return res.status(400).json({ status: 'fail', message: 'Organization name must be at least 2 characters' });
+      return orgValidation(res, 'Organization name must be at least 2 characters');
     }
+    assertTextLimits({ name: normalizedName, description });
 
     const normalizedSlug = normalizeSlug(slug || normalizedName);
     if (normalizedSlug.length < 3) {
-      return res.status(400).json({ status: 'fail', message: 'Slug must be at least 3 characters' });
+      return orgValidation(res, 'Slug must be at least 3 characters');
     }
     if (RESERVED_SLUGS.has(normalizedSlug)) {
-      return res.status(422).json({ status: 'fail', message: 'Slug is reserved' });
+      return orgFail(res, 422, 'Slug is reserved', 'VALIDATION_REQUIRED');
     }
 
     const ownerCount = await Membership.countDocuments({
@@ -551,19 +562,21 @@ exports.createOrganization = async (req, res, next) => {
       role: 'owner',
       status: 'active',
     });
-    if (ownerCount >= MAX_OWNED_ORGS_PER_USER) {
-      return res.status(409).json({
-        status: 'fail',
-        message: `Owner can create up to ${MAX_OWNED_ORGS_PER_USER} organizations`,
-      });
+    const maxOwned = process.env.SINGLE_ORG_MODE === 'true' ? 1 : MAX_OWNED_ORGS_PER_USER;
+    if (ownerCount >= maxOwned) {
+      return orgConflict(res, `Owner can create up to ${maxOwned} organizations`, 'ORG_SLUG_EXISTS');
     }
 
     const slugExists = await Organization.exists({ slug: normalizedSlug });
     if (slugExists) {
-      return res.status(409).json({ status: 'fail', message: 'Slug already exists' });
+      return orgConflict(res, 'Slug tổ chức đã tồn tại.', 'ORG_SLUG_EXISTS');
     }
 
-    const normalizedBlueprint = normalizeHierarchyBlueprint(structureBlueprint);
+    const allowEmptyStructure = Boolean(skipDefaultStructure) || process.env.SINGLE_ORG_MODE === 'true';
+    const normalizedBlueprint = normalizeHierarchyBlueprint(structureBlueprint, {
+      allowEmpty: allowEmptyStructure,
+    });
+    const skipStructureSeed = normalizedBlueprint.branches.length === 0;
     const organization = await Organization.create({
       name: normalizedName,
       description,
@@ -576,9 +589,9 @@ exports.createOrganization = async (req, res, next) => {
       industry: String(industry || '').trim(),
       provisioning: {
         structure: {
-          status: STRUCTURE_PROVISION.PENDING,
+          status: skipStructureSeed ? STRUCTURE_PROVISION.READY : STRUCTURE_PROVISION.PENDING,
           startedAt: null,
-          completedAt: null,
+          completedAt: skipStructureSeed ? new Date() : null,
           error: '',
         },
       },
@@ -593,11 +606,17 @@ exports.createOrganization = async (req, res, next) => {
     });
 
     await syncUserOrgRole(userId, organization._id, 'owner');
-    runStructureSeedInBackground({
-      organizationId: organization._id,
-      ownerId: userId,
-      normalizedBlueprint,
-    });
+    const { ensureOrgMasterDataSeed, mapTeamSizeToCompanySize } = require('../services/orgMasterData.service');
+    await ensureOrgMasterDataSeed(organization._id, {
+      companySize: mapTeamSizeToCompanySize(teamSize),
+    }).catch(() => null);
+    if (!skipStructureSeed) {
+      runStructureSeedInBackground({
+        organizationId: organization._id,
+        ownerId: userId,
+        normalizedBlueprint,
+      });
+    }
 
     emitRealtimeEvent({
       event: 'organization:created',
@@ -625,28 +644,25 @@ exports.getOrganizationBySlug = async (req, res, next) => {
   try {
     const userId = getUserId(req);
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
     const slug = normalizeSlug(req.params.slug);
     if (!slug) {
-      return res.status(400).json({ status: 'fail', message: 'Invalid slug' });
+      return orgValidation(res, 'Invalid slug');
     }
     const organization = await Organization.findOne({ slug, isActive: true });
     if (!organization) {
-      return res.status(404).json({ status: 'fail', message: 'Organization not found' });
+      return orgNotFound(res);
     }
-    const membership = await Membership.findOne({
-      user: userId,
-      organization: organization._id,
-      status: 'active',
-    });
-    if (!membership) {
-      return res.status(403).json({ status: 'fail', message: 'Access denied' });
+    const access = await resolveOrgAccess(userId, organization._id);
+    if (!access.ok) {
+      return orgAccessDenied(res);
     }
+    const myRole = access.membership?.role || 'member';
 
     res.json({
       status: 'success',
-      data: { ...organization.toObject(), myRole: membership.role },
+      data: toPublicOrganization(organization, { myRole }),
     });
   } catch (error) {
     next(error);
@@ -657,24 +673,22 @@ exports.getOrganization = async (req, res, next) => {
   try {
     const userId = getUserId(req);
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
-    const organization = await Organization.findById(req.params.id);
+    const orgId = requireObjectId(res, req.params.id, 'orgId');
+    if (!orgId) return;
+    const organization = await Organization.findById(orgId);
     if (!organization) {
-      return res.status(404).json({ status: 'fail', message: 'Organization not found' });
+      return orgNotFound(res);
     }
 
-    // Check membership
-    const membership = await Membership.findOne({
-      user: userId,
-      organization: organization._id,
-    });
-
-    if (!membership) {
-      return res.status(403).json({ status: 'fail', message: 'Access denied' });
+    const access = await resolveOrgAccess(userId, organization._id);
+    if (!access.ok) {
+      return orgAccessDenied(res);
     }
+    const myRole = access.membership?.role || 'member';
 
-    res.json({ status: 'success', data: { ...organization.toObject(), myRole: membership.role } });
+    res.json({ status: 'success', data: toPublicOrganization(organization, { myRole }) });
   } catch (error) {
     next(error);
   }
@@ -682,13 +696,32 @@ exports.getOrganization = async (req, res, next) => {
 
 exports.updateOrganization = async (req, res, next) => {
   try {
-    const { name, description, logo, settings } = req.body;
+    const orgId = requireObjectId(res, req.params.id, 'orgId');
+    if (!orgId) return;
+    const { name, description, logo } = req.body || {};
+    try {
+      assertTextLimits({ name, description });
+      assertHttpUrl(logo, 'logo');
+    } catch (validationError) {
+      return orgCatch(res, validationError);
+    }
 
-    const organization = await Organization.findByIdAndUpdate(
-      req.params.id,
-      { name, description, logo, settings },
-      { new: true, runValidators: true }
-    );
+    const patch = {};
+    if (name !== undefined) {
+      const trimmedName = String(name).trim();
+      if (!trimmedName) return orgValidation(res, 'Tên tổ chức không được để trống.');
+      patch.name = trimmedName;
+    }
+    if (description !== undefined) patch.description = description;
+    if (logo !== undefined) patch.logo = logo;
+
+    const organization = await Organization.findByIdAndUpdate(orgId, patch, {
+      returnDocument: 'after',
+      runValidators: true,
+    });
+    if (!organization) {
+      return orgNotFound(res);
+    }
 
     await emitRealtimeEvent({
       event: 'organization:updated',
@@ -712,13 +745,19 @@ exports.deleteOrganization = async (req, res, next) => {
     const userId = getUserId(req);
     const organization = await Organization.findById(orgId);
     if (!organization) {
-      return res.status(404).json({ status: 'fail', message: 'Organization not found' });
+      return orgNotFound(res);
     }
     if (String(organization.ownerId) !== String(userId)) {
-      return res.status(403).json({ status: 'fail', message: 'Only the organization owner can delete the organization' });
+      return orgFail(res, 403, 'Only the organization owner can delete the organization', 'ORG_ACCESS_DENIED');
     }
 
     await purgeOrganizationEverywhere(orgId);
+
+    publishOrgEvent({
+      type: ORG_EVENT_TYPES.ORG_DELETED,
+      organizationId: String(orgId),
+      userId: userId ? String(userId) : null,
+    }).catch(() => null);
 
     await emitRealtimeEvent({
       event: 'organization:deleted',
@@ -739,104 +778,19 @@ exports.getOrganizationStructure = async (req, res, next) => {
     const userId = getUserId(req);
     const { orgId } = req.params;
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
-    const membership = await Membership.findOne({
-      user: userId,
-      organization: orgId,
-      status: 'active',
-    }).select('_id');
-    if (!membership) {
-      return res.status(403).json({ status: 'fail', message: 'Access denied' });
+    const access = await resolveOrgAccess(userId, orgId);
+    if (!access.ok) {
+      return orgAccessDenied(res);
     }
 
-    const [branches, divisions, departments, teams, channels, organization] = await Promise.all([
-      Branch.find({ organization: orgId, isActive: true }).sort({ createdAt: 1 }).lean(),
-      Division.find({ organization: orgId, isActive: true }).sort({ createdAt: 1 }).lean(),
-      Department.find({ organization: orgId }).sort({ createdAt: 1 }).lean(),
-      Team.find({ organization: orgId, isActive: true }).sort({ createdAt: 1 }).lean(),
-      Channel.find({ organization: orgId, isActive: true }).sort({ createdAt: 1 }).lean(),
-      Organization.findById(orgId).select('provisioning.structure').lean(),
-    ]);
-
-    const channelsByTeam = new Map();
-    const channelsByDepartment = new Map();
-    const channelsByDivision = new Map();
-    for (const channel of channels) {
-      const teamKey = String(channel.team || '');
-      const departmentKey = String(channel.department || '');
-      const divisionKey = String(channel.division || '');
-      if (teamKey) {
-        if (!channelsByTeam.has(teamKey)) channelsByTeam.set(teamKey, []);
-        channelsByTeam.get(teamKey).push(channel);
-        continue;
-      }
-      if (departmentKey) {
-        if (!channelsByDepartment.has(departmentKey)) channelsByDepartment.set(departmentKey, []);
-        channelsByDepartment.get(departmentKey).push(channel);
-        continue;
-      }
-      if (divisionKey) {
-        if (!channelsByDivision.has(divisionKey)) channelsByDivision.set(divisionKey, []);
-        channelsByDivision.get(divisionKey).push(channel);
-      }
-    }
-
-    const teamsByDepartment = new Map();
-    for (const team of teams) {
-      const key = String(team.department || '');
-      if (!key) continue;
-      if (!teamsByDepartment.has(key)) teamsByDepartment.set(key, []);
-      teamsByDepartment.get(key).push({
-        ...team,
-        channels: channelsByTeam.get(String(team._id)) || [],
-      });
-    }
-
-    const departmentsByDivision = new Map();
-    for (const department of departments) {
-      const key = String(department.division || '');
-      if (!key) continue;
-      if (!departmentsByDivision.has(key)) departmentsByDivision.set(key, []);
-      departmentsByDivision.get(key).push({
-        ...department,
-        channels: channelsByDepartment.get(String(department._id)) || [],
-        teams: teamsByDepartment.get(String(department._id)) || [],
-      });
-    }
-
-    const divisionsByBranch = new Map();
-    for (const division of divisions) {
-      const key = String(division.branch || '');
-      if (!key) continue;
-      if (!divisionsByBranch.has(key)) divisionsByBranch.set(key, []);
-      divisionsByBranch.get(key).push({
-        ...division,
-        channels: channelsByDivision.get(String(division._id)) || [],
-        departments: departmentsByDivision.get(String(division._id)) || [],
-      });
-    }
-
-    const tree = branches.map((branch) => ({
-      ...branch,
-      divisions: divisionsByBranch.get(String(branch._id)) || [],
-    }));
-
-    // Self-heal: mỗi lần load structure sẽ cố sync lại role khối/phòng/team để bù các lần tạo hụt do lỗi mạng tạm thời.
-    syncHierarchyRoles(orgId, { divisions, departments, teams }).catch(() => null);
-
-    return res.json({
-      status: 'success',
-      data: {
-        branches: tree,
-        provisioning: organization?.provisioning?.structure || {
-          status: STRUCTURE_PROVISION.READY,
-          startedAt: null,
-          completedAt: null,
-          error: '',
-        },
-      },
-    });
+    const includeInactive = await canIncludeInactiveStructure(req);
+    // Huy: includeInactive bypass cache — panel vô hiệu cần thấy unit đã tắt
+    const data = includeInactive
+      ? await buildOrganizationStructureData(orgId, { includeInactive: true })
+      : await getCachedOrganizationStructureData(orgId, buildOrganizationStructureData);
+    return res.json({ status: 'success', data });
   } catch (error) {
     return next(error);
   }
@@ -848,195 +802,169 @@ exports.getAccessibleChannelIds = async (req, res, next) => {
     const userId = getUserId(req);
     const { orgId } = req.params;
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
-    const membership = await Membership.findOne({
-      user: userId,
-      organization: orgId,
-      status: 'active',
+    const access = await resolveOrgAccess(userId, orgId);
+    if (!access.ok) {
+      return orgAccessDenied(res);
+    }
+    const data = await getCachedAccessibleChannelData(
+      userId,
+      orgId,
+      access,
+      buildAccessibleChannelData
+    );
+    res.json({ status: 'success', data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Gom tài liệu org: structure + attachments search + library (wave-2d). */
+exports.getDocumentsOverview = async (req, res, next) => {
+  try {
+    const userId = getUserId(req);
+    const { orgId } = req.params;
+    if (!userId) {
+      return orgUnauthorized(res);
+    }
+    const data = await buildDocumentsOverview(orgId, userId);
+    return res.json({ status: 'success', data });
+  } catch (error) {
+    const handled = orgOperationalError(res, error);
+    if (handled) return handled;
+    return next(error);
+  }
+};
+
+/** Identity + placement + scope nhẹ cho sidebar / personal overview (không kèm structure tree). */
+exports.getOrgMyProfile = async (req, res, next) => {
+  try {
+    const userId = getUserId(req);
+    const { orgId } = req.params;
+    if (!userId) {
+      return orgUnauthorized(res);
+    }
+    const access = await resolveOrgAccess(userId, orgId);
+    if (!access.ok) {
+      return orgAccessDenied(res);
+    }
+
+    const { buildOrgMyProfile } = require('../services/orgMyProfile.service');
+    const {
+      weakEtagFromPayload,
+      etagMatches,
+    } = require('../utils/orgMyProfileHelpers');
+
+    const data = await buildOrgMyProfile({
+      userId,
+      orgId,
+      access,
+      include: req.query?.include,
     });
-    if (!membership) {
-      return res.status(403).json({ status: 'fail', message: 'Access denied' });
-    }
-    const channels = await Channel.find({ organization: orgId, isActive: true })
-      .select('_id members team division department')
-      .lean();
-    const aclRows = await ChannelAccess.find({
-      organization: orgId,
-      user: userId,
-    })
-      .select('channel permissions')
-      .lean();
-    const aclByChannelId = new Map(
-      aclRows.map((row) => [
-        String(row.channel),
-        {
-          canRead: Boolean(row.permissions?.canRead),
-          canWrite: Boolean(row.permissions?.canWrite),
-          canVoice: Boolean(row.permissions?.canVoice),
-        },
-      ])
-    );
-    const userRoles = await fetchUserRolesInOrg(userId, orgId);
-    const userRoleIds = new Set(userRoles.map((r) => r.id));
-    const roleNames = userRoles.map((r) => r.name);
-    const [channelRoleAclRows, scopeRoleAclRows] = await Promise.all([
-      ChannelRoleAccess.find({ organization: orgId }).select('channel roleId permissions').lean(),
-      ScopeRoleAccess.find({ organization: orgId }).select('scopeType scopeId roleId permissions').lean(),
-    ]);
-    const channelRoleByChannelId = buildChannelRoleAclMap(channelRoleAclRows, userRoleIds);
-    const divisionRoleById = buildScopeRoleAclMap(
-      scopeRoleAclRows.filter((r) => r.scopeType === 'division'),
-      userRoleIds
-    );
-    const departmentRoleById = buildScopeRoleAclMap(
-      scopeRoleAclRows.filter((r) => r.scopeType === 'department'),
-      userRoleIds
-    );
-    const teamRoleById = buildScopeRoleAclMap(
-      scopeRoleAclRows.filter((r) => r.scopeType === 'team'),
-      userRoleIds
-    );
-    const membershipRole = Membership.normalizeRole(membership.role);
-    const isOrgAdminScope =
-      membershipRole === 'owner' || membershipRole === 'admin' || membershipRole === 'hr';
-    const isStructureAdmin = isOrgAdminScope || hasExecutiveRbacRole(roleNames);
 
-    const uid = String(userId);
-    const permissionsByChannelId = {};
-    const channelIds = [];
-    const scopedFromVisibleChannels = {
-      divisionIds: new Set(),
-      departmentIds: new Set(),
-      teamIds: new Set(),
-    };
+    const etag = weakEtagFromPayload(data);
+    res.set('ETag', etag);
+    res.set('Cache-Control', 'private, max-age=0, must-revalidate');
 
-    for (const ch of channels) {
-      const channelId = String(ch._id);
-      const acl = aclByChannelId.get(channelId) || null;
-      let roleAcl = null;
-      const channelRoleMap = channelRoleByChannelId.get(channelId);
-      if (channelRoleMap) {
-        for (const role of userRoles) {
-          const roleId = String(role.id || '');
-          if (!roleId) continue;
-          const fromChannel = channelRoleMap.get(roleId);
-          if (fromChannel && hasAnyRoleChannelPermission(fromChannel)) {
-            roleAcl = mergeRoleChannelPermissions(
-              roleAcl || normalizeRoleChannelPermissions({}),
-              fromChannel
-            );
-          }
-        }
-      }
-
-      let canSee = false;
-      let canRead = false;
-      let canWrite = false;
-      let canDelete = false;
-      let canVoice = false;
-
-      if (isStructureAdmin) {
-        canSee = true;
-        canRead = true;
-        canWrite = true;
-        canDelete = true;
-        canVoice = true;
-      } else if (roleAcl) {
-        canSee = roleAcl.canSee;
-        canRead = roleAcl.canRead;
-        canWrite = roleAcl.canWrite;
-        canDelete = roleAcl.canDelete;
-        canVoice = roleAcl.canVoice;
-      } else if (acl) {
-        canSee = Boolean(acl.canRead);
-        canRead = Boolean(acl.canRead);
-        canWrite = Boolean(acl.canWrite);
-        canVoice = Boolean(acl.canVoice);
-      }
-
-      if (ch.members && ch.members.length > 0) {
-        const inLegacyMemberList = ch.members.some((m) => String(m) === uid || String(m?._id || m) === uid);
-        if (inLegacyMemberList) {
-          if (!roleAcl) {
-            canSee = true;
-            canRead = true;
-            canWrite = true;
-            canDelete = true;
-            canVoice = true;
-          } else {
-            canSee = canSee || true;
-            canRead = canRead || true;
-          }
-        }
-      }
-
-      const visible = canSee || canRead;
-      permissionsByChannelId[channelId] = {
-        canSee: visible,
-        canRead,
-        canWrite,
-        canDelete,
-        canVoice,
-      };
-      if (visible) {
-        channelIds.push(channelId);
-        if (!isStructureAdmin) {
-          if (ch.division) scopedFromVisibleChannels.divisionIds.add(String(ch.division));
-          if (ch.department) scopedFromVisibleChannels.departmentIds.add(String(ch.department));
-          if (ch.team) scopedFromVisibleChannels.teamIds.add(String(ch.team));
-        }
-      }
+    if (etagMatches(req.get('If-None-Match'), etag)) {
+      return res.status(304).end();
     }
 
-    if (!isStructureAdmin) {
-      const deptIds = [...scopedFromVisibleChannels.departmentIds];
-      const teamIds = [...scopedFromVisibleChannels.teamIds];
-      if (deptIds.length) {
-        const deptRows = await Department.find({
-          _id: { $in: deptIds },
-          organization: orgId,
-        })
-          .select('division branch')
-          .lean();
-        for (const row of deptRows) {
-          if (row.division) scopedFromVisibleChannels.divisionIds.add(String(row.division));
-        }
-      }
-      if (teamIds.length) {
-        const teamRows = await Team.find({
-          _id: { $in: teamIds },
-          organization: orgId,
-          isActive: true,
-        })
-          .select('department division')
-          .lean();
-        for (const row of teamRows) {
-          if (row.department) scopedFromVisibleChannels.departmentIds.add(String(row.department));
-          if (row.division) scopedFromVisibleChannels.divisionIds.add(String(row.division));
-        }
-      }
+    return res.json({ status: 'success', data });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/** Gom structure + ACL kênh + task scope + badge thông báo org — một request khi vào workspace. */
+exports.getOrgShell = async (req, res, next) => {
+  try {
+    const userId = getUserId(req);
+    const { orgId } = req.params;
+    if (!userId) {
+      return orgUnauthorized(res);
+    }
+    const access = await resolveOrgAccess(userId, orgId);
+    if (!access.ok) {
+      return orgAccessDenied(res);
     }
 
-    res.json({
+    const existingRoles = await fetchUserRolesInOrg(userId, orgId);
+    if (existingRoles.length === 0 && access.membership) {
+      await ensureDefaultOrgRoles(orgId);
+      await syncUserOrgRole(userId, orgId, access.membership.role || 'member');
+    }
+
+    const { listOrganizationRolesForUser } = require('../services/effectiveOrgRoles.service');
+    const myOrganizationRoles =
+      orgId && userId ? await listOrganizationRolesForUser(orgId, userId) : [];
+
+    const orgDoc = await Organization.findById(orgId).select('name slug logo').lean();
+    const [structureSummary, accessData, taskWorkspaceScope, notificationsUnreadOrg, shellVersion] =
+      await Promise.all([
+        getCachedOrganizationStructureData(orgId, buildOrganizationStructureData),
+        getCachedAccessibleChannelData(userId, orgId, access, buildAccessibleChannelData),
+        resolveTaskWorkspaceScope(userId, orgId),
+        fetchOrgNotificationUnread(userId, orgId),
+        getOrgShellVersion(orgId),
+      ]);
+
+    if (!taskWorkspaceScope) {
+      return orgAccessDenied(res);
+    }
+
+    const membershipRole = access.membership?.role
+      ? Membership.normalizeRole(access.membership.role)
+      : null;
+
+    const scope = accessData.scope || {};
+    const isElevated = ['owner', 'admin', 'hr'].includes(String(membershipRole || ''));
+    const hasPlacement =
+      Boolean(scope.departmentId) ||
+      Boolean(scope.teamId) ||
+      (Array.isArray(scope.scopedDepartmentIds) && scope.scopedDepartmentIds.length > 0) ||
+      (Array.isArray(scope.scopedTeamIds) && scope.scopedTeamIds.length > 0);
+    const memberReady = Boolean(isElevated || scope.canSeeAllStructure || hasPlacement);
+
+    return res.json({
       status: 'success',
       data: {
-        channelIds,
-        permissionsByChannelId,
-        scope: {
-          branchId: membership.branch ? String(membership.branch) : null,
-          divisionId: membership.division ? String(membership.division) : null,
-          departmentId: membership.department ? String(membership.department) : null,
-          teamId: membership.team ? String(membership.team) : null,
-          canSeeAllStructure: isStructureAdmin,
-          scopedDivisionIds: [...scopedFromVisibleChannels.divisionIds],
-          scopedDepartmentIds: [...scopedFromVisibleChannels.departmentIds],
-          scopedTeamIds: [...scopedFromVisibleChannels.teamIds],
+        organization: {
+          id: String(orgId),
+          name: orgDoc?.name || '',
+          slug: orgDoc?.slug || '',
+          icon: orgDoc?.logo || null,
+          myRole: membershipRole,
+          myOrganizationRoles,
         },
+        structureSummary,
+        access: {
+          channelIds: memberReady ? accessData.channelIds : [],
+          permissionsByChannelId: memberReady ? accessData.permissionsByChannelId : {},
+          projectChannels: memberReady ? accessData.projectChannels || [] : [],
+          scope,
+          memberReady,
+          memberReadyCode: memberReady ? null : 'ORG_MEMBER_NOT_READY',
+        },
+        taskWorkspaceScope: memberReady
+          ? taskWorkspaceScope
+          : {
+              ...taskWorkspaceScope,
+              visibility: 'self',
+              canCreateTask: false,
+              canCreateProject: false,
+              canUseAiTask: false,
+              assignableUserIds: [],
+              scopeType: 'SELF',
+              scopeIds: [],
+            },
+        badges: { notificationsUnreadOrg },
+        shellVersion,
       },
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -1046,11 +974,11 @@ exports.getTaskWorkspaceScope = async (req, res, next) => {
     const userId = getUserId(req);
     const { orgId } = req.params;
     if (!userId) {
-      return res.status(401).json({ status: 'fail', message: 'Unauthorized' });
+      return orgUnauthorized(res);
     }
     const scope = await resolveTaskWorkspaceScope(userId, orgId);
     if (!scope) {
-      return res.status(403).json({ status: 'fail', message: 'Access denied' });
+      return orgAccessDenied(res);
     }
     return res.json({ status: 'success', data: scope });
   } catch (error) {
@@ -1069,7 +997,7 @@ exports.listChannelAccess = async (req, res, next) => {
       .select('_id name type team department division')
       .lean();
     if (!channel) {
-      return res.status(404).json({ status: 'fail', message: 'Channel not found' });
+      return orgFail(res, 404, 'Channel not found', 'ORG_NOT_FOUND');
     }
     const rows = await ChannelAccess.find({ organization: orgId, channel: channelId })
       .select('user permissions grantedBy grantedAt')
@@ -1084,9 +1012,10 @@ exports.grantChannelAccess = async (req, res, next) => {
   try {
     const actorId = getUserId(req);
     const { orgId, channelId } = req.params;
-    const { userId, permissions } = req.body || {};
+    const { permissions } = req.body || {};
+    const userId = toPlainId(req.body?.userId);
     if (!userId) {
-      return res.status(400).json({ status: 'fail', message: 'userId is required' });
+      return orgValidation(res, 'userId is required');
     }
     const channel = await Channel.findOne({
       _id: channelId,
@@ -1096,7 +1025,7 @@ exports.grantChannelAccess = async (req, res, next) => {
       .select('_id')
       .lean();
     if (!channel) {
-      return res.status(404).json({ status: 'fail', message: 'Channel not found' });
+      return orgFail(res, 404, 'Channel not found', 'ORG_NOT_FOUND');
     }
     const membership = await Membership.findOne({
       user: userId,
@@ -1106,7 +1035,7 @@ exports.grantChannelAccess = async (req, res, next) => {
       .select('_id')
       .lean();
     if (!membership) {
-      return res.status(400).json({ status: 'fail', message: 'User is not a member of organization' });
+      return orgValidation(res, 'User is not a member of organization');
     }
     const nextPermissions = {
       canRead: permissions?.canRead !== undefined ? Boolean(permissions.canRead) : true,
@@ -1123,8 +1052,9 @@ exports.grantChannelAccess = async (req, res, next) => {
         grantedBy: actorId || null,
         grantedAt: new Date(),
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
+    await invalidateOrgAcl(orgId, String(userId));
     return res.json({ status: 'success', data: row });
   } catch (error) {
     return next(error);
@@ -1134,15 +1064,16 @@ exports.grantChannelAccess = async (req, res, next) => {
 exports.revokeChannelAccess = async (req, res, next) => {
   try {
     const { orgId, channelId } = req.params;
-    const { userId } = req.body || {};
+    const userId = toPlainId(req.body?.userId);
     if (!userId) {
-      return res.status(400).json({ status: 'fail', message: 'userId is required' });
+      return orgValidation(res, 'userId is required');
     }
     await ChannelAccess.deleteOne({
       organization: orgId,
       channel: channelId,
       user: userId,
     });
+    await invalidateOrgAcl(orgId, String(userId));
     return res.json({ status: 'success', message: 'Access revoked' });
   } catch (error) {
     return next(error);
@@ -1160,7 +1091,7 @@ exports.listChannelRoleAccess = async (req, res, next) => {
       .select('_id name type team department division')
       .lean();
     if (!channel) {
-      return res.status(404).json({ status: 'fail', message: 'Channel not found' });
+      return orgFail(res, 404, 'Channel not found', 'ORG_NOT_FOUND');
     }
     const rows = await ChannelRoleAccess.find({ organization: orgId, channel: channelId })
       .select('roleId permissions updatedAt')
@@ -1184,7 +1115,7 @@ exports.saveChannelRoleAccess = async (req, res, next) => {
   try {
     const actorId = getUserId(req);
     const { orgId, channelId } = req.params;
-    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const entries = readRoleAccessEntries(req.body);
     const channel = await Channel.findOne({
       _id: channelId,
       organization: orgId,
@@ -1193,7 +1124,7 @@ exports.saveChannelRoleAccess = async (req, res, next) => {
       .select('_id')
       .lean();
     if (!channel) {
-      return res.status(404).json({ status: 'fail', message: 'Channel not found' });
+      return orgFail(res, 404, 'Channel not found', 'ORG_NOT_FOUND');
     }
 
     const keepRoleIds = [];
@@ -1215,7 +1146,7 @@ exports.saveChannelRoleAccess = async (req, res, next) => {
           permissions,
           updatedBy: actorId || null,
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
       );
     }
 
@@ -1232,6 +1163,7 @@ exports.saveChannelRoleAccess = async (req, res, next) => {
     const rows = await ChannelRoleAccess.find({ organization: orgId, channel: channelId })
       .select('roleId permissions')
       .lean();
+    await invalidateOrgAcl(orgId);
     return res.json({
       status: 'success',
       data: {
@@ -1257,7 +1189,7 @@ exports.listDivisionRoleAccess = async (req, res, next) => {
       .select('_id name')
       .lean();
     if (!division) {
-      return res.status(404).json({ status: 'fail', message: 'Division not found' });
+      return orgFail(res, 404, 'Division not found', 'ORG_NOT_FOUND');
     }
     const rows = await ScopeRoleAccess.find({
       organization: orgId,
@@ -1285,7 +1217,7 @@ exports.saveDivisionRoleAccess = async (req, res, next) => {
   try {
     const actorId = getUserId(req);
     const { orgId, divisionId } = req.params;
-    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const entries = readRoleAccessEntries(req.body);
     const division = await Division.findOne({
       _id: divisionId,
       organization: orgId,
@@ -1294,9 +1226,10 @@ exports.saveDivisionRoleAccess = async (req, res, next) => {
       .select('_id')
       .lean();
     if (!division) {
-      return res.status(404).json({ status: 'fail', message: 'Division not found' });
+      return orgFail(res, 404, 'Division not found', 'ORG_NOT_FOUND');
     }
     const saved = await persistScopeRoleAccess(orgId, 'division', divisionId, entries, actorId);
+    await invalidateOrgAcl(orgId);
     return res.json({ status: 'success', data: { entries: saved } });
   } catch (error) {
     return next(error);
@@ -1313,7 +1246,7 @@ exports.listDepartmentRoleAccess = async (req, res, next) => {
       .select('_id name')
       .lean();
     if (!department) {
-      return res.status(404).json({ status: 'fail', message: 'Department not found' });
+      return orgFail(res, 404, 'Department not found', 'ORG_NOT_FOUND');
     }
     const rows = await ScopeRoleAccess.find({
       organization: orgId,
@@ -1341,7 +1274,7 @@ exports.saveDepartmentRoleAccess = async (req, res, next) => {
   try {
     const actorId = getUserId(req);
     const { orgId, departmentId } = req.params;
-    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const entries = readRoleAccessEntries(req.body);
     const department = await Department.findOne({
       _id: departmentId,
       organization: orgId,
@@ -1349,9 +1282,10 @@ exports.saveDepartmentRoleAccess = async (req, res, next) => {
       .select('_id')
       .lean();
     if (!department) {
-      return res.status(404).json({ status: 'fail', message: 'Department not found' });
+      return orgFail(res, 404, 'Department not found', 'ORG_NOT_FOUND');
     }
     const saved = await persistScopeRoleAccess(orgId, 'department', departmentId, entries, actorId);
+    await invalidateOrgAcl(orgId);
     return res.json({ status: 'success', data: { entries: saved } });
   } catch (error) {
     return next(error);
@@ -1369,7 +1303,7 @@ exports.listTeamRoleAccess = async (req, res, next) => {
       .select('_id name')
       .lean();
     if (!team) {
-      return res.status(404).json({ status: 'fail', message: 'Team not found' });
+      return orgFail(res, 404, 'Team not found', 'ORG_NOT_FOUND');
     }
     const rows = await ScopeRoleAccess.find({
       organization: orgId,
@@ -1397,7 +1331,7 @@ exports.saveTeamRoleAccess = async (req, res, next) => {
   try {
     const actorId = getUserId(req);
     const { orgId, teamId } = req.params;
-    const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const entries = readRoleAccessEntries(req.body);
     const team = await Team.findOne({
       _id: teamId,
       organization: orgId,
@@ -1406,9 +1340,10 @@ exports.saveTeamRoleAccess = async (req, res, next) => {
       .select('_id')
       .lean();
     if (!team) {
-      return res.status(404).json({ status: 'fail', message: 'Team not found' });
+      return orgFail(res, 404, 'Team not found', 'ORG_NOT_FOUND');
     }
     const saved = await persistScopeRoleAccess(orgId, 'team', teamId, entries, actorId);
+    await invalidateOrgAcl(orgId);
     return res.json({ status: 'success', data: { entries: saved } });
   } catch (error) {
     return next(error);

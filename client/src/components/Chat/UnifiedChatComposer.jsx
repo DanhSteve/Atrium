@@ -1,22 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
   Bold,
   Code,
+  Gift,
   Italic,
+  LayoutGrid,
   Link2,
+  Smile,
   Sparkles,
+  Sticker,
 } from 'lucide-react';
-import { useTheme } from '../../context/ThemeContext';
+import HoverTooltip from '../Shared/HoverTooltip';
+import UserAvatar from '../Shared/UserAvatar';
+import { useAppStrings } from '../../locales/appStrings';
+import { CHAT_MESSAGE_MAX_LENGTH, resolveMentionNavIndex } from '../../utils/chatComposerLimits';
+
+const MOTION_CHIP =
+  'motion-safe:transition-colors motion-reduce:transition-none';
+const MOTION_SEND =
+  'motion-safe:transition-[background-color,box-shadow,filter] motion-reduce:transition-none';
 
 function UnifiedChatComposer({
   value = '',
   onChange,
   onSend,
-  placeholder = 'Nhập tin nhắn...',
+  placeholder,
   disabled = false,
   sendDisabled = false,
-  sendLabel = 'Gửi',
+  sendLabel,
   plusItems = [],
   onOpenGift,
   onOpenGif,
@@ -39,15 +51,23 @@ function UnifiedChatComposer({
   showSendButton = true,
   /** Ô nhập phẳng, không viền/nền bọc trong */
   flatInner = false,
+  /** Các nút icon nằm bên trái ô nhập, dùng cho composer Figma DM. */
+  leadingItems = [],
+  rowClassName,
   /** Một dòng (input text) thay vì textarea */
   singleLine = false,
   mentionItems = [],
   onPaste,
+  /** @deprecated Theme tokens tự thích ứng; giữ prop để tương thích caller cũ. */
+  forceLight: _forceLight = false,
 }) {
-  const { isDarkMode } = useTheme();
+  const MAX_TEXTAREA_HEIGHT = 240;
+  const { t } = useAppStrings();
+  const mentionListId = useId();
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
   const plusButtonRef = useRef(null);
   const plusMenuRef = useRef(null);
   const mentionButtonRef = useRef(null);
@@ -63,23 +83,71 @@ function UnifiedChatComposer({
     () => (Array.isArray(mentionItems) ? mentionItems.filter((item) => item && item.label) : []),
     [mentionItems]
   );
+  const safeLeadingItems = useMemo(
+    () => (Array.isArray(leadingItems) ? leadingItems.filter((item) => item && item.key) : []),
+    [leadingItems]
+  );
   const filteredMentionItems = useMemo(() => {
     const q = mentionQuery.trim().toLowerCase();
     if (!q) return safeMentionItems;
-    return safeMentionItems.filter((item) => String(item.label || '').toLowerCase().includes(q));
+    return safeMentionItems.filter((item) => {
+      const label = String(item.label || '').toLowerCase();
+      const username = String(item.username || '').toLowerCase();
+      return label.includes(q) || username.includes(q);
+    });
   }, [safeMentionItems, mentionQuery]);
+
+  const activeMentionIndex = useMemo(() => {
+    if (!filteredMentionItems.length) return -1;
+    return Math.min(Math.max(mentionActiveIndex, 0), filteredMentionItems.length - 1);
+  }, [filteredMentionItems.length, mentionActiveIndex]);
+
+  useEffect(() => {
+    if (!showMentionMenu) return;
+    setMentionActiveIndex(0);
+  }, [mentionQuery, showMentionMenu]);
+
+  const resolvedPlaceholder = placeholder ?? t('chat.placeholderInput');
+  const resolvedSendLabel = sendLabel ?? t('chat.composer.send');
+  const inputAriaLabel = t('chat.composer.ariaInput');
   const resolvedActionItems = useMemo(() => {
     if (Array.isArray(actionItems)) {
       return actionItems.filter((item) => item && item.key);
     }
     return [
-      { key: 'gift', title: 'Quà tặng', content: '🎁', onClick: onOpenGift, className: 'text-lg' },
-      { key: 'gif', title: 'GIF', content: 'GIF', onClick: onOpenGif, className: 'px-1 text-[11px] font-bold min-w-8' },
-      { key: 'sticker', title: 'Sticker', content: '😶‍🌫️', onClick: onOpenSticker, className: 'text-base' },
-      { key: 'emoji', title: 'Emoji', content: '🙂', onClick: onOpenEmoji, className: 'text-lg' },
-      { key: 'apps', title: 'Ứng dụng', content: '✳️', onClick: onOpenApps, className: 'text-base' },
+      {
+        key: 'gift',
+        title: t('chat.actionGift'),
+        content: <Gift className="h-4 w-4" strokeWidth={2} aria-hidden />,
+        onClick: onOpenGift,
+      },
+      {
+        key: 'gif',
+        title: t('chat.actionGif'),
+        content: 'GIF',
+        onClick: onOpenGif,
+        className: 'px-1 text-[11px] font-bold min-w-8',
+      },
+      {
+        key: 'sticker',
+        title: t('chat.actionSticker'),
+        content: <Sticker className="h-4 w-4" strokeWidth={2} aria-hidden />,
+        onClick: onOpenSticker,
+      },
+      {
+        key: 'emoji',
+        title: t('chat.composer.emoji'),
+        content: <Smile className="h-4 w-4" strokeWidth={2} aria-hidden />,
+        onClick: onOpenEmoji,
+      },
+      {
+        key: 'apps',
+        title: t('chat.actionApps'),
+        content: <LayoutGrid className="h-4 w-4" strokeWidth={2} aria-hidden />,
+        onClick: onOpenApps,
+      },
     ];
-  }, [actionItems, onOpenGift, onOpenGif, onOpenSticker, onOpenEmoji, onOpenApps]);
+  }, [actionItems, onOpenGift, onOpenGif, onOpenSticker, onOpenEmoji, onOpenApps, t]);
 
   useEffect(() => {
     if (!showPlusMenu && !showMentionMenu) return undefined;
@@ -97,6 +165,16 @@ function UnifiedChatComposer({
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [showPlusMenu, showMentionMenu]);
+
+  useEffect(() => {
+    if (singleLine) return;
+    const el = inputRef.current;
+    if (!el || el.tagName !== 'TEXTAREA') return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
+  }, [value, singleLine]);
 
   const handleSend = () => {
     if (disabled || sendDisabled) return;
@@ -167,6 +245,7 @@ function UnifiedChatComposer({
     }
     setShowMentionMenu(false);
     setMentionQuery('');
+    setMentionActiveIndex(0);
     requestAnimationFrame(() => {
       try {
         inputRef.current?.focus();
@@ -175,6 +254,8 @@ function UnifiedChatComposer({
       }
     });
   };
+
+  const mentionOptionId = (index) => `${mentionListId}-opt-${index}`;
 
   const fmt = (kind) => {
     onRichAction?.(kind);
@@ -189,7 +270,7 @@ function UnifiedChatComposer({
       } else {
         insertWrap('@');
       }
-    }     else if (kind === 'link') {
+    } else if (kind === 'link') {
       insertWrap('[', '](url)', ({ start, sel, before }) => {
         const urlStart = start + before.length + sel.length + 2;
         return { start: urlStart, end: urlStart + 3 };
@@ -197,41 +278,29 @@ function UnifiedChatComposer({
     }
   };
 
-  const defaultWrapper = isDarkMode
-    ? 'shrink-0 border-t border-slate-800 bg-slate-900/60 p-3.5'
-    : 'shrink-0 border-t border-slate-200 bg-white p-3.5';
-  const richToolbarDivider = isDarkMode ? 'border-b border-white/[0.06]' : 'border-b border-slate-200';
-  const fmtBtn = isDarkMode
-    ? 'rounded-md p-2 text-gray-400 transition hover:bg-white/10 hover:text-white disabled:opacity-40'
-    : 'rounded-md p-2 text-slate-500 transition hover:bg-slate-200 hover:text-slate-900 disabled:opacity-40';
+  const defaultWrapper = 'shrink-0 border-t border-border bg-surface/60 p-3.5';
+  const richToolbarDivider = 'border-b border-border';
+  const fmtBtn = `rounded-md p-2 text-muted-foreground ${MOTION_CHIP} hover:bg-muted hover:text-foreground disabled:opacity-40`;
   const composerInner = flatInner
     ? 'relative flex flex-col gap-1.5'
-    : isDarkMode
-      ? 'relative flex flex-col gap-2 rounded-2xl border border-white/[0.08] bg-[#171B24] px-2.5 py-2 shadow-inner'
-      : 'relative flex flex-col gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-2.5 py-2 shadow-inner';
-  const plusBtnClass = isDarkMode
-    ? 'h-9 w-9 shrink-0 rounded-lg text-2xl leading-none text-gray-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50'
-    : 'h-9 w-9 shrink-0 rounded-lg text-2xl leading-none text-slate-600 transition hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50';
-  const plusMenuClass = isDarkMode
-    ? 'absolute bottom-[52px] left-0 z-30 w-56 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl'
-    : 'absolute bottom-[52px] left-0 z-30 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl';
-  const plusMenuRow = isDarkMode
-    ? 'flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-white transition hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-40'
-    : 'flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-slate-800 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40';
-  const textareaClass = isDarkMode
-    ? `scrollbar-composer max-h-40 flex-1 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-2 pr-1 text-sm text-white outline-none placeholder:text-gray-500 disabled:opacity-60 ${
-        richToolbar
-          ? 'min-h-[36px] py-1.5 leading-normal'
-          : 'min-h-[44px] py-2 leading-relaxed'
-      }`
-    : `scrollbar-composer max-h-40 flex-1 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-2 pr-1 text-sm text-slate-900 outline-none placeholder:text-slate-400 disabled:opacity-60 ${
-        richToolbar
-          ? 'min-h-[36px] py-1.5 leading-normal'
-          : 'min-h-[44px] py-2 leading-relaxed'
-      }`;
-  const inputClass = isDarkMode
-    ? 'h-9 min-w-0 flex-1 bg-transparent px-2 text-sm text-white outline-none placeholder:text-gray-500 disabled:opacity-60'
-    : 'h-9 min-w-0 flex-1 bg-transparent px-2 text-sm text-slate-900 outline-none placeholder:text-slate-400 disabled:opacity-60';
+    : 'relative flex flex-col gap-2 rounded-2xl border border-border bg-muted/40 px-2.5 py-2 shadow-inner';
+  const plusBtnClass = `h-9 w-9 shrink-0 rounded-lg text-2xl leading-none text-foreground ${MOTION_CHIP} hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50`;
+  const plusMenuClass =
+    'absolute bottom-[52px] left-0 z-30 w-56 overflow-hidden rounded-xl border border-border bg-card shadow-2xl';
+  const plusMenuRow = `flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground ${MOTION_CHIP} hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40`;
+  const textareaClass = (() => {
+    const base =
+      'scrollbar-composer max-h-[240px] min-w-0 flex-1 resize-none overflow-y-auto overflow-x-hidden bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60';
+    if (flatInner) {
+      return `${base} min-h-9 px-2 py-2 leading-5`;
+    }
+    if (richToolbar) {
+      return `${base} min-h-[36px] px-2 py-1.5 leading-normal`;
+    }
+    return `${base} min-h-[44px] px-2 py-2 leading-relaxed`;
+  })();
+  const inputClass =
+    'h-9 min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60';
 
   const handleInputChange = (nextRaw) => {
     const nextValue = singleLine ? String(nextRaw).replace(/[\r\n]+/g, ' ') : nextRaw;
@@ -253,19 +322,69 @@ function UnifiedChatComposer({
   };
 
   const handleInputKeyDown = (event) => {
-    if (showMentionMenu && filteredMentionItems.length > 0 && event.key === 'Enter') {
-      event.preventDefault();
-      insertMention(filteredMentionItems[0].label);
-      return;
+    if (showMentionMenu && filteredMentionItems.length > 0) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        setMentionActiveIndex((prev) =>
+          resolveMentionNavIndex(prev, event.key, filteredMentionItems.length)
+        );
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        const pick = filteredMentionItems[activeMentionIndex] || filteredMentionItems[0];
+        if (pick) insertMention(pick.label);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowMentionMenu(false);
+        setMentionQuery('');
+        return;
+      }
     }
     if (event.key === 'Enter' && (!singleLine ? !event.shiftKey : true)) {
       event.preventDefault();
       handleSend();
     }
   };
-  const actionBtn = isDarkMode
-    ? 'h-9 rounded-md text-gray-300 transition hover:bg-white/10 hover:text-white disabled:opacity-50'
-    : 'h-9 rounded-md text-slate-600 transition hover:bg-slate-200 hover:text-slate-900 disabled:opacity-50';
+
+  const actionBtn = `inline-flex h-9 items-center justify-center rounded-lg text-muted-foreground ${MOTION_CHIP} hover:bg-muted hover:text-foreground disabled:opacity-50`;
+  const flatActionBtn = `inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-none bg-transparent text-muted-foreground ${MOTION_CHIP} hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50`;
+
+  const renderIconControl = (item, { flat = false } = {}) => {
+    const label = item.title || item.label || item.key;
+    const btnClass = flat
+      ? `${flatActionBtn} ${item.className || ''}`.trim()
+      : `${actionBtn} ${item.className || 'w-9 text-base'}`.trim();
+    return (
+      <HoverTooltip key={item.key} label={label} placement="top" disabled={disabled || item.disabled}>
+        <button
+          type="button"
+          disabled={disabled || item.disabled}
+          onClick={item.onClick}
+          className={btnClass}
+          aria-label={label}
+        >
+          {item.content}
+        </button>
+      </HoverTooltip>
+    );
+  };
+
+  const isMentionMenuOpen = showMentionMenu && safeMentionItems.length > 0;
+  const inputA11yProps = {
+    'aria-label': inputAriaLabel,
+    maxLength: CHAT_MESSAGE_MAX_LENGTH,
+    role: safeMentionItems.length ? 'combobox' : undefined,
+    'aria-autocomplete': safeMentionItems.length ? 'list' : undefined,
+    'aria-expanded': safeMentionItems.length ? isMentionMenuOpen : undefined,
+    'aria-controls': isMentionMenuOpen ? mentionListId : undefined,
+    'aria-activedescendant':
+      isMentionMenuOpen && activeMentionIndex >= 0
+        ? mentionOptionId(activeMentionIndex)
+        : undefined,
+  };
 
   return (
     <div className={wrapperClassName ?? defaultWrapper}>
@@ -273,178 +392,204 @@ function UnifiedChatComposer({
       {richToolbar && (
         <div className={`mb-2 flex flex-wrap items-center gap-0.5 pb-2 ${richToolbarDivider}`}>
           {[
-            { k: 'bold', Icon: Bold, title: 'Đậm' },
-            { k: 'italic', Icon: Italic, title: 'Nghiêng' },
-            { k: 'link', Icon: Link2, title: 'Liên kết' },
-            { k: 'mention', Icon: AtSign, title: 'Nhắc tên' },
-            { k: 'code', Icon: Code, title: 'Mã' },
+            { k: 'bold', Icon: Bold, title: t('chat.toolbarBold') },
+            { k: 'italic', Icon: Italic, title: t('chat.toolbarItalic') },
+            { k: 'link', Icon: Link2, title: t('chat.toolbarLink') },
+            { k: 'mention', Icon: AtSign, title: t('chat.toolbarMention') },
+            { k: 'code', Icon: Code, title: t('chat.toolbarCode') },
           ].map(({ k, Icon, title }) => (
-            <button
-              key={k}
-              type="button"
-              disabled={disabled}
-              title={title}
-              ref={k === 'mention' ? mentionButtonRef : undefined}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                syncSelection();
-              }}
-              onClick={() => fmt(k)}
-              className={fmtBtn}
-            >
-              <Icon className="h-4 w-4" strokeWidth={2} />
-            </button>
+            <HoverTooltip key={k} label={title} placement="top" disabled={disabled}>
+              <button
+                type="button"
+                disabled={disabled}
+                ref={k === 'mention' ? mentionButtonRef : undefined}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  syncSelection();
+                }}
+                onClick={() => fmt(k)}
+                className={fmtBtn}
+                aria-label={title}
+              >
+                <Icon className="h-4 w-4" strokeWidth={2} aria-hidden />
+              </button>
+            </HoverTooltip>
           ))}
         </div>
       )}
       <div className={composerInner}>
-        {showMentionMenu && safeMentionItems.length > 0 && (
+        {isMentionMenuOpen && (
           <div
             ref={mentionMenuRef}
-            className={isDarkMode
-              ? 'absolute bottom-[52px] right-0 z-30 w-72 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl'
-              : 'absolute bottom-[52px] right-0 z-30 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl'}
+            className="absolute bottom-[52px] right-0 z-30 w-72 overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
           >
-            <div className={`border-b px-3 py-2 text-xs font-semibold uppercase ${isDarkMode ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
-              Gợi ý thành viên
+            <div className="border-b border-border px-3 py-2 text-xs font-semibold uppercase text-muted-foreground">
+              {t('chat.mentionSuggestions')}
             </div>
-            <div className="max-h-56 overflow-y-auto">
-              {filteredMentionItems.map((item) => (
-                <button
-                  key={String(item.value || item.label)}
-                  type="button"
-                  onClick={() => insertMention(item.label)}
-                  className={isDarkMode
-                    ? 'flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-white transition hover:bg-slate-800/80'
-                    : 'flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-slate-800 transition hover:bg-slate-100'}
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-cyan-500/20 text-sm font-semibold text-cyan-200">
-                    {item.avatar && String(item.avatar).startsWith('http') ? <img src={item.avatar} alt="" className="h-full w-full object-cover" /> : (item.label || '?').slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className={`flex gap-2 ${singleLine || richToolbar ? 'items-center' : 'items-end'}`}>
-        {safePlusItems.length > 0 && (
-          <>
-            <button
-              ref={plusButtonRef}
-              type="button"
-              disabled={disabled}
-              onClick={() => setShowPlusMenu((prev) => !prev)}
-              className={plusBtnClass}
-              title="Thêm tiện ích"
+            <div
+              id={mentionListId}
+              role="listbox"
+              aria-label={t('chat.mentionSuggestions')}
+              className="max-h-56 overflow-y-auto"
             >
-              +
-            </button>
-
-            {showPlusMenu && (
-              <div ref={plusMenuRef} className={plusMenuClass}>
-                {safePlusItems.map((item) => (
+              {filteredMentionItems.length ? (
+                filteredMentionItems.map((item, index) => (
                   <button
-                    key={item.key || item.label}
+                    key={String(item.userId || item.value || item.username || item.label || index)}
+                    id={mentionOptionId(index)}
                     type="button"
-                    disabled={item.disabled}
-                    onClick={() => {
-                      item.onClick?.();
-                      setShowPlusMenu(false);
-                    }}
-                    className={plusMenuRow}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={index === activeMentionIndex}
+                    onMouseEnter={() => setMentionActiveIndex(index)}
+                    onClick={() => insertMention(item.label)}
+                    className={`flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-foreground ${MOTION_CHIP} hover:bg-muted ${
+                      index === activeMentionIndex ? 'bg-muted' : ''
+                    }`}
                   >
-                    <span className="text-base">{item.icon || '•'}</span>
-                    <span className="flex-1">{item.label}</span>
-                    {item.badge && (
-                      <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                        {item.badge}
-                      </span>
-                    )}
+                    <UserAvatar avatar={item.avatar} name={item.label} size="chip" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{item.label}</span>
+                      {item.username ? (
+                        <span className="block truncate text-xs text-muted-foreground">
+                          @{item.username}
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
-                ))}
-              </div>
-            )}
-          </>
+                ))
+              ) : (
+                <div role="presentation" className="px-3 py-3 text-sm text-muted-foreground">
+                  {t('chat.mentionNoMatch')}
+                </div>
+              )}
+            </div>
+          </div>
         )}
-
-
-        {singleLine ? (
-          <input
-            ref={inputRef}
-            type="text"
-            value={value}
-            onChange={(event) => handleInputChange(event.target.value)}
-            onKeyDown={handleInputKeyDown}
-            disabled={disabled}
-            placeholder={placeholder}
-            className={inputClass}
-            autoComplete="off"
-          />
-        ) : (
-          <textarea
-            ref={inputRef}
-            value={value}
-            rows={1}
-            onChange={(event) => handleInputChange(event.target.value)}
-            onKeyDown={handleInputKeyDown}
-            disabled={disabled}
-            placeholder={placeholder}
-            className={textareaClass}
-          />
-        )}
-
-
         <div
-          className={`flex shrink-0 ${
-            showSendButton ? 'flex-col items-end gap-2' : 'items-center'
-          }`}
+          className={
+            rowClassName ??
+            `flex gap-2 ${singleLine || richToolbar || flatInner ? 'items-center' : 'items-end'}`
+          }
         >
-          <div className="flex items-center gap-1">
-            {resolvedActionItems.map((item) => (
+          {safeLeadingItems.length > 0 ? (
+            <div className={`flex shrink-0 items-center ${flatInner ? 'gap-0.5' : 'gap-1'}`}>
+              {safeLeadingItems.map((item) => renderIconControl(item, { flat: flatInner }))}
+            </div>
+          ) : null}
+          {safePlusItems.length > 0 && (
+            <>
+              <HoverTooltip label={t('chat.addUtilities')} placement="top" disabled={disabled}>
+                <button
+                  ref={plusButtonRef}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setShowPlusMenu((prev) => !prev)}
+                  className={plusBtnClass}
+                  aria-label={t('chat.addUtilities')}
+                  aria-expanded={showPlusMenu}
+                >
+                  +
+                </button>
+              </HoverTooltip>
+
+              {showPlusMenu && (
+                <div ref={plusMenuRef} className={plusMenuClass}>
+                  {safePlusItems.map((item) => (
+                    <button
+                      key={item.key || item.label}
+                      type="button"
+                      disabled={item.disabled}
+                      onClick={() => {
+                        item.onClick?.();
+                        setShowPlusMenu(false);
+                      }}
+                      className={plusMenuRow}
+                    >
+                      <span className="text-base" aria-hidden>
+                        {item.icon || '•'}
+                      </span>
+                      <span className="flex-1">{item.label}</span>
+                      {item.badge && (
+                        <span className="rounded-full bg-destructive px-1.5 py-0.5 text-[10px] font-semibold text-destructive-foreground">
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {singleLine ? (
+            <input
+              ref={inputRef}
+              type="text"
+              value={value}
+              onChange={(event) => handleInputChange(event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              onPaste={onPaste}
+              disabled={disabled}
+              placeholder={resolvedPlaceholder}
+              className={inputClass}
+              autoComplete="off"
+              {...inputA11yProps}
+            />
+          ) : (
+            <textarea
+              ref={inputRef}
+              value={value}
+              rows={1}
+              onChange={(event) => handleInputChange(event.target.value)}
+              onKeyDown={handleInputKeyDown}
+              onPaste={onPaste}
+              disabled={disabled}
+              placeholder={resolvedPlaceholder}
+              className={textareaClass}
+              {...inputA11yProps}
+            />
+          )}
+
+          <div
+            className={`flex shrink-0 ${
+              showSendButton ? 'flex-col items-end gap-2' : 'items-center'
+            }`}
+          >
+            <div className={`flex items-center ${flatInner ? 'gap-0.5' : 'gap-1'}`}>
+              {resolvedActionItems.map((item) => renderIconControl(item, { flat: flatInner }))}
+              {showAiToggle && (
+                <HoverTooltip label={t('chat.aiSuggestBeta')} placement="top" disabled={disabled}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onAiToggle?.(!aiEnabled)}
+                    className={`flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold ${MOTION_CHIP} ${
+                      aiEnabled
+                        ? 'bg-primary/20 text-primary ring-1 ring-primary/40'
+                        : 'bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground'
+                    }`}
+                    aria-label={t('chat.aiSuggestBeta')}
+                    aria-pressed={aiEnabled}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden />
+                    AI
+                  </button>
+                </HoverTooltip>
+              )}
+            </div>
+            {showSendButton && (
               <button
-                key={item.key}
                 type="button"
-                disabled={disabled || item.disabled}
-                onClick={item.onClick}
-                className={`${actionBtn} ${item.className || 'w-9 text-base'}`}
-                title={item.title || item.label || item.key}
+                onClick={handleSend}
+                disabled={disabled || sendDisabled}
+                aria-label={resolvedSendLabel}
+                className={`rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground shadow-sm ${MOTION_SEND} hover:bg-primary-hover hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                {item.content}
-              </button>
-            ))}
-            {showAiToggle && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => onAiToggle?.(!aiEnabled)}
-                className={`flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
-                  aiEnabled
-                    ? isDarkMode
-                      ? 'bg-cyan-600/35 text-cyan-50 ring-1 ring-cyan-500/45'
-                      : 'bg-cyan-100 text-cyan-900 ring-1 ring-cyan-400/50'
-                    : isDarkMode
-                      ? 'bg-white/5 text-gray-400 hover:bg-white/10 hover:text-white'
-                      : 'bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-800'
-                }`}
-                title="Gợi ý AI (beta)"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                AI
+                {resolvedSendLabel}
               </button>
             )}
           </div>
-          {showSendButton && (
-            <button
-              type="button"
-              onClick={handleSend}
-              disabled={disabled || sendDisabled}
-              className="rounded-xl bg-gradient-to-r from-cyan-600 to-teal-600 px-5 py-2 text-sm font-semibold text-white shadow-lg shadow-cyan-900/25 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {sendLabel}
-            </button>
-          )}
-        </div>
         </div>
       </div>
     </div>

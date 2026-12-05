@@ -20,6 +20,7 @@ import { BrowserRouter } from 'react-router-dom';
 // Import App component chính - chứa tất cả routes
 // File: ./App.jsx
 import App from './App';
+import FirstLoginOnboardingGate from './components/Auth/FirstLoginOnboardingGate';
 
 // Import global CSS - styles cho toàn bộ app
 // File này có Tailwind directives (@tailwind base/components/utilities)
@@ -31,7 +32,9 @@ import './index.css';
    cho tất cả components con qua Context API
 ======================================== */
 
-import VoiceHubToaster from './components/Shared/VoiceHubToaster';
+import AtriumToaster from './components/Shared/AtriumToaster';
+import MotionProvider from './motion/MotionProvider';
+
 
 // Import AuthProvider để quản lý authentication state
 // File: ./context/AuthContext.jsx
@@ -49,8 +52,14 @@ import { FriendCallSessionProvider } from './context/FriendCallSessionContext';
 // File: ./context/ThemeContext.jsx
 // Cung cấp: theme state, toggleTheme(), theme colors
 import { ThemeProvider } from './context/ThemeContext';
+import AppAmbientBackground from './components/Layout/AppAmbientBackground';
 import { LocaleProvider } from './context/LocaleContext';
 import { WorkspaceProvider } from './context/WorkspaceContext';
+import BootstrapCompanySync from './components/Bootstrap/BootstrapCompanySync';
+import { WorkspaceSuiteProvider } from './context/WorkspaceSuiteContext';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './lib/queryClient';
+import QueryRealtimeSync from './components/Query/QueryRealtimeSync';
 
 /* ========================================
    RENDER ỨNG DỤNG VÀO DOM
@@ -97,6 +106,8 @@ ReactDOM.createRoot(document.getElementById('root')).render(
           - Provide: isDark, colors, toggleTheme()
           - File: ./context/ThemeContext.jsx */}
       <ThemeProvider>
+        <AppAmbientBackground />
+        <div className="relative z-[1] min-h-screen">
         <LocaleProvider>
         {/* AuthProvider: quản lý authentication state
             - Provide: user, token, login(), logout()
@@ -104,29 +115,39 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             - Auto refresh khi reload page
             - File: ./context/AuthContext.jsx */}
         <AuthProvider>
+          <QueryClientProvider client={queryClient}>
           <FriendCallSessionProvider>
             <WorkspaceProvider>
+            <BootstrapCompanySync />
+            <WorkspaceSuiteProvider>
             {/* SocketProvider: quản lý Socket.IO connection
                 - Kết nối đến backend socket server
                 - Cần user từ AuthContext để authenticate
                 - Provide: socket, onlineUsers, emit(), on()
                 - File: ./context/SocketContext.jsx */}
             <SocketProvider>
+              <QueryRealtimeSync />
+              <MotionProvider>
               {/* App component: chứa tất cả routes và pages
                   - File: ./App.jsx
                   - Có thể access tất cả contexts ở trên */}
               <App />
+              <FirstLoginOnboardingGate />
               <FriendCallRealtimeHost />
 
               {/* Toaster: hiển thị toast notifications
                   - Đặt ở đây để dùng được ở mọi nơi
                   - toast.success(), toast.error() ở bất kỳ component nào */}
-              <VoiceHubToaster />
+              <AtriumToaster />
+              </MotionProvider>
             </SocketProvider>
+            </WorkspaceSuiteProvider>
             </WorkspaceProvider>
           </FriendCallSessionProvider>
+          </QueryClientProvider>
         </AuthProvider>
         </LocaleProvider>
+        </div>
       </ThemeProvider>
     </BrowserRouter>
   </React.StrictMode>
@@ -141,7 +162,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       - ThemeProvider khởi tạo → load theme từ localStorage
       - AuthProvider khởi tạo → check token, auto login nếu có
       - SocketProvider khởi tạo → connect socket nếu đã login
-      - App render → lazy load HomePage
+      - App render → lazy load LoginPage (route /)
       - Toaster ready → sẵn sàng hiển thị notifications
    
    4. User tương tác:

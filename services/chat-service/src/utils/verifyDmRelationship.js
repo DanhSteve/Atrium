@@ -1,34 +1,103 @@
 const axios = require('axios');
+const { getRedisClient } = require('@enterprise/shared');
+const { buildTrustedGatewayHeaders } = require('@enterprise/shared/middleware/gatewayTrust');
 
-const FRIEND_SERVICE_URL = (process.env.FRIEND_SERVICE_URL || 'http://friend-service:3014').replace(
-  /\/+$/,
-  ''
-);
+const FRIEND_SERVICE_URL = String(process.env.FRIEND_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!FRIEND_SERVICE_URL) throw new Error('Thiếu biến môi trường: FRIEND_SERVICE_URL');
+
+function relationshipCacheKey(senderId, peerId) {
+  const a = String(senderId || '').trim();
+  const b = String(peerId || '').trim();
+  return `dm:rel:v1:${a}:${b}`;
+}
+
+function isLazyEnsureEnabled() {
+  /** Default false after friend graph → derived org roster (ensure-accepted is no-op). */
+  return String(process.env.DM_LAZY_ENSURE_FRIENDSHIP || 'false').toLowerCase() === 'true';
+}
+
+async function clearRelationshipCache(senderId, peerId) {
+  const redis = getRedisClient();
+  if (!redis) return;
+  const a = String(senderId || '').trim();
+  const b = String(peerId || '').trim();
+  if (!a || !b) return;
+  try {
+    await redis.del(relationshipCacheKey(a, b), relationshipCacheKey(b, a));
+  } catch {
+    /* ignore */
+  }
+}
+
+function throwFromRelationshipStatus(rel, peerId) {
+  const st = rel?.status || 'none';
+
+  if (st === 'accepted') {
+    return rel;
+  }
+
+  const err = new Error('Can only message accepted friends');
+  err.statusCode = 403;
+  err.code = 'dm_not_friends';
+  void peerId;
+  throw err;
+}
 
 /**
- * Chỉ cho phép gửi DM khi quan hệ accepted (friend-service).
- * @throws {{ statusCode, code, message, blockerId? }}
+ * Heal Friendship khi auto-friend lúc xếp phòng bị miss (Directory DM).
  */
-async function assertDmCanSend({ peerId, authorizationHeader }) {
-  const auth = authorizationHeader && String(authorizationHeader).trim();
-  if (!auth || !auth.toLowerCase().startsWith('bearer ')) {
-    const err = new Error('Authentication required');
-    err.statusCode = 401;
-    err.code = 'dm_auth_required';
-    throw err;
-  }
-
+async function tryLazyEnsureFriendship(senderId, peerId) {
+  if (!isLazyEnsureEnabled()) return false;
+  const sid = String(senderId || '').trim();
   const fid = String(peerId || '').trim();
-  if (!fid) {
-    const err = new Error('receiverId is required');
-    err.statusCode = 400;
-    err.code = 'dm_invalid_peer';
-    throw err;
+  const token = String(process.env.GATEWAY_INTERNAL_TOKEN || '').trim();
+  if (!sid || !fid || !token) return false;
+
+  try {
+    const resp = await axios.post(
+      `${FRIEND_SERVICE_URL}/api/friends/internal/ensure-accepted`,
+      { userId: sid, peerUserIds: [fid], source: 'dm_lazy_heal' },
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gateway-internal-token': token,
+        },
+        timeout: Number(process.env.DM_LAZY_ENSURE_TIMEOUT_MS || 8000),
+        validateStatus: () => true,
+      }
+    );
+    return resp.status >= 200 && resp.status < 300;
+  } catch {
+    return false;
   }
+}
+
+/**
+ * Headers cho GET relationship (S2S).
+ * Ưu tiên gateway trust khi đã có senderId — tránh 401 dm_auth_required khi forward Bearer.
+ */
+function buildDmRelationshipHeaders({ authorizationHeader, senderId } = {}) {
+  const sid = String(senderId || '').trim();
+  const auth = authorizationHeader && String(authorizationHeader).trim();
+  if (sid) {
+    return buildTrustedGatewayHeaders(sid);
+  }
+  if (auth && auth.toLowerCase().startsWith('bearer ')) {
+    return { Authorization: auth };
+  }
+  const err = new Error('Authentication required');
+  err.statusCode = 401;
+  err.code = 'dm_auth_required';
+  throw err;
+}
+
+async function fetchRelationship({ peerId, authorizationHeader, senderId }) {
+  const fid = String(peerId || '').trim();
+  const headers = buildDmRelationshipHeaders({ authorizationHeader, senderId });
 
   const url = `${FRIEND_SERVICE_URL}/api/friends/${encodeURIComponent(fid)}/relationship`;
   const resp = await axios.get(url, {
-    headers: { Authorization: auth },
+    headers,
     timeout: Number(process.env.FRIEND_RELATIONSHIP_TIMEOUT_MS || 12000),
     validateStatus: () => true,
   });
@@ -47,34 +116,56 @@ async function assertDmCanSend({ peerId, authorizationHeader }) {
     throw err;
   }
 
-  const rel = resp.data?.data;
-  const st = rel?.status || 'none';
+  return resp.data?.data || { status: 'none' };
+}
 
-  if (st === 'accepted') {
-    return rel;
+/**
+ * Chỉ cho phép gửi DM khi quan hệ accepted (derived org roster).
+ * Lazy ensure khi chưa accepted — bù auto-friend miss.
+ * @param {{ peerId: string, authorizationHeader?: string, senderId?: string }} opts
+ * @throws {{ statusCode, code, message }}
+ */
+async function assertDmCanSend({ peerId, authorizationHeader, senderId }) {
+  if (String(process.env.DM_REQUIRE_FRIENDSHIP || 'true').toLowerCase() === 'false') {
+    return { status: 'accepted', skipped: true };
   }
 
-  if (st === 'blocked') {
-    const err = new Error('Cannot send message to this user');
-    err.statusCode = 403;
-    err.code = 'dm_blocked';
-    err.blockerId = rel?.blockerId ? String(rel.blockerId) : null;
+  const fid = String(peerId || '').trim();
+  const sid = String(senderId || '').trim();
+  if (!fid) {
+    const err = new Error('receiverId is required');
+    err.statusCode = 400;
+    err.code = 'dm_invalid_peer';
     throw err;
   }
 
-  const err = new Error('Can only message accepted friends');
-  err.statusCode = 403;
-  err.code = 'dm_not_friends';
-  throw err;
+  let rel = await fetchRelationship({ peerId: fid, authorizationHeader, senderId: sid });
+
+  if (sid && rel.status !== 'accepted') {
+    const healed = await tryLazyEnsureFriendship(sid, fid);
+    if (healed) {
+      await clearRelationshipCache(sid, fid);
+      rel = await fetchRelationship({ peerId: fid, authorizationHeader, senderId: sid });
+    }
+  }
+
+  return throwFromRelationshipStatus(rel, fid);
 }
 
 function dmErrorToJson(err) {
+  const code = err.code || 'dm_forbidden';
   return {
     success: false,
     message: err.message || 'Forbidden',
-    code: err.code || 'dm_forbidden',
-    ...(err.blockerId ? { blockerId: err.blockerId } : {}),
+    code,
+    errorCode: err.errorCode || String(code).toUpperCase(),
   };
 }
 
-module.exports = { assertDmCanSend, dmErrorToJson };
+module.exports = {
+  assertDmCanSend,
+  buildDmRelationshipHeaders,
+  dmErrorToJson,
+  isLazyEnsureEnabled,
+  clearRelationshipCache,
+};

@@ -18,12 +18,27 @@ import toast from 'react-hot-toast';
 // Import authService để call API authentication
 // File: ../services/authService.js - chứa login(), register(), logout()
 import authService from '../services/authService';
+import { restoreAuthSession, restoreAuthSessionAfterLogin } from '../services/authSessionRestore';
 
 // Import userService để update user status
 import userService from '../services/userService';
-import { getToken, setToken, removeToken } from '../utils/tokenStorage';
-import { isAutoLogoutDisabled } from '../utils/devAuth';
-
+import {
+  getToken,
+  setToken,
+  removeToken,
+  onTokenChange,
+  getResolvedBearerToken,
+} from '../utils/tokenStorage';
+import { resolveApiErrorMessage, extractApiErrorMeta } from '../utils/resolveApiErrorMessage';
+import { resolveApiBaseUrl } from '../utils/browserOrigin';
+import { applyUiRoleOverlay, clearStoredUiRole } from '../utils/uiRoleUtils';
+import { useAppStrings } from '../locales/appStrings';
+import { notifyWorkspaceClearedOnLogout } from './WorkspaceContext';
+import {
+  hasCompletedProfileOnboarding,
+  rememberProfileOnboardingFromHydratedUser,
+  resolveAuthUserId,
+} from '../utils/profileOnboardingCache';
 /* ========================================
    CONTEXT: đối tượng React Context được tạo trong ./auth-context.js (tách file để HMR ổn định).
 ======================================== */
@@ -63,15 +78,23 @@ export { useAuth };
    - children: các component con (App, Toaster, etc.)
 ======================================== */
 function AuthProvider({ children }) {
+  const { t } = useAppStrings();
   /* ----- STATE MANAGEMENT ----- */
   
   // State lưu thông tin user hiện tại
   // Default: null (Guest role - chưa đăng nhập)
   // Khi login thành công → setUser(userData từ API)
   const [user, setUser] = useState(null);
+  /** JWT đồng bộ state — React Query `enabled` phải phản ứng khi token đổi (getToken() một mình không re-render). */
+  const [accessToken, setAccessToken] = useState(() => getToken());
   
   // State loading: true khi đang check auth lần đầu (reload) — tránh ProtectedRoute redirect oan
   const [loading, setLoading] = useState(true);
+  /**
+   * true khi user đang giữ là hồ sơ đã hydrate (reload) hoặc đã biết tài khoản từng hoàn thiện.
+   * Payload login thiếu field hồ sơ — gate không được xét cho đến khi cờ này bật.
+   */
+  const [profileSessionReady, setProfileSessionReady] = useState(false);
 
   /* ========================================
      useEffect: CHECK AUTH KHI APP KHỞI ĐỘNG
@@ -85,34 +108,33 @@ function AuthProvider({ children }) {
     const checkAuth = async () => {
       setLoading(true);
       try {
-        // Lấy token từ localStorage (được lưu khi login)
-        const token = getToken();
-        
-        // Nếu có token → nghĩa là user đã login trước đó
-        if (token) {
-          // Gọi API để lấy thông tin user hiện tại
-          // authService.getCurrentUser() → GET /api/auth/me
-          const userData = await authService.getCurrentUser();
-          
-          // Set user data vào state
-          setUser(userData?.data || userData);
+        const { user: restored } = await restoreAuthSession();
+        if (restored) {
+          rememberProfileOnboardingFromHydratedUser(restored);
+          setUser(applyUiRoleOverlay(restored));
+          setAccessToken(getToken());
         }
       } catch (error) {
         // Chỉ xóa token khi server xác nhận 401 — lỗi mạng/503 không được logout oan
         console.error('Auth check failed:', error);
         const st = error?.response?.status ?? error?.status;
-        if (st === 401 && !isAutoLogoutDisabled()) {
+        if (st === 401) {
           removeToken();
         }
       } finally {
+        setAccessToken(getToken());
         // Dù thành công hay thất bại cũng set loading = false
         setLoading(false);
+        setProfileSessionReady(true);
       }
     };
 
     // Chạy checkAuth khi app khởi động
     checkAuth();
   }, []); // Empty deps → chỉ chạy 1 lần khi mount
+
+  /** Đồng bộ accessToken khi apiClient/axios xóa JWT (401) mà không qua logout(). */
+  useEffect(() => onTokenChange(() => setAccessToken(getToken())), []);
 
   /* ========================================
      LOGIN FUNCTION
@@ -146,29 +168,44 @@ function AuthProvider({ children }) {
       // Lưu token vào localStorage để persist login
       // Token này sẽ được gửi kèm mọi API request
       setToken(token);
+      setAccessToken(token);
 
-      // Cập nhật user state: ưu tiên profile từ user-service (displayName/avatar)
+      // Xóa cache user trước — tránh CHỨC DANH / org role dính tài khoản cũ
       try {
-        const me = await authService.getCurrentUser();
-        setUser(me?.data || me);
-      } catch (e) {
-        setUser(userData);
+        const { queryClient } = await import('../lib/queryClient');
+        queryClient.clear();
+      } catch {
+        /* ignore */
       }
-      
-      // Hiển thị toast notification thành công
-      toast.success('Đăng nhập thành công!');
-      
-      // Return true để component biết login OK
-      return true;
+      notifyWorkspaceClearedOnLogout();
+
+      // Set user ngay — không chặn nút login chờ bootstrap/me (tránh kẹt "Đang đăng nhập…").
+      // Tài khoản đã hoàn thiện: bỏ qua gate hồ sơ, không chờ /users/me để quyết modal.
+      const alreadyCompletedProfile = hasCompletedProfileOnboarding(resolveAuthUserId(userData));
+      setProfileSessionReady(alreadyCompletedProfile);
+      setUser(applyUiRoleOverlay(userData));
+      toast.success(t('authSession.loginSuccess'));
+
+      void restoreAuthSessionAfterLogin(userData)
+        .then((merged) => {
+          rememberProfileOnboardingFromHydratedUser(merged);
+          setUser(applyUiRoleOverlay(merged));
+          setProfileSessionReady(true);
+        })
+        .catch(() => {
+          /* giữ userData từ login; cho gate xét nếu chưa có cờ hoàn thiện */
+          setProfileSessionReady(true);
+        });
+
+      return { ok: true };
     } catch (error) {
       // Nếu có lỗi (sai password, user không tồn tại, etc.)
       // Hiển thị error message từ API hoặc message mặc định
-      toast.error(error.message || 'Đăng nhập thất bại');
-      
-      // Return false để component biết login failed
-      return false;
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('authSession.loginFailed') }));
+      const meta = extractApiErrorMeta(error);
+      return { ok: false, errorCode: meta.errorCode || '' };
     }
-  }, []); // Empty deps vì không phụ thuộc state/props nào
+  }, [t]);
 
   /* ========================================
      REGISTER FUNCTION
@@ -194,10 +231,11 @@ function AuthProvider({ children }) {
         lastName: userData.lastName,
         email: userData.email,
         hasPassword: !!userData.password,
+        hasDateOfBirth: !!userData.dateOfBirth,
       });
       
       // Log API endpoint để debug
-      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
+      const API_URL = resolveApiBaseUrl();
       console.log('[AuthContext] API Base URL:', API_URL);
       console.log('[AuthContext] Register endpoint:', `${API_URL}/auth/register`);
       
@@ -216,7 +254,7 @@ function AuthProvider({ children }) {
       // Kiểm tra response structure
       if (!response) {
         console.error('[AuthContext] ❌ Response is null or undefined');
-        toast.error('Không nhận được phản hồi từ server');
+        toast.error(t('authSession.noServerResponse'));
         return false;
       }
       
@@ -230,28 +268,15 @@ function AuthProvider({ children }) {
       
       // Kiểm tra success flag - hiển thị thông báo NGAY LẬP TỨC
       if (response.success === false) {
-        const errorMessage = response.message || response.data?.message || 'Đăng ký thất bại';
+        const errorMessage = response.message || response.data?.message || t('authSession.registerFailed');
         console.error('[AuthContext] ❌ Registration failed:', errorMessage);
         toast.error(errorMessage);
         return false;
       }
       
-      // Hiển thị thông báo NGAY LẬP TỨC dựa trên response
-      // Nếu email được gửi thành công → báo thành công ngay
+      // Hiển thị toast đăng ký — mail xác thực chỉ gửi khi user bấm gửi lại
       if (response.success === true) {
-        if (response.data?.emailScheduled === true) {
-          // Email đã được lên lịch gửi thành công
-          toast.success('✅ Đăng ký thành công! Email xác thực đã được gửi thành công. Vui lòng kiểm tra hộp thư của bạn.');
-          console.log('[AuthContext] ✅ Email verification scheduled successfully');
-        } else if (response.data?.emailScheduled === false) {
-          // Email service chưa được cấu hình
-          toast.success(response.message || '✅ Đăng ký thành công! Email service chưa được cấu hình.');
-          console.log('[AuthContext] Registration successful, email service not configured');
-        } else {
-          // Trường hợp khác - vẫn báo thành công
-          toast.success(response.message || '✅ Đăng ký thành công!');
-          console.log('[AuthContext] Registration successful');
-        }
+        toast.success(response.message || t('authSession.registerSuccess'));
       }
       
       return true;
@@ -270,15 +295,15 @@ function AuthProvider({ children }) {
       // Xử lý timeout - request vượt quá 60 giây
       if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout')) {
         const duration = Date.now() - startTime;
-        const API_URL = import.meta.env.VITE_API_URL || '/api';
-        const message = `Yêu cầu quá thời gian chờ (60s). Backend không phản hồi.\n\nVui lòng kiểm tra:\n1. API Gateway có đang chạy tại ${API_URL}?\n2. Auth Service có đang chạy không?\n3. Kiểm tra logs backend để xem có lỗi không`;
+        const API_URL = resolveApiBaseUrl();
+        const message = t('authSession.registerTimeout', { url: API_URL });
         toast.error(message, { duration: 7000 });
         console.error('[AuthContext] ❌ Request timeout - backend may be slow or unresponsive');
         console.error('[AuthContext] Request took:', duration, 'ms before timeout');
         console.error('[AuthContext] API URL:', API_URL);
         console.error('[AuthContext] Endpoint:', `${API_URL}/auth/register`);
         console.error('[AuthContext] 💡 Hướng dẫn debug:');
-        console.error('   1. Kiểm tra API Gateway có chạy: curl http://localhost:3000/health');
+        console.error('   1. Kiểm tra API Gateway (atrium_api-gateway) đang chạy');
         console.error('   2. Kiểm tra Auth Service có chạy: curl http://localhost:3001/health');
         console.error('   3. Xem logs của API Gateway và Auth Service');
         return false;
@@ -287,7 +312,7 @@ function AuthProvider({ children }) {
       // Xử lý empty response - server không trả về response
       // Thường xảy ra khi backend crash hoặc không chạy
       if (error?.code === 'ERR_EMPTY_RESPONSE' || error?.message?.includes('EMPTY_RESPONSE')) {
-        const message = 'Server không phản hồi. Vui lòng kiểm tra:\n- Backend service có đang chạy không\n- API Gateway có hoạt động không\n- Kết nối mạng có ổn định không';
+        const message = t('authSession.serverNoResponseDetail');
         toast.error(message, { duration: 5000 });
         console.error('[AuthContext] ❌ Empty response - backend may be down or crashed');
         console.error('[AuthContext] Error occurred after waiting:', Date.now() - startTime, 'ms');
@@ -296,16 +321,14 @@ function AuthProvider({ children }) {
 
       // Xử lý network error
       if (error?.code === 'ERR_NETWORK' || error?.message?.includes('Network Error')) {
-        toast.error('Lỗi kết nối mạng. Vui lòng kiểm tra kết nối và thử lại.');
+        toast.error(t('api.networkError'));
         return false;
       }
       
-      // Hiển thị error message từ server hoặc default
-      const errorMessage = error?.message || error?.data?.message || 'Đăng ký thất bại';
-      toast.error(errorMessage);
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('authSession.registerFailed') }));
       return false;
     }
-  }, []);
+  }, [t]);
 
   /* ========================================
      LOGOUT FUNCTION
@@ -318,7 +341,8 @@ function AuthProvider({ children }) {
      4. Set user = null
      5. Socket sẽ disconnect (ở SocketContext)
   ======================================== */
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (options = {}) => {
+    const silent = Boolean(options?.silent);
     try {
       // Update status to 'offline' trước khi logout
       try {
@@ -333,21 +357,40 @@ function AuthProvider({ children }) {
       await authService.logout();
       
       removeToken();
+      setAccessToken(null);
+      setProfileSessionReady(false);
       
       // Set user = null → app sẽ redirect về login
       setUser(null);
-      
-      // Show logout notification
-      toast.success('Đăng xuất thành công!');
+      clearStoredUiRole();
+      notifyWorkspaceClearedOnLogout();
+      try {
+        const { queryClient } = await import('../lib/queryClient');
+        queryClient.clear();
+      } catch {
+        /* ignore */
+      }
+      if (!silent) toast.success(t('authSession.logoutSuccess'));
     } catch (error) {
       // Nếu API lỗi vẫn logout local
       console.error('Logout error:', error);
       
       // Force logout: xóa token và user dù API fail
       removeToken();
+      setAccessToken(null);
+      setProfileSessionReady(false);
       setUser(null);
+      clearStoredUiRole();
+      notifyWorkspaceClearedOnLogout();
+      try {
+        const { queryClient } = await import('../lib/queryClient');
+        queryClient.clear();
+      } catch {
+        /* ignore */
+      }
+      if (!silent) toast.success(t('authSession.logoutSuccess'));
     }
-  }, []);
+  }, [t]);
 
   /* ========================================
      UPDATE USER FUNCTION
@@ -376,14 +419,14 @@ function AuthProvider({ children }) {
   ======================================== */
   const value = {
     user,              // User hiện tại: { id, name, email, avatar }
+    accessToken,       // JWT hiện tại (state) — dùng cho React Query enabled
     loading,           // Loading state: true/false
+    profileSessionReady, // Hồ sơ đã hydrate, hoặc đã biết tài khoản từng hoàn thiện
     login,             // Function: login(email, password)
     register,          // Function: register(userData)
     logout,            // Function: logout()
     updateUser,        // Function: updateUser(userData)
-    isAuthenticated: !!user,  // Boolean: true nếu có user (đã login)
-                              // !! convert object → boolean
-                              // null → false, object → true
+    isAuthenticated: Boolean(user && getResolvedBearerToken()),
   };
 
   /* ========================================
@@ -394,7 +437,7 @@ function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-// AuthContext: re-export từ ./auth-context.js (override cục bộ trong LandingDemoAuth)
+// AuthContext: re-export từ ./auth-context.js
 export { AuthProvider, AuthContext };
 
 /* ========================================

@@ -1,4 +1,4 @@
-const { mongoose } = require('/shared/config/mongo');
+const { mongoose } = require('@enterprise/shared/config/mongo');
 
 const departmentSchema = new mongoose.Schema(
   {
@@ -34,6 +34,7 @@ const departmentSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
     }],
+    isActive: { type: Boolean, default: true },
   },
   {
     timestamps: true,

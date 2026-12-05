@@ -1,8 +1,11 @@
 const express = require('express');
-const { createCorsMiddleware } = require('/shared/middleware/corsPolicy');
+const { createCorsMiddleware } = require('@enterprise/shared/middleware/corsPolicy');
 const gatewayUserMiddleware = require('./middlewares/gatewayUser');
-const { mongoose } = require('/shared/config/mongo');
+const errorHandler = require('./middlewares/errorHandler');
+const { mongoose } = require('@enterprise/shared/config/mongo');
 require('./models/CallSession');
+require('./models/VoiceRoomLobby');
+require('./models/VoiceRoomJoinRequest');
 
 const app = express();
 
@@ -27,8 +30,11 @@ app.get('/health', (req, res) => {
 
 // Meeting routes
 const meetingRoutes = require('./routes/meeting.routes');
+const voiceRoutes = require('./routes/voice.routes');
 app.use('/api/meetings', meetingRoutes);
-app.use('/api/voice', meetingRoutes); // Alias
+app.use('/api/voice', voiceRoutes);
+
+app.use(errorHandler);
 
 module.exports = app;
 

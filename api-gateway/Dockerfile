@@ -1,24 +1,50 @@
-# 1️⃣ Base image
-FROM node:20-alpine
+# Build context: repo root
+#   docker build -f api-gateway/Dockerfile -t atrium-api-gateway:latest .
+# Stage cuối (runtime) là image CI publish: không npm CLI, không devDependency.
+# Stage dev giữ npm để Compose chạy npm ci / npm run dev (target: dev).
 
-# 2️⃣ Set working dir
+FROM node:20-alpine AS build
+
 WORKDIR /app
 
 ENV npm_config_fetch_retries=10 \
     npm_config_fetch_retry_mintimeout=20000 \
     npm_config_fetch_retry_maxtimeout=120000
 
-# 3️⃣ Copy dependency files
-COPY package*.json ./
+# Bản vá HIGH/CRITICAL của Alpine mà tag node:20-alpine chưa kéo theo.
+RUN apk upgrade --no-cache
 
-# 4️⃣ Cài dependencies (và nodemon để dev mode dùng được)
-RUN npm install && npm install -g nodemon
+# 3️⃣ Copy dependency files (build context = repo root)
+COPY api-gateway/package*.json ./
+RUN npm ci --omit=dev --ignore-scripts
 
-# 5️⃣ Copy toàn bộ code
-COPY . .
+COPY shared /shared
+RUN cd /shared && npm ci --omit=dev --ignore-scripts
+COPY api-gateway/docker-entrypoint.sh /usr/local/bin/api-gateway-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/api-gateway-entrypoint.sh && \
+    chmod +x /usr/local/bin/api-gateway-entrypoint.sh
 
-# 6️⃣ Mở cổng app
+# OpenAPI: commit sẵn api-gateway/src/swagger/openapi.bundle.json
+COPY api-gateway/ .
+RUN node /shared/postinstall-link.cjs
+
+FROM build AS dev
+
+FROM node:20-alpine AS runtime
+
+WORKDIR /app
+
+# npm CLI trong base image kéo theo pacote/sigstore/tar — Trivy HIGH/CRITICAL.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm \
+           /usr/local/lib/node_modules/corepack \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+
+COPY --from=build /app /app
+COPY --from=build /shared /shared
+COPY --from=build /usr/local/bin/api-gateway-entrypoint.sh /usr/local/bin/api-gateway-entrypoint.sh
+
 EXPOSE 3000
 
-# 7️⃣ Default command (dùng cho production)
+ENTRYPOINT ["/usr/local/bin/api-gateway-entrypoint.sh"]
 CMD ["node", "src/server.js"]

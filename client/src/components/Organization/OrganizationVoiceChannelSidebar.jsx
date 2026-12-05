@@ -10,9 +10,9 @@ import { channelNameToDisplaySlug } from '../../utils/orgEntityDisplay';
 import {
   senderAvatarUrl,
   senderDisplayName,
-  senderInitials,
-  userInitialsFromProfile,
+  senderUserId,
 } from '../../utils/orgChatSender';
+import UserAvatar from '../Shared/UserAvatar';
 
 function formatMessageTime(isoDate, locale) {
   if (!isoDate) return '';
@@ -82,8 +82,8 @@ export default function OrganizationVoiceChannelSidebar({
   }, [sortedMessages.length, scrollToLatest]);
 
   const shell = isDarkMode
-    ? 'flex h-full min-h-0 flex-col bg-[#1e1f22] text-[#dcddde]'
-    : 'flex h-full min-h-0 flex-col bg-slate-50 text-slate-800';
+    ? 'flex h-full min-h-0 flex-col bg-[#111827] text-foreground'
+    : 'flex h-full min-h-0 flex-col bg-surface text-foreground';
 
   return (
     <aside className={shell}>
@@ -93,12 +93,8 @@ export default function OrganizationVoiceChannelSidebar({
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <MessageSquare className="h-4 w-4 shrink-0 text-[#b5bac1]" aria-hidden />
-          <span
-            className={`min-w-0 truncate text-sm font-semibold ${
-              isDarkMode ? 'text-white' : 'text-slate-900'
-            }`}
-          >
+          <MessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground">
             {displayChannelName}
           </span>
         </div>
@@ -167,9 +163,6 @@ export default function OrganizationVoiceChannelSidebar({
                 t('orgPanel.member')
               );
               const avatarUrl = senderAvatarUrl(message, isMine, currentUser);
-              const avatarInitials = isMine
-                ? userInitialsFromProfile(currentUser)
-                : senderInitials(message);
               const roleCapsule = isMine
                 ? t('orgPanel.roleYouCaps')
                 : type === 'system'
@@ -181,18 +174,15 @@ export default function OrganizationVoiceChannelSidebar({
               return (
                 <Fragment key={mid}>
                   <div className="flex w-full items-start justify-start gap-2">
-                    <div
-                      className="mt-0.5 flex h-8 w-8 shrink-0 overflow-hidden rounded-lg bg-gradient-to-br from-violet-600/80 to-fuchsia-700/80 text-[10px] font-bold text-white shadow-inner"
+                    <UserAvatar
+                      avatar={avatarUrl}
+                      userId={senderUserId(message, isMine, currentUser)}
+                      name={displayName}
+                      size="sm"
+                      className="mt-0.5"
                       title={displayName}
-                    >
-                      {avatarUrl && String(avatarUrl).startsWith('http') ? (
-                        <img src={avatarUrl} alt="" className="h-full w-full object-cover" />
-                      ) : (
-                        <span className="flex h-full w-full items-center justify-center">
-                          {avatarInitials}
-                        </span>
-                      )}
-                    </div>
+                      ringClassName="shadow-inner"
+                    />
                     <div className="min-w-0 max-w-full flex-1">
                       <div className="mb-1 flex flex-wrap items-center gap-1.5 justify-start">
                         <span

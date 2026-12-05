@@ -1,0 +1,685 @@
+# CI — Continuous Integration (Atrium)
+# Mọi push / PR: Lint + Test + Scan + Build verify đều chạy (không skip theo path).
+# main push: cùng các bước verify, rồi Publish + Manifest (không build verify lần hai).
+# Không dual CI / không release.yml — publish chỉ trên main trong workflow này.
+# CD không rebuild (xem cd.yml); CD chỉ lắng nghe CI trên main.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    # Mọi feature branch + main — push NhatHuy cũng chạy CI (verify, không publish).
+    branches:
+      - "**"
+    tags-ignore:
+      - "**"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "On main: publish images + release manifest"
+        type: boolean
+        default: false
+
+concurrency:
+  # Cùng nhánh: PR synchronize + push dùng chung group (tránh 2 run song song).
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  packages: write
+  pull-requests: read
+  security-events: write
+  actions: read
+
+jobs:
+  changes:
+    name: CI meta
+    runs-on: ubuntu-latest
+    outputs:
+      is_main_publish: ${{ steps.meta.outputs.is_main_publish }}
+    steps:
+      - id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PUBLISH_INPUT: ${{ github.event.inputs.publish || 'false' }}
+        run: |
+          set -euo pipefail
+          IS_MAIN_PUBLISH=false
+          if [[ "${EVENT}" == "push" && "${REF}" == "refs/heads/main" ]]; then
+            IS_MAIN_PUBLISH=true
+          elif [[ "${EVENT}" == "workflow_dispatch" && "${PUBLISH_INPUT}" == "true" && "${REF}" == "refs/heads/main" ]]; then
+            IS_MAIN_PUBLISH=true
+          fi
+          echo "is_main_publish=${IS_MAIN_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "is_main_publish=${IS_MAIN_PUBLISH}"
+
+  # ── Scan ──────────────────────────────────────────────
+  scan:
+    name: "Scan — secrets + fs + env"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Security env (ci profile)
+        run: |
+          set -euo pipefail
+          fail=0
+          for f in .env services/role-permission-service/.env; do
+            if [[ -f "$f" ]] && grep -qE '^RBAC_TEST_UNLOCK=true' "$f"; then
+              echo "[FAIL] $f: RBAC_TEST_UNLOCK=true"
+              fail=1
+            fi
+          done
+          if [[ "${NODE_ENV:-}" == "production" && "${RBAC_TEST_UNLOCK:-}" == "true" ]]; then
+            echo "[FAIL] NODE_ENV=production with RBAC_TEST_UNLOCK=true"
+            fail=1
+          fi
+          if [[ -f .env ]] && grep -qE 'change-me|your-secret-key' .env; then
+            echo "[WARN] .env contains dev placeholder secrets"
+          fi
+          if [[ "$fail" -ne 0 ]]; then
+            echo "Security env check failed."
+            exit 1
+          fi
+          echo "Security env check passed."
+
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # v0.28.0 pulls setup-trivy@v0.2.1 (tag yanked after supply-chain incident).
+      # v0.36.0 pins setup-trivy by SHA.
+      # 429/5xx thì Trivy thử registry kế tiếp. Không dùng một registry: ECR Public
+      # đang TOOMANYREQUESTS (Data limit exceeded), GHCR cũng vậy. mirror.gcr.io
+      # không đứng đầu vì HTTP 404 không được tính là lỗi tạm và cắt chuỗi fallback.
+      - name: Trivy filesystem
+        id: trivy_fs
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db,public.ecr.aws/aquasecurity/trivy-db
+          TRIVY_JAVA_DB_REPOSITORY: aquasec/trivy-java-db,ghcr.io/aquasecurity/trivy-java-db,public.ecr.aws/aquasecurity/trivy-java-db
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+          skip-dirs: node_modules,.git,client/dist,devops/nginx/logs,.grapuco
+      # Cache của action đã restore DB. Khi mọi registry từ chối tải bản mới,
+      # quét bằng DB đó. exit-code 1 vẫn đỏ nếu có lỗ hổng HIGH/CRITICAL.
+      - name: Trivy filesystem (cached DB)
+        if: steps.trivy_fs.outcome == 'failure'
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_SKIP_DB_UPDATE: "true"
+          TRIVY_SKIP_JAVA_DB_UPDATE: "true"
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+          skip-dirs: node_modules,.git,client/dist,devops/nginx/logs,.grapuco
+
+  # ── Lint ──────────────────────────────────────────────
+  lint-client:
+    name: "Lint — client"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - working-directory: client
+        run: npm ci
+      - name: ESLint
+        working-directory: client
+        run: npm run lint
+      - name: Locale parity
+        working-directory: client
+        run: npm run check:locale
+      - name: Vite build
+        working-directory: client
+        env:
+          # Compile smoke only — runtime SPA image uses split-host ARG (RULE-02).
+          VITE_API_URL: /api
+        run: npm run build
+
+  # ── Test ──────────────────────────────────────────────
+  test-shared:
+    name: "Test — shared"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: shared/package-lock.json
+      - working-directory: shared
+        run: npm ci --ignore-scripts
+      - name: Unit tests
+        run: |
+          if compgen -G "shared/tests/*.test.js" > /dev/null; then
+            node --test shared/tests/*.test.js
+          else
+            echo "No shared/tests/*.test.js — skip"
+          fi
+
+  test-api-gateway:
+    name: "Test — api-gateway"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            api-gateway/package-lock.json
+            shared/package-lock.json
+      - run: |
+          (cd shared && npm ci --ignore-scripts)
+          (cd api-gateway && npm ci --ignore-scripts)
+          (cd api-gateway && node ../shared/postinstall-link.cjs)
+      - working-directory: api-gateway
+        run: |
+          if compgen -G "tests/*.test.js" > /dev/null; then
+            node --test tests/*.test.js
+          fi
+          if compgen -G "src/swagger/*.test.js" > /dev/null; then
+            node --test src/swagger/*.test.js
+          fi
+
+  test-services:
+    name: "Test — services"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - working-directory: shared
+        run: npm ci --ignore-scripts
+      - name: Detect & test service packages
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FORCE_SWARM_APP: "true"
+        run: |
+          set -euo pipefail
+          # RULE-05: only packages under services/ (exclude api-gateway + client SPA).
+          mapfile -t SWARM_APP < <(node -e 'require("./.github/swarm-app-images.json").forEach(x=>{if(x.image!=="api-gateway"&&x.image!=="client")console.log(x.image)})')
+          TARGETS=()
+          if [[ "${FORCE_SWARM_APP}" == "true" ]]; then
+            TARGETS=("${SWARM_APP[@]}")
+          else
+            BEFORE="${BASE_REF:-}"
+            if [[ -z "${BEFORE}" || "${BEFORE}" =~ ^0+$ ]]; then
+              BEFORE="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
+            if [[ -n "${BEFORE}" ]] && git rev-parse --verify "${BEFORE}" >/dev/null 2>&1; then
+              mapfile -t CHANGED < <(git diff --name-only "${BEFORE}"...HEAD -- 'services/' | awk -F/ 'NF>=2 {print $2}' | sort -u)
+            else
+              CHANGED=("${SWARM_APP[@]}")
+            fi
+            for c in "${CHANGED[@]}"; do
+              for s in "${SWARM_APP[@]}"; do
+                [[ "$c" == "$s" ]] && TARGETS+=("$c")
+              done
+            done
+          fi
+          echo "Service targets: ${TARGETS[*]:-none}"
+          for svc in "${TARGETS[@]}"; do
+            dir="services/${svc}"
+            [[ -d "${dir}" && -f "${dir}/package.json" ]] || continue
+            shopt -s nullglob
+            tests=("${dir}/tests"/*.test.js)
+            shopt -u nullglob
+            [[ ${#tests[@]} -eq 0 ]] && { echo "==> skip ${svc}"; continue; }
+            echo "==> test ${svc}"
+            if [[ -f "${dir}/package-lock.json" ]]; then
+              (cd "${dir}" && npm ci --ignore-scripts)
+            else
+              (cd "${dir}" && npm install --ignore-scripts)
+            fi
+            (cd "${dir}" && node ../../shared/postinstall-link.cjs)
+            (cd "${dir}" && node --test tests/*.test.js)
+          done
+
+  # ── Docker matrix (.github/scripts — devops/ không commit) ─
+  resolve-docker-matrix:
+    name: "Docker — resolve matrix"
+    needs: changes
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      has_images: ${{ steps.set.outputs.has_images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Script uses node heredoc — runner may not expose `node` on PATH (exit 127).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - id: set
+        env:
+          IS_MAIN: ${{ needs.changes.outputs.is_main_publish }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          BEFORE: ${{ github.event.before || '' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          EVENT_ARG=pr
+          BASE="${PR_BASE}"
+          if [[ "${IS_MAIN}" == "true" ]]; then
+            EVENT_ARG=push
+            BASE="${BEFORE}"
+            if [[ -z "${BASE}" || "${BASE}" =~ ^0+$ ]]; then
+              BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
+          elif [[ "${EVENT_NAME}" == "push" ]]; then
+            # Feature-branch push: path-filter vs previous commit (giống PR verify).
+            BASE="${BEFORE}"
+            if [[ -z "${BASE}" || "${BASE}" =~ ^0+$ ]]; then
+              BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
+          fi
+          # Path matrix only — không --force-all. Main: bootstrap digest thiếu từ release trước.
+          EXTRA=()
+          if [[ "${IS_MAIN}" == "true" ]]; then
+            mkdir -p prev-manifest
+            PREV_TAG="$(gh release list --limit 20 --json tagName,isDraft \
+              --jq '[.[] | select(.isDraft==false) | .tagName] | map(select(startswith("atrium-R"))) | .[0] // empty' 2>/dev/null || true)"
+            BOOTSTRAP=""
+            if [[ -n "${PREV_TAG}" ]] && gh release download "${PREV_TAG}" --pattern release-manifest.json --dir prev-manifest 2>/dev/null; then
+              BOOTSTRAP="$(node -e '
+                const cat = require("./.github/swarm-app-images.json");
+                const m = JSON.parse(require("fs").readFileSync("prev-manifest/release-manifest.json","utf8"));
+                const miss = cat.filter((r) => !m.services?.[r.image]?.digest).map((r) => r.image);
+                process.stdout.write(miss.join(","));
+              ')"
+            else
+              BOOTSTRAP="$(node -e 'require("./.github/swarm-app-images.json").forEach((r,i,a)=>process.stdout.write(r.image+(i<a.length-1?",":"")))')"
+              echo "No previous atrium-R* manifest — bootstrap all catalog images"
+            fi
+            if [[ -n "${BOOTSTRAP}" ]]; then
+              echo "bootstrap-missing=${BOOTSTRAP}"
+              EXTRA+=(--bootstrap-missing "${BOOTSTRAP}")
+            fi
+          fi
+          ARGS=(--event "${EVENT_ARG}" --head HEAD --github-output)
+          [[ -n "${BASE}" ]] && ARGS+=(--base "${BASE}")
+          ARGS+=("${EXTRA[@]}")
+          bash .github/scripts/resolve-docker-matrix.sh "${ARGS[@]}"
+
+  # ── PR / feature-branch push: build verify (push=false) ─
+  build-docker:
+    name: "Build — ${{ matrix.image }} (no push)"
+    needs: [changes, resolve-docker-matrix]
+    if: >-
+      (
+        github.event_name == 'pull_request' ||
+        (github.event_name == 'push' && needs.changes.outputs.is_main_publish != 'true')
+      ) &&
+      needs.resolve-docker-matrix.outputs.has_images == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve-docker-matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Resolve build-args (RULE-02)
+        id: ba
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          if [[ "${IMAGE}" == "client" ]]; then
+            {
+              echo "args<<EOF"
+              echo "VITE_API_URL=https://api.atrium.io.vn/api"
+              echo "VITE_SOCKET_URL=https://api.atrium.io.vn"
+              echo "VITE_SOCKET_USE_GATEWAY=true"
+              echo "VITE_VOICE_SIGNAL_URL=https://api.atrium.io.vn"
+              echo "VITE_VOICE_SIGNAL_PATH=/voice-socket"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context || '.' }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          tags: atrium-${{ matrix.image }}:ci
+          build-args: ${{ steps.ba.outputs.args }}
+          cache-from: type=gha,scope=ci-${{ matrix.image }}
+          cache-to: type=gha,mode=min,scope=ci-${{ matrix.image }}
+
+  # ── Main only: build once + push (no second verify build) ─
+  publish-docker:
+    name: "Publish — ${{ matrix.image }}"
+    needs: [changes, resolve-docker-matrix, scan, lint-client, test-shared, test-api-gateway, test-services]
+    if: >-
+      always() &&
+      needs.changes.outputs.is_main_publish == 'true' &&
+      needs.resolve-docker-matrix.result == 'success' &&
+      needs.resolve-docker-matrix.outputs.has_images == 'true' &&
+      needs.scan.result == 'success' &&
+      needs.lint-client.result == 'success' &&
+      needs.test-shared.result == 'success' &&
+      needs.test-api-gateway.result == 'success' &&
+      needs.test-services.result == 'success'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve-docker-matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve build-args (RULE-02)
+        id: ba
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          if [[ "${IMAGE}" == "client" ]]; then
+            {
+              echo "args<<EOF"
+              echo "VITE_API_URL=https://api.atrium.io.vn/api"
+              echo "VITE_SOCKET_URL=https://api.atrium.io.vn"
+              echo "VITE_SOCKET_USE_GATEWAY=true"
+              echo "VITE_VOICE_SIGNAL_URL=https://api.atrium.io.vn"
+              echo "VITE_VOICE_SIGNAL_PATH=/voice-socket"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build & push (one shot)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context || '.' }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/atrium/${{ matrix.image }}:${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/atrium/${{ matrix.image }}:latest
+          build-args: ${{ steps.ba.outputs.args }}
+          cache-from: type=gha,scope=ci-${{ matrix.image }}
+          cache-to: type=gha,mode=min,scope=ci-${{ matrix.image }}
+      - name: Resolve digest
+        env:
+          IMAGE: ${{ matrix.image }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          REF="ghcr.io/${OWNER}/atrium/${IMAGE}:${SHA}"
+          DIGEST="$(docker buildx imagetools inspect "${REF}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          if [[ -z "${DIGEST}" || "${DIGEST}" != sha256:* ]]; then
+            DIGEST="$(docker buildx imagetools inspect "${REF}" | awk '/Digest:/ {print $2; exit}')"
+          fi
+          [[ -n "${DIGEST}" && "${DIGEST}" == sha256:* ]] || { echo "Failed digest for ${REF}"; exit 1; }
+          mkdir -p digests
+          printf '%s' "${DIGEST}" > "digests/${IMAGE}.txt"
+          echo "digest=${DIGEST}"
+      - name: Trivy image
+        id: trivy_image
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db,public.ecr.aws/aquasecurity/trivy-db
+          TRIVY_JAVA_DB_REPOSITORY: aquasec/trivy-java-db,ghcr.io/aquasecurity/trivy-java-db,public.ecr.aws/aquasecurity/trivy-java-db
+        with:
+          scan-type: image
+          image-ref: ghcr.io/${{ github.repository_owner }}/atrium/${{ matrix.image }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+      - name: Trivy image (cached DB)
+        if: steps.trivy_image.outcome == 'failure'
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_SKIP_DB_UPDATE: "true"
+          TRIVY_SKIP_JAVA_DB_UPDATE: "true"
+        with:
+          scan-type: image
+          image-ref: ghcr.io/${{ github.repository_owner }}/atrium/${{ matrix.image }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.image }}
+          path: digests/${{ matrix.image }}.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release-manifest:
+    name: "Release — manifest"
+    needs: [changes, resolve-docker-matrix, publish-docker]
+    if: >-
+      always() &&
+      needs.changes.outputs.is_main_publish == 'true' &&
+      (needs.resolve-docker-matrix.result == 'success' || needs.resolve-docker-matrix.result == 'skipped') &&
+      needs.publish-docker.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.gen.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Download built digests
+        if: needs.publish-docker.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests-in
+          merge-multiple: true
+      - name: Build built.json from digests
+        id: built
+        env:
+          PUBLISH_RESULT: ${{ needs.publish-docker.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p digests-in
+          node <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const dir = 'digests-in';
+          const built = {};
+          if (fs.existsSync(dir)) {
+            for (const f of fs.readdirSync(dir)) {
+              if (!f.endsWith('.txt')) continue;
+              const name = f.replace(/\.txt$/, '');
+              built[name] = fs.readFileSync(path.join(dir, f), 'utf8').trim();
+            }
+          }
+          fs.writeFileSync('built.json', JSON.stringify(built, null, 2));
+          console.log('built services:', Object.keys(built).join(', ') || '(none)');
+          NODE
+      - name: Generate manifest
+        id: gen
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          DAY="$(date -u +%Y%m%d)"
+          RELEASE_ID="R${DAY}-${RUN_NUMBER}"
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p prev-manifest
+          PREV_TAG="$(gh release list --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft==false) | .tagName] | map(select(startswith("atrium-R"))) | .[0] // empty' 2>/dev/null || true)"
+          EXTRA=()
+          if [[ -n "${PREV_TAG}" ]]; then
+            echo "Previous release tag: ${PREV_TAG}"
+            if gh release download "${PREV_TAG}" --pattern release-manifest.json --dir prev-manifest 2>/dev/null; then
+              EXTRA+=(--previous prev-manifest/release-manifest.json)
+            fi
+          else
+            echo "No previous atrium-R* release found"
+          fi
+
+          node .github/scripts/generate-release-manifest.mjs \
+            --commit "${SHA}" \
+            --release-id "${RELEASE_ID}" \
+            --owner "${OWNER}" \
+            --built built.json \
+            "${EXTRA[@]}" \
+            --out release-manifest.json
+          # Minimal schema checks without ajv
+          node <<'NODE'
+          const fs = require('fs');
+          const catalog = require('./.github/swarm-app-images.json');
+          const m = JSON.parse(fs.readFileSync('release-manifest.json', 'utf8'));
+          const keys = Object.keys(m.services || {});
+          if (keys.length !== catalog.length) {
+            console.error(`Expected ${catalog.length} services, got ${keys.length}`);
+            process.exit(1);
+          }
+          for (const row of catalog) {
+            const s = m.services[row.image];
+            if (!s?.repository || !s?.tag || !s?.digest?.includes('@sha256:')) {
+              console.error(`Invalid entry for ${row.image}`, s);
+              process.exit(1);
+            }
+          }
+          if (!/^R[0-9]{8}-[0-9]+$/.test(m.releaseId)) {
+            console.error('Bad releaseId', m.releaseId);
+            process.exit(1);
+          }
+          console.log('Manifest OK', m.releaseId, keys.length);
+          NODE
+          {
+            echo "## Release ${RELEASE_ID}"
+            echo ""
+            echo "| Service | Digest |"
+            echo "|---------|--------|"
+            # String concat: backtick trong template literal bị bash/node nuốt và SyntaxError.
+            node <<'NODE'
+          const m = require('./release-manifest.json');
+          for (const name of Object.keys(m.services).sort()) {
+            const digest = String(m.services[name].digest).split('@').pop();
+            console.log('| ' + name + ' | `' + digest + '` |');
+          }
+          NODE
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: release-manifest.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.gen.outputs.release_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="atrium-${RELEASE_ID}"
+          TITLE="Atrium ${RELEASE_ID}"
+          BODY="Immutable release for commit \`${SHA}\`.
+
+          CD promotes this manifest — CD does **not** rebuild images and does **not** run scripts under devops/.
+          "
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-manifest.json --clobber
+          else
+            gh release create "${TAG}" release-manifest.json \
+              --title "${TITLE}" \
+              --notes "${BODY}" \
+              --target "${SHA}"
+          fi
+
+  # ── Gate ──────────────────────────────────────────────
+  ci-gate:
+    name: CI gate
+    needs:
+      - changes
+      - resolve-docker-matrix
+      - scan
+      - lint-client
+      - test-shared
+      - test-api-gateway
+      - test-services
+      - build-docker
+      - publish-docker
+      - release-manifest
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate Lint | Test | Build | Scan | Publish
+        env:
+          IS_MAIN: ${{ needs.changes.outputs.is_main_publish }}
+          HAS_IMAGES: ${{ needs.resolve-docker-matrix.outputs.has_images }}
+        run: |
+          set -euo pipefail
+          check() {
+            local name="$1" result="$2" allow_skip="${3:-false}"
+            echo "$name=$result"
+            if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
+              exit 1
+            fi
+            if [[ "$allow_skip" != "true" && "$result" == "skipped" ]]; then
+              echo "ERROR: $name was skipped"
+              exit 1
+            fi
+          }
+          check scan "${{ needs.scan.result }}"
+          check lint-client "${{ needs.lint-client.result }}"
+          check test-shared "${{ needs.test-shared.result }}"
+          check test-api-gateway "${{ needs.test-api-gateway.result }}"
+          check test-services "${{ needs.test-services.result }}"
+          if [[ "${IS_MAIN}" == "true" ]]; then
+            # Main: build verify luôn skip. Publish/manifest chỉ bắt buộc khi matrix có image.
+            check build-docker "${{ needs.build-docker.result }}" true
+            if [[ "${HAS_IMAGES}" == "true" ]]; then
+              check publish-docker "${{ needs.publish-docker.result }}"
+              check release-manifest "${{ needs.release-manifest.result }}"
+              echo "CI gate PASS (main: Lint | Test | Scan | Publish | Manifest)"
+            else
+              check publish-docker "${{ needs.publish-docker.result }}" true
+              check release-manifest "${{ needs.release-manifest.result }}" true
+              echo "CI gate PASS (main: no docker paths — publish/manifest skipped OK)"
+            fi
+          else
+            # PR/feature: build verify chỉ bắt buộc khi có image trong matrix.
+            if [[ "${HAS_IMAGES}" == "true" ]]; then
+              check build-docker "${{ needs.build-docker.result }}"
+            else
+              check build-docker "${{ needs.build-docker.result }}" true
+            fi
+            echo "CI gate PASS (PR: Lint | Test | Scan | Build verify if matrix)"
+          fi

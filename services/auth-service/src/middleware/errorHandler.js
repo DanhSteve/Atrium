@@ -1,40 +1,29 @@
-const AppError = require('../utils/appError');
+const { buildApiErrorBody } = require('@enterprise/shared/middleware/httpErrorResponse');
+const { toAuthError } = require('../utils/authErrorMap');
 
 module.exports = (err, req, res, next) => {
-  // Bỏ qua lỗi nếu request đã bị abort hoặc response đã được gửi
   if (req.aborted || res.headersSent) {
     return;
   }
 
-  // Xử lý lỗi request aborted
-  if (err.message && (err.message.includes('aborted') || err.message.includes('ECONNRESET'))) {
+  if (err?.message && (err.message.includes('aborted') || err.message.includes('ECONNRESET'))) {
     console.log('Request aborted or connection reset');
     return;
   }
 
-  err.statusCode = err.statusCode || 500;
-  err.status = err.status || 'error';
-
-  if (process.env.NODE_ENV === 'development') {
-    res.status(err.statusCode).json({
-      status: err.status,
-      error: err,
-      message: err.message,
-      stack: err.stack,
-    });
+  const safe = toAuthError(err, 500);
+  const logLine = `[auth-service] ${req.method} ${req.originalUrl?.split('?')[0] || req.path} -> ${safe.statusCode} ${safe.errorCode}`;
+  if (safe.statusCode >= 500) {
+    console.error(logLine, err?.message || err);
   } else {
-    // Production
-    if (err.isOperational) {
-      res.status(err.statusCode).json({
-        status: err.status,
-        message: err.message,
-      });
-    } else {
-      console.error('ERROR 💥', err);
-      res.status(500).json({
-        status: 'error',
-        message: 'Something went wrong',
-      });
-    }
+    console.warn(logLine);
   }
+
+  const body = buildApiErrorBody(safe.statusCode, {
+    errorCode: safe.errorCode,
+    messageUser: safe.messageUser,
+    message: safe.statusCode >= 500 ? undefined : safe.message,
+  });
+
+  res.status(safe.statusCode).json(body);
 };

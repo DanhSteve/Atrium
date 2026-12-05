@@ -1,82 +1,212 @@
-# Hạ tầng: MongoDB + Redis + volumes + network dùng chung
-# Thường không cần chạy riêng — đã gộp trong `docker-compose.yml` (include).
-# Chạy riêng: docker compose -f docker-compose.infra.yml up -d
-
 services:
+
   mongodb:
+
     image: mongo:7
+
     container_name: enterprise-mongodb
+
     ports:
+
       - "27017:27017"
+
     volumes:
+
       - mongodb_data:/data/db
+
     environment:
-      MONGO_INITDB_ROOT_USERNAME: admin
-      MONGO_INITDB_ROOT_PASSWORD: password
+
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
+
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+
     networks:
+
       - enterprise-network
+
+
 
   redis:
+
     image: redis:7-alpine
+
     container_name: enterprise-redis
+
     ports:
+
       - "6379:6379"
+
     volumes:
+
       - redis_data:/data
+
     networks:
+
       - enterprise-network
 
-  # Message broker: DM friend async (socket-service → chat-service)
+
+
+
   rabbitmq:
+
     image: rabbitmq:3-management-alpine
+
     container_name: enterprise-rabbitmq
+
     hostname: rabbitmq
+
     ports:
+
       - "5672:5672"
+
       - "15672:15672"
+
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-voicehub}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-voicehub-dev-change-me}
+
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
+
     volumes:
+
       - rabbitmq_data:/var/lib/rabbitmq
+
     healthcheck:
-      # ping có thể pass trước khi cổng AMQP 5672 sẵn sàng — dùng check_port_connectivity
+
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+
       interval: 10s
+
       timeout: 10s
+
       retries: 12
+
       start_period: 40s
+
     networks:
+
       - enterprise-network
 
-  # LLM runtime (self-host) — phục vụ ai-task-worker
-  # Sau khi container chạy: docker exec enterprise-ollama ollama pull qwen2.5:3b-instruct
-  # (hoặc model khác và đặt OLLAMA_MODEL trong services/ai-task-worker/.env cho khớp)
+
+
   ollama:
+
     image: ollama/ollama:latest
+
     container_name: enterprise-ollama
+
     ports:
+
       - "11434:11434"
+
     volumes:
+
       - ollama_data:/root/.ollama
+
     networks:
+
       - enterprise-network
 
-  # OCR runtime (Phase 4) — REST API OCR
-  paddleocr-service:
-    image: blazordevlab/paddleocrapi:latest
-    container_name: enterprise-paddleocr-service
+
+
+  # quay.io/minio trả 401 (2026-09). Silo giữ API S3, MINIO_* và format đĩa MinIO.
+  minio:
+
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+
+    container_name: enterprise-minio
+
     ports:
-      - "8000:8000"
+
+      - "9000:9000"
+
+      - "9001:9001"
+
+    environment:
+
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+
+    volumes:
+
+      - minio_data:/data
+
+    command: server /data --console-address ":9001"
+
+    healthcheck:
+
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+
+      interval: 10s
+
+      timeout: 5s
+
+      retries: 12
+
+      start_period: 20s
+
     networks:
+
       - enterprise-network
+
+
+
+  minio-init:
+
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+
+    container_name: enterprise-minio-init
+
+    depends_on:
+
+      minio:
+
+        condition: service_healthy
+
+    environment:
+
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+
+      MINIO_BUCKET: ${MINIO_BUCKET:-meeting-recordings}
+
+    entrypoint: >
+
+      /bin/sh -c "
+
+      mc alias set local http://minio:9000 $$MINIO_ACCESS_KEY $$MINIO_SECRET_KEY &&
+
+      mc mb --ignore-existing local/$$MINIO_BUCKET &&
+
+      exit 0
+
+      "
+
+    networks:
+
+      - enterprise-network
+
+
 
 volumes:
+
   mongodb_data:
+
   redis_data:
+
   rabbitmq_data:
+
   ollama_data:
 
+  minio_data:
+
+
+
 networks:
+
   enterprise-network:
+
     driver: bridge
+

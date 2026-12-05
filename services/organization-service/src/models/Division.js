@@ -1,4 +1,4 @@
-const { mongoose } = require('/shared/config/mongo');
+const { mongoose } = require('@enterprise/shared/config/mongo');
 
 const divisionSchema = new mongoose.Schema(
   {
@@ -12,9 +12,15 @@ const divisionSchema = new mongoose.Schema(
     branch: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Branch',
-      required: true,
+      default: null,
       index: true,
     },
+    members: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+      },
+    ],
     isDefault: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },

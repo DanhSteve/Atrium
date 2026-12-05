@@ -13,13 +13,30 @@ const userService = {
 
   // Lấy profile của 1 user - GET /users/:userId
   // Dùng khi: xem profile người khác, click vào avatar
-  getProfile: async (userId) => {
-    return await api.get(`/users/${userId}`);
+  getProfile: async (userId, config = {}) => {
+    return await api.get(`/users/${userId}`, {
+      skipGlobalErrorHandling: true,
+      ...config,
+    });
   },
 
   // Cập nhật profile của mình — PATCH /users/me (user-service user.routes.js)
   updateProfile: async (data) => {
     return await api.patch('/users/me', data);
+  },
+
+  /** C1 — lưu nháp / nộp hồ sơ năng lực */
+  saveCapability: async (capabilityAction, capability) => {
+    return await api.patch('/users/me', { capabilityAction, capability });
+  },
+
+  /** C2 — Upload PDF CV (multipart field name: file) */
+  uploadCapabilityCv: async (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return await api.post('/users/me/capability/cv', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
   },
 
   // Upload avatar - POST /users/avatar

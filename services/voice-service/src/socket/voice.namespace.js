@@ -1,24 +1,126 @@
-const { socketAuth } = require('/shared/middleware/auth');
-const { logger } = require('/shared');
+const { socketAuth } = require('@enterprise/shared/middleware/auth');
+const { logger } = require('@enterprise/shared');
 const roomManager = require('../sfu/roomManager');
 const voiceRoomSessionService = require('../services/voiceRoomSession.service');
+const voiceRoomLobby = require('../services/voiceRoomLobby.service');
+const voiceBroadcast = require('./voiceBroadcast');
+const { socketErrorMessage } = require('../utils/voiceErrorResponse');
+const {
+  resolveJoinedRoom,
+  resolveTrustedVoiceUserId,
+  createJoinRateLimiter,
+} = require('../utils/voiceSocketRoomGuard');
 
 const getUserFromSocket = (socket) => socket.data?.user || socket.user || {};
+const assertJoinRate = createJoinRateLimiter();
+
+const callbackError = (error, eventName = 'voice') => {
+  if (error?.errorCode === 'VOICE_ROOM_MISMATCH') {
+    logger.warn(`[voice] ${eventName} denied`, { errorCode: error.errorCode });
+  } else {
+    logger.warn(`[voice] ${eventName} failed: ${error?.message || 'unknown error'}`);
+  }
+  const body = { success: false, error: socketErrorMessage(error) };
+  if (error?.errorCode) body.errorCode = error.errorCode;
+  return body;
+};
+
+/** Grace period trước khi đóng phòng khi disconnect (F5 / mất mạng tạm thời). */
+const pendingRoomFinalize = new Map();
+
+function getDisconnectGraceMs() {
+  return Math.max(5000, Number(process.env.VOICE_DISCONNECT_GRACE_MS || 45000));
+}
+
+function cancelPendingRoomFinalize(roomId) {
+  const roomKey = String(roomId || '').trim();
+  if (!roomKey) return;
+  const pending = pendingRoomFinalize.get(roomKey);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingRoomFinalize.delete(roomKey);
+  logger.info(`[voice] cancelled pending room finalize room=${roomKey}`);
+}
+
+async function finalizeEmptyVoiceRoom(voiceNamespace, roomId) {
+  const roomKey = String(roomId || '').trim();
+  if (!roomKey) return null;
+
+  pendingRoomFinalize.delete(roomKey);
+
+  const room = roomManager.getRoom(roomKey);
+  if (room && room.peers.size > 0) {
+    logger.info(`[voice] skip finalize — peer rejoined room=${roomKey}`);
+    return null;
+  }
+
+  let closedPayload = { roomId: roomKey, recordingSaved: false };
+  try {
+    const finalized = await voiceRoomSessionService.finalizeRoomSession(roomKey);
+    if (finalized) {
+      closedPayload = { ...closedPayload, ...finalized };
+    }
+  } catch (finalizeErr) {
+    logger.error(`[voice] finalize session failed room=${roomKey}:`, finalizeErr);
+  }
+
+  const roomTag = `voice:${roomKey}`;
+  voiceNamespace.to(roomTag).emit('voice:roomClosed', closedPayload);
+  logger.info(`[voice] room finalized after grace room=${roomKey}`);
+  return closedPayload;
+}
+
+function scheduleEmptyRoomFinalize(voiceNamespace, roomId) {
+  const roomKey = String(roomId || '').trim();
+  if (!roomKey) return;
+  cancelPendingRoomFinalize(roomKey);
+  const graceMs = getDisconnectGraceMs();
+  const timer = setTimeout(() => {
+    finalizeEmptyVoiceRoom(voiceNamespace, roomKey).catch((err) => {
+      logger.error(`[voice] delayed finalize failed room=${roomKey}:`, err);
+    });
+  }, graceMs);
+  pendingRoomFinalizeUnref(timer);
+  pendingRoomFinalize.set(roomKey, { timer });
+  logger.info(`[voice] scheduled room finalize room=${roomKey} in ${graceMs}ms`);
+}
+
+function pendingRoomFinalizeUnref(timer) {
+  if (typeof timer?.unref === 'function') timer.unref();
+}
 
 function registerVoiceNamespace(io) {
   const voiceNamespace = io.of('/voice');
+  voiceBroadcast.setVoiceNamespace(voiceNamespace);
   voiceNamespace.use(socketAuth);
 
   voiceNamespace.on('connection', (socket) => {
     const authUser = getUserFromSocket(socket);
-    const userId = authUser.id || authUser.userId || authUser._id || socket.id;
-    const displayName = authUser.displayName || authUser.username || authUser.email || `user-${userId}`;
+    const userId = resolveTrustedVoiceUserId(authUser);
+    if (!userId) {
+      logger.warn(`[voice] reject socket without trusted user socket:${socket.id}`);
+      socket.disconnect(true);
+      return;
+    }
+    const displayName = authUser.displayName || authUser.username || `user-${userId}`;
     logger.info(`[voice] user connected ${userId} socket:${socket.id}`);
 
     socket.on('voice:joinRoom', async (payload = {}, callback = () => {}) => {
       try {
         const roomId = payload.roomId;
         if (!roomId) throw new Error('roomId is required');
+        assertJoinRate(userId);
+
+        cancelPendingRoomFinalize(roomId);
+
+        const voiceRoomAccess = require('../services/voiceRoomAccess.service');
+        const authHeader = socket.handshake?.headers?.authorization;
+        await voiceRoomAccess.assertVoiceRoomAccess({
+          roomId: String(roomId),
+          userId: String(userId),
+          organizationId: payload.organizationId,
+          authorizationHeader: authHeader,
+        });
 
         const joined = await roomManager.joinRoom({
           roomId,
@@ -44,12 +146,16 @@ function registerVoiceNamespace(io) {
         socket.data.voiceJoinedAt = Date.now();
         socket.join(joined.roomTag);
 
+        const hostId = sessionMeta?.hostId || null;
+
         callback({
           success: true,
           roomId,
           rtpCapabilities: joined.rtpCapabilities,
           peers: joined.peers,
           meetingId: sessionMeta?.meetingId || null,
+          hostId,
+          grantedFeatures: [],
         });
 
         socket.to(joined.roomTag).emit('voice:peerJoined', {
@@ -58,13 +164,13 @@ function registerVoiceNamespace(io) {
           displayName,
         });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:joinRoom'));
       }
     });
 
     socket.on('voice:createTransport', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const direction = payload.direction || 'send';
         const transport = await roomManager.createWebRtcTransport({
           roomId,
@@ -73,13 +179,13 @@ function registerVoiceNamespace(io) {
         });
         callback({ success: true, transport });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:createTransport'));
       }
     });
 
     socket.on('voice:connectTransport', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.connectTransport({
           roomId,
           socketId: socket.id,
@@ -88,13 +194,13 @@ function registerVoiceNamespace(io) {
         });
         callback({ success: true });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:connectTransport'));
       }
     });
 
     socket.on('voice:produce', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const result = await roomManager.produce({
           roomId,
           socketId: socket.id,
@@ -114,23 +220,23 @@ function registerVoiceNamespace(io) {
           kind: result.kind,
         });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:produce'));
       }
     });
 
     socket.on('voice:getProducers', (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const producers = roomManager.getProducersForRoom({ roomId, socketId: socket.id });
         callback({ success: true, producers });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:getProducers'));
       }
     });
 
     socket.on('voice:consume', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         const consumer = await roomManager.consume({
           roomId,
           socketId: socket.id,
@@ -140,13 +246,13 @@ function registerVoiceNamespace(io) {
         });
         callback({ success: true, consumer });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:consume'));
       }
     });
 
     socket.on('voice:resumeConsumer', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.resumeConsumer({
           roomId,
           socketId: socket.id,
@@ -154,13 +260,13 @@ function registerVoiceNamespace(io) {
         });
         callback({ success: true });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:resumeConsumer'));
       }
     });
 
     socket.on('voice:pauseProducer', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.pauseProducer({
           roomId,
           socketId: socket.id,
@@ -168,13 +274,13 @@ function registerVoiceNamespace(io) {
         });
         callback({ success: true });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:pauseProducer'));
       }
     });
 
     socket.on('voice:resumeProducer', async (payload = {}, callback = () => {}) => {
       try {
-        const roomId = payload.roomId || socket.data.voiceRoomId;
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
         await roomManager.resumeProducer({
           roomId,
           socketId: socket.id,
@@ -182,11 +288,11 @@ function registerVoiceNamespace(io) {
         });
         callback({ success: true });
       } catch (error) {
-        callback({ success: false, error: error.message });
+        callback(callbackError(error, 'voice:resumeProducer'));
       }
     });
 
-    const leave = async () => {
+    const leave = async ({ immediate = false } = {}) => {
       const roomId = socket.data.voiceRoomId;
       if (!roomId) return;
       const roomTag = `voice:${roomId}`;
@@ -199,30 +305,88 @@ function registerVoiceNamespace(io) {
         });
       }
       if (left.roomClosed) {
-        let closedPayload = { roomId: String(roomId), recordingSaved: false };
-        try {
-          const finalized = await voiceRoomSessionService.finalizeRoomSession(roomId);
-          if (finalized) {
-            closedPayload = { ...closedPayload, ...finalized };
+        if (immediate) {
+          cancelPendingRoomFinalize(roomId);
+          const closedPayload = await finalizeEmptyVoiceRoom(voiceNamespace, roomId);
+          if (closedPayload) {
+            socket.emit('voice:roomClosed', closedPayload);
           }
-        } catch (finalizeErr) {
-          logger.error(`[voice] finalize session failed room=${roomId}:`, finalizeErr);
+        } else {
+          scheduleEmptyRoomFinalize(voiceNamespace, roomId);
         }
-        socket.emit('voice:roomClosed', closedPayload);
-        voiceNamespace.to(roomTag).emit('voice:roomClosed', closedPayload);
       }
       socket.leave(roomTag);
       delete socket.data.voiceRoomId;
       delete socket.data.voiceJoinedAt;
     };
 
-    socket.on('voice:leaveRoom', (_payload, callback = () => {}) => {
-      leave();
+    const finalizeAndBroadcastRoomClosed = async (roomId) => {
+      cancelPendingRoomFinalize(roomId);
+      const roomTag = `voice:${roomId}`;
+      let closedPayload = { roomId: String(roomId), recordingSaved: false };
+      try {
+        const finalized = await voiceRoomSessionService.finalizeRoomSession(roomId);
+        if (finalized) {
+          closedPayload = { ...closedPayload, ...finalized };
+        }
+      } catch (finalizeErr) {
+        logger.error(`[voice] finalize session failed room=${roomId}:`, finalizeErr);
+      }
+      voiceNamespace.to(roomTag).emit('voice:roomClosed', closedPayload);
+      return closedPayload;
+    };
+
+    socket.on('voice:endRoomAsHost', async (payload = {}, callback = () => {}) => {
+      try {
+        const roomId = resolveJoinedRoom(socket, payload.roomId);
+        if (!roomId) throw new Error('roomId is required');
+
+        const allowed = await voiceRoomLobby.canActAsRoomHost(roomId, userId);
+        if (!allowed) {
+          callback({ success: false, error: 'Forbidden' });
+          return;
+        }
+
+        const roomTag = `voice:${roomId}`;
+        const closed = roomManager.closeRoom(roomId);
+        const closedPayload = await finalizeAndBroadcastRoomClosed(roomId);
+
+        try {
+          const { isFreePublicLobbyRoom } = require('../utils/voiceRoomKind');
+          if (isFreePublicLobbyRoom(roomId)) {
+            await voiceRoomLobby.destroyLobby(roomId);
+          }
+        } catch (lobbyErr) {
+          logger.warn(`[voice] lobby destroy on host end failed room=${roomId}: ${lobbyErr.message}`);
+        }
+
+        for (const peer of closed.evicted || []) {
+          const peerSocket = voiceNamespace.sockets.get(peer.socketId);
+          if (!peerSocket) continue;
+          peerSocket.leave(roomTag);
+          delete peerSocket.data.voiceRoomId;
+          delete peerSocket.data.voiceJoinedAt;
+          peerSocket.emit('voice:roomClosed', closedPayload);
+        }
+
+        socket.leave(roomTag);
+        delete socket.data.voiceRoomId;
+        delete socket.data.voiceJoinedAt;
+
+        callback({ success: true, ...closedPayload });
+      } catch (error) {
+        logger.warn(`[voice] voice:endRoomAsHost failed: ${error?.message || 'unknown error'}`);
+        callback({ success: false, error: socketErrorMessage(error, 'Không thể kết thúc phòng') });
+      }
+    });
+
+    socket.on('voice:leaveRoom', async (_payload, callback = () => {}) => {
+      await leave({ immediate: true });
       callback({ success: true });
     });
 
     socket.on('disconnect', () => {
-      leave();
+      void leave({ immediate: false });
       logger.info(`[voice] user disconnected ${userId} socket:${socket.id}`);
     });
   });

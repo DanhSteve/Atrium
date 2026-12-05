@@ -1,68 +1,177 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Link, useSearchParams } from 'react-router-dom';
-import { ConfirmDialog, Modal, GlassCard, GradientButton } from '../Shared';
-import { useAuth } from '../../context/AuthContext';
-import { organizationAPI } from '../../services/api/organizationAPI';
-import roleAPI from '../../services/api/roleAPI';
-import RoleHierarchyKanban from './RoleHierarchyKanban';
-import RolePermissionsViewModal from './RolePermissionsViewModal';
+import { useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
-  TIER_META,
-  normalizeRoleDisplayName,
-  priorityFromTier,
-  resolveRoleTier,
-  TIER_DEPARTMENT,
-} from './roleRbacUtils';
+  Bell,
+  Building2,
+  CreditCard,
+  FileText,
+  Lock,
+  Palette,
+  Settings,
+  Shield,
+  User,
+} from 'lucide-react';
+import { ConfirmDialog, Modal, GlassCard, GradientButton } from '../Shared';
+import {
+  FIGMA_PAGE_CARD,
+  FIGMA_PAGE_HEADER,
+  FIGMA_PAGE_SUBTITLE,
+  FIGMA_PAGE_TITLE,
+  FIGMA_TAB_ACTIVE,
+  FIGMA_TAB_INACTIVE,
+} from '../Layout/figmaPageClasses';
+import OrganizationSettingsFigmaLayout from './OrganizationSettingsFigmaLayout';
+import { useAuth } from '../../context/AuthContext';
+import { useAppStrings } from '../../locales/appStrings';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
+import { organizationAPI } from '../../services/api/organizationAPI';
+import { useGrantScopes } from '../../hooks/useGrantScopes';
+import useCompanyAdminAccess from '../../hooks/useCompanyAdminAccess';
+import { fetchOrganizationDetail } from '../../hooks/useOrganizationDetail';
+import { queryKeys } from '../../lib/queryKeys';
+import { STALE_TIME_ORG_DETAIL_MS } from '../../lib/queryClient';
+import { RBAC_GRANT, canActWithGrant } from '../../config/rbacUiGrantMap';
+import OrganizationRbacSettings from './OrganizationRbacSettings';
+import {
+  adminDangerBtnClass,
+  adminInputClass,
+  adminLabelClass,
+  adminPrimaryBtnClass,
+  adminSecondaryBtnClass,
+} from '../adminUsers/adminUserPanelUi';
+import { AdminBusySpinner, AdminListSkeleton, AdminLoadErrorState } from '../adminUsers/adminPanelStates';
+import { hasBackendCapability } from '../../config/backendCapabilities';
+import {
+  enrichMembershipsWithProfiles,
+  enrichUserIdsWithProfiles,
+} from '../../features/search/enrichOrgMembers';
 
-const unwrap = (payload) => payload?.data ?? payload;
+const ADMIN_TAB_ICONS = {
+  general: Settings,
+  structure: Building2,
+  roles: Shield,
+  security: Lock,
+  integrations: FileText,
+  billing: CreditCard,
+  audit: FileText,
+};
 
-const ADMIN_TABS = [
-  { id: 'general', label: 'Tổng quan', icon: '⚙️' },
-  { id: 'structure', label: 'Cấu trúc tổ chức', icon: '🏢' },
-  { id: 'join', label: 'Đơn gia nhập', icon: '📋' },
-  { id: 'roles', label: 'Vai trò', icon: '🔐' },
-  { id: 'security', label: 'Bảo mật', icon: '🛡️' },
-  { id: 'integrations', label: 'Tích hợp', icon: '🔗' },
-  { id: 'billing', label: 'Thanh toán', icon: '💳' },
-  { id: 'audit', label: 'Nhật ký', icon: '📜' },
+const MEMBER_TAB_ICONS = {
+  profile: User,
+  notifications: Bell,
+  privacy: Lock,
+  appearance: Palette,
+};
+
+function buildAdminTabs(t) {
+  return [
+    { id: 'general', label: t('organizationSettings.tabGeneral'), icon: '⚙️' },
+    { id: 'structure', label: t('organizationSettings.tabStructure'), icon: '🏢' },
+    { id: 'roles', label: t('organizationSettings.tabRoles'), icon: '🔐' },
+    { id: 'security', label: t('organizationSettings.tabSecurity'), icon: '🛡️' },
+    ...(hasBackendCapability('integrations')
+      ? [{ id: 'integrations', label: t('organizationSettings.tabIntegrations'), icon: '🔗' }]
+      : []),
+    ...(hasBackendCapability('billingInvoices')
+      ? [{ id: 'billing', label: t('organizationSettings.tabBilling'), icon: '💳' }]
+      : []),
+    ...(hasBackendCapability('auditLogs')
+      ? [{ id: 'audit', label: t('organizationSettings.tabAudit'), icon: '📜' }]
+      : []),
+  ];
+}
+
+function buildMemberTabs(t) {
+  return [
+    { id: 'profile', label: t('organizationSettings.tabProfile'), icon: '👤' },
+    { id: 'notifications', label: t('organizationSettings.tabNotifications'), icon: '🔔' },
+    { id: 'privacy', label: t('organizationSettings.tabPrivacy'), icon: '🔒' },
+    { id: 'appearance', label: t('organizationSettings.tabAppearance'), icon: '🎨' },
+  ];
+}
+
+const SECURITY_SETTING_DEFS = [
+  { id: '2fa', labelKey: 'security2fa', checked: false },
+  { id: 'strong-password', labelKey: 'securityStrongPassword', checked: false },
 ];
 
-const MEMBER_TABS = [
-  { id: 'profile', label: 'Hồ sơ cá nhân', icon: '👤' },
-  { id: 'notifications', label: 'Thông báo', icon: '🔔' },
-  { id: 'privacy', label: 'Quyền riêng tư', icon: '🔒' },
-  { id: 'appearance', label: 'Giao diện', icon: '🎨' },
+const NOTIFICATION_SETTING_DEFS = [
+  { id: 'new-message', labelKey: 'notifNewMessage', checked: true },
+  { id: 'mention', labelKey: 'notifMention', checked: true },
+  { id: 'email', labelKey: 'notifEmail', checked: false },
 ];
+
+function stripDiacritics(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function normalizePrivacyValue(value) {
+  const v = String(value || '').trim();
+  if (v === 'everyone' || v === 'colleagues' || v === 'nobody') return v;
+
+  // Backward-compat: map legacy Vietnamese privacy labels -> canonical enum values.
+  const norm = stripDiacritics(v).toLowerCase();
+  if (norm === 'everyone' || norm === 'moi nguoi') return 'everyone';
+  if (norm === 'colleagues only' || norm === 'chi dong nghiep') return 'colleagues';
+  if (norm === 'nobody' || norm === 'khong ai') return 'nobody';
+
+  return 'everyone';
+}
+
+const ORG_NAME_MAX_LENGTH = 120;
+const DESCRIPTION_MAX_LENGTH = 1000;
+const UNIT_NAME_MAX_LENGTH = 120;
+const STRUCTURE_SELECT_CLASS = adminInputClass('mt-1');
+const STRUCTURE_INLINE_INPUT_CLASS = adminInputClass('py-2');
+
+function RenameUnitCard({ title, value, onChange, placeholder, busy, disabled, onSave, saveLabel, leading = null }) {
+  return (
+    <div className="rounded-xl border border-border bg-muted p-3">
+      <div className="mb-2 text-sm font-semibold text-foreground">{title}</div>
+      <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+        {leading}
+        <input
+          value={value}
+          maxLength={UNIT_NAME_MAX_LENGTH}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          aria-label={title}
+          className={STRUCTURE_INLINE_INPUT_CLASS}
+        />
+        <button
+          type="button"
+          onClick={onSave}
+          disabled={disabled || !String(value || '').trim()}
+          aria-busy={busy}
+          className={adminPrimaryBtnClass('shrink-0 py-2')}
+        >
+          <AdminBusySpinner busy={busy} />
+          {saveLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ChannelPermBadge({ label, on, t }) {
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+        on ? 'bg-success-bg text-success' : 'bg-muted text-muted-foreground'
+      }`}
+    >
+      {label}: {on ? t('organizationSettings.permYes') : t('organizationSettings.permNo')}
+    </span>
+  );
+}
 
 const storageKey = (orgId, key) => `orgSettings:${orgId}:${key}`;
 
-const JOIN_CHOICE_MAX = 8;
-const JOIN_CHOICE_MIN = 2;
-
-/** Số ô mặc định khi chọn kiểu câu hỏi */
-function joinDefaultOptionSlotCount(type) {
-  if (type === 'radio') return 4;
-  if (type === 'checkbox') return 2;
-  if (type === 'single_choice') return 2;
-  return 2;
-}
-
-/** Chuẩn hóa mảng options để hiển thị đủ ô (radio mặc định 4, checkbox 2, tối đa 8). */
-function joinPadOptionsForDisplay(type, options) {
-  if (!['single_choice', 'radio', 'checkbox'].includes(type)) return [];
-  const raw = Array.isArray(options) ? options : [];
-  const def = joinDefaultOptionSlotCount(type);
-  const len = Math.min(JOIN_CHOICE_MAX, Math.max(JOIN_CHOICE_MIN, def, raw.length));
-  const out = [];
-  for (let i = 0; i < len; i += 1) out.push(raw[i] ?? '');
-  return out;
-}
-
-function joinCreateEmptyOptionsForType(type) {
-  const n = joinDefaultOptionSlotCount(type);
-  return Array.from({ length: n }, () => '');
-}
+const unwrap = (payload) => payload?.data ?? payload;
 
 /**
  * Owner / Admin: toàn bộ mục quản trị. Member: chỉ Hồ sơ / Thông báo / …
@@ -73,17 +182,34 @@ function OrganizationSettingsPanel({
   onBack,
   onOrganizationUpdated,
   onOrganizationDeleted,
-  /** ?tab=join trên URL */
   initialTab = null,
+  suiteLayout = false,
+  /** Nhúng trong CompanyAdminConsole — chỉ render nội dung tab */
+  hideChrome = false,
+  /** Khóa một tab (structure | roles | …) */
+  lockTab = null,
+  /** Single-company: ẩn UI chọn chi nhánh */
+  hideBranchUi = false,
 }) {
+  const { t } = useAppStrings();
+  const queryClient = useQueryClient();
   const { user, updateUser } = useAuth();
   const orgId = organization?._id || organization?.id;
   const myRole = String(organization?.myRole || 'member').toLowerCase();
 
-  const isFullAccess = useMemo(
-    () => myRole === 'owner' || myRole === 'admin',
-    [myRole]
-  );
+  const { hasGrant, loading: grantsLoading } = useGrantScopes(orgId);
+  const { isSystemAdmin } = useCompanyAdminAccess();
+  /** Tab quản trị org: systemRole=admin mở đủ; quản trị khác theo grant, không theo membership. */
+  const isFullAccess =
+    isSystemAdmin ||
+    (!grantsLoading &&
+      (hasGrant('organization.structure.view') ||
+        hasGrant('organization.structure.update') ||
+        hasGrant('organization.employee.view') ||
+        hasGrant('organization.employee.update') ||
+        hasGrant('organization.department.view') ||
+        hasGrant('organization.policy.update')));
+  const canCreateTeam = canActWithGrant(isFullAccess, hasGrant, RBAC_GRANT.TEAM_CREATE);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState('general');
@@ -103,7 +229,6 @@ function OrganizationSettingsPanel({
     },
     [setSearchParams]
   );
-  const [roleDeleteConfirmId, setRoleDeleteConfirmId] = useState(null);
   const [loadingOrg, setLoadingOrg] = useState(false);
 
   const [organizationForm, setOrganizationForm] = useState({
@@ -122,46 +247,24 @@ function OrganizationSettingsPanel({
     { id: 'slack', name: 'Slack', icon: '💬', connected: false, color: 'from-purple-600 to-pink-600' },
     { id: 'gdrive', name: 'Google Drive', icon: '📁', connected: false, color: 'from-blue-500 to-cyan-500' },
   ]);
-  const [securitySettings, setSecuritySettings] = useState([
-    { id: '2fa', label: 'Bắt buộc 2FA cho tất cả thành viên', checked: false },
-    { id: 'strong-password', label: 'Yêu cầu mật khẩu mạnh', checked: false },
-  ]);
-  const [notificationSettings, setNotificationSettings] = useState([
-    { id: 'new-message', label: 'Thông báo tin nhắn mới trong tổ chức', checked: true },
-    { id: 'mention', label: 'Thông báo khi được @mention', checked: true },
-    { id: 'email', label: 'Thông báo qua email', checked: false },
-  ]);
+  const [securitySettings, setSecuritySettings] = useState(() =>
+    SECURITY_SETTING_DEFS.map((s) => ({ id: s.id, checked: s.checked }))
+  );
+  const [notificationSettings, setNotificationSettings] = useState(() =>
+    NOTIFICATION_SETTING_DEFS.map((s) => ({ id: s.id, checked: s.checked }))
+  );
   const [privacySettings, setPrivacySettings] = useState({
-    onlineStatus: 'Mọi người',
-    directMessagePermission: 'Mọi người',
+    onlineStatus: 'everyone',
+    directMessagePermission: 'everyone',
   });
   const [themeMode, setThemeMode] = useState('dark');
   const [avatarUrl, setAvatarUrl] = useState('');
-  const [roles, setRoles] = useState([]);
-  const [roleLoading, setRoleLoading] = useState(false);
-  const [roleEditorOpen, setRoleEditorOpen] = useState(false);
-  const [editingRoleId, setEditingRoleId] = useState(null);
-  const [editingRoleOriginalName, setEditingRoleOriginalName] = useState('');
-  const [roleDraft, setRoleDraft] = useState({
-    name: '',
-    members: 0,
-    color: 'from-purple-600 to-pink-600',
-    icon: '🧩',
-  });
-  const [roleTier, setRoleTier] = useState(TIER_DEPARTMENT);
-  const [rolePermissionsView, setRolePermissionsView] = useState(null);
-
   /** Tên tổ chức từ API — dùng để so khớp khi xóa (không phụ thuộc chỉnh sửa form chưa lưu). */
   const [serverOrgName, setServerOrgName] = useState('');
   const [deleteOrgModalOpen, setDeleteOrgModalOpen] = useState(false);
   const [deleteOrgNameInput, setDeleteOrgNameInput] = useState('');
   const [deletingOrg, setDeletingOrg] = useState(false);
 
-  const [joinFormLoading, setJoinFormLoading] = useState(false);
-  const [joinFormSaving, setJoinFormSaving] = useState(false);
-  const [joinFormEnabled, setJoinFormEnabled] = useState(false);
-  const [joinFormDefaultRole, setJoinFormDefaultRole] = useState('member');
-  const [joinFormFields, setJoinFormFields] = useState([]);
   const [structureLoading, setStructureLoading] = useState(false);
   const [structureBranches, setStructureBranches] = useState([]);
   const [manageBranchId, setManageBranchId] = useState('');
@@ -199,6 +302,12 @@ function OrganizationSettingsPanel({
   const [accessCanRead, setAccessCanRead] = useState(true);
   const [accessCanWrite, setAccessCanWrite] = useState(false);
   const [accessCanVoice, setAccessCanVoice] = useState(false);
+  const [structureLoadError, setStructureLoadError] = useState('');
+  const [savingOrg, setSavingOrg] = useState(false);
+  const [creatingKey, setCreatingKey] = useState('');
+  const [renamingKey, setRenamingKey] = useState('');
+  const [grantingAccess, setGrantingAccess] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState(null);
 
   const expectedOrgNameForDelete = useMemo(() => {
     const fromServer = serverOrgName?.trim();
@@ -206,6 +315,7 @@ function OrganizationSettingsPanel({
     return String(organization?.name || '').trim();
   }, [serverOrgName, organization?.name]);
 
+  const orgNameMissing = !String(organizationForm.name || '').trim();
   const deleteNameMatches =
     expectedOrgNameForDelete.length > 0 &&
     deleteOrgNameInput.trim() === expectedOrgNameForDelete;
@@ -214,9 +324,11 @@ function OrganizationSettingsPanel({
     if (!orgId) return;
     setLoadingOrg(true);
     try {
-      const payload = await organizationAPI.getOrganization(orgId);
-      const data = unwrap(payload);
-      const o = data?.data ?? data;
+      const o = await queryClient.fetchQuery({
+        queryKey: queryKeys.org.detail(String(orgId)),
+        queryFn: () => fetchOrganizationDetail(orgId),
+        staleTime: STALE_TIME_ORG_DETAIL_MS,
+      });
       const n = o?.name || organization?.name || '';
       setServerOrgName(n);
       setOrganizationForm({
@@ -234,48 +346,12 @@ function OrganizationSettingsPanel({
     } finally {
       setLoadingOrg(false);
     }
-  }, [orgId, organization?.name]);
-
-  const loadRoles = useCallback(async () => {
-    if (!orgId || !isFullAccess) return;
-    try {
-      setRoleLoading(true);
-      const response = await roleAPI.getRolesByOrganization(orgId);
-      const raw = response?.data ?? response;
-      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
-      setRoles(
-        list.map((r) => ({
-          ...r,
-          id: r.id || r._id,
-        }))
-      );
-    } catch {
-      /* giữ mặc định */
-    } finally {
-      setRoleLoading(false);
-    }
-  }, [orgId, isFullAccess]);
-
-  const loadJoinWorkspace = useCallback(async () => {
-    if (!orgId || !isFullAccess) return;
-    setJoinFormLoading(true);
-    try {
-      const formRes = await organizationAPI.getJoinApplicationForm(orgId);
-      const formRaw = unwrap(formRes);
-      const fd = formRaw?.data ?? formRaw;
-      setJoinFormEnabled(Boolean(fd?.enabled));
-      setJoinFormDefaultRole(fd?.defaultRoleOnApprove === 'admin' ? 'admin' : 'member');
-      setJoinFormFields(Array.isArray(fd?.fields) ? fd.fields : []);
-    } catch {
-      toast.error('Không tải được cấu hình đơn gia nhập');
-    } finally {
-      setJoinFormLoading(false);
-    }
-  }, [orgId, isFullAccess]);
+  }, [orgId, organization?.name, queryClient]);
 
   const loadStructure = useCallback(async () => {
     if (!orgId || !isFullAccess) return;
     setStructureLoading(true);
+    setStructureLoadError('');
     try {
       const payload = await organizationAPI.getStructure(orgId);
       const raw = unwrap(payload);
@@ -295,17 +371,15 @@ function OrganizationSettingsPanel({
       setManageDivisionId((prev) => prev || firstDivisionId);
       setManageDepartmentId((prev) => prev || firstDepartmentId);
       setManageTeamId((prev) => prev || firstTeamId);
-    } catch {
+    } catch (e) {
       setStructureBranches([]);
+      setStructureLoadError(
+        resolveApiErrorMessage(e, { t, fallback: t('organizationSettings.structureLoadFail') })
+      );
     } finally {
       setStructureLoading(false);
     }
-  }, [orgId, isFullAccess]);
-
-  useEffect(() => {
-    if (!orgId || !isFullAccess || activeTab !== 'join') return;
-    loadJoinWorkspace();
-  }, [orgId, isFullAccess, activeTab, loadJoinWorkspace]);
+  }, [orgId, isFullAccess, t]);
 
   useEffect(() => {
     if (!orgId || !isFullAccess || activeTab !== 'structure') return;
@@ -313,27 +387,33 @@ function OrganizationSettingsPanel({
   }, [orgId, isFullAccess, activeTab, loadStructure]);
 
   useEffect(() => {
-    if (!orgId) return;
-    const first = isFullAccess ? 'general' : 'profile';
-    const allowed = (isFullAccess ? ADMIN_TABS : MEMBER_TABS).map((t) => t.id);
-    const urlTab = searchParams.get('tab') || initialTab;
+    if (!orgId || grantsLoading) return;
+    const first = lockTab || (isFullAccess ? 'general' : 'profile');
+    const allowed = (isFullAccess ? buildAdminTabs(t) : buildMemberTabs(t)).map((tab) => tab.id);
+    const urlTab = lockTab || searchParams.get('tab') || initialTab;
     const nextTab = urlTab && allowed.includes(urlTab) ? urlTab : first;
     setActiveTab(nextTab);
     loadOrgFromApi();
-    loadRoles();
 
     try {
       const raw = localStorage.getItem(storageKey(orgId, 'memberPrefs'));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed.notificationSettings) setNotificationSettings(parsed.notificationSettings);
-        if (parsed.privacySettings) setPrivacySettings(parsed.privacySettings);
+        if (parsed.privacySettings) {
+          setPrivacySettings({
+            onlineStatus: normalizePrivacyValue(parsed.privacySettings.onlineStatus),
+            directMessagePermission: normalizePrivacyValue(
+              parsed.privacySettings.directMessagePermission
+            ),
+          });
+        }
         if (parsed.themeMode) setThemeMode(parsed.themeMode);
       }
     } catch {
       /* ignore */
     }
-  }, [orgId, isFullAccess, initialTab, searchParams, loadOrgFromApi, loadRoles]);
+  }, [orgId, isFullAccess, grantsLoading, initialTab, lockTab, searchParams, loadOrgFromApi, t]);
 
   useEffect(() => {
     if (!user) return;
@@ -375,17 +455,12 @@ function OrganizationSettingsPanel({
     setDeletingOrg(true);
     try {
       await organizationAPI.deleteOrganization(orgId);
-      toast.success('Đã xóa tổ chức');
+      toast.success(t('organizationSettings.orgDeleted'));
       setDeleteOrgModalOpen(false);
       setDeleteOrgNameInput('');
       onOrganizationDeleted?.(orgId);
     } catch (e) {
-      const msg =
-        e?.response?.data?.message ||
-        e?.response?.data?.error ||
-        e?.message ||
-        'Không thể xóa tổ chức';
-      toast.error(typeof msg === 'string' ? msg : 'Không thể xóa tổ chức');
+      toast.error(resolveApiErrorMessage(e, { t, fallback: t('organizationSettings.orgDeleteFail') }));
     } finally {
       setDeletingOrg(false);
     }
@@ -393,7 +468,7 @@ function OrganizationSettingsPanel({
 
   const handleSaveOrganization = async () => {
     if (!orgId || !organizationForm.name?.trim()) {
-      toast.error('Vui lòng nhập tên tổ chức');
+      toast.error(t('organizationSettings.orgNameRequired'));
       return;
     }
     try {
@@ -403,17 +478,17 @@ function OrganizationSettingsPanel({
         description: organizationForm.description,
       });
       setServerOrgName(trimmedName);
-      toast.success('Đã lưu thông tin tổ chức');
+      toast.success(t('organizationSettings.orgSaved'));
       onOrganizationUpdated?.();
     } catch {
-      toast.error('Không thể cập nhật tổ chức');
+      toast.error(t('organizationSettings.orgUpdateFail'));
     }
   };
 
   const handleSaveUserProfile = () => {
     updateUser({ displayName: userProfileForm.fullName, phone: userProfileForm.phone });
     persistMemberPrefs();
-    toast.success('Đã cập nhật hồ sơ');
+    toast.success(t('organizationSettings.profileUpdated'));
   };
 
   const handleToggleNotification = (id) => {
@@ -434,7 +509,7 @@ function OrganizationSettingsPanel({
     const reader = new FileReader();
     reader.onload = () => {
       setAvatarUrl(typeof reader.result === 'string' ? reader.result : '');
-      toast.success('Đã cập nhật avatar');
+      toast.success(t('organizationSettings.avatarUpdated'));
     };
     reader.readAsDataURL(file);
     event.target.value = '';
@@ -501,7 +576,7 @@ function OrganizationSettingsPanel({
     const fallbackBranchId =
       manageBranchId || (structureBranches[0]?._id ? String(structureBranches[0]._id) : '');
     if (!fallbackBranchId) {
-      toast.error('Chưa có chi nhánh để tạo khối');
+      toast.error(t('organizationSettings.noBranchForDivision'));
       return;
     }
     setCreateDivisionBranchId(fallbackBranchId);
@@ -518,9 +593,9 @@ function OrganizationSettingsPanel({
       setCreateDivisionName('');
       setCreateDivisionModalOpen(false);
       await loadStructure();
-      toast.success('Đã tạo khối');
+      toast.success(t('organizationSettings.divisionCreated'));
     } catch {
-      toast.error('Không tạo được khối');
+      toast.error(t('organizationSettings.divisionCreateFail'));
     }
   };
 
@@ -531,7 +606,7 @@ function OrganizationSettingsPanel({
     const fallbackDivisionId =
       manageDivisionId || (branch?.divisions?.[0]?._id ? String(branch.divisions[0]._id) : '');
     if (!fallbackBranchId || !fallbackDivisionId) {
-      toast.error('Cần có chi nhánh và khối trước khi tạo phòng ban');
+      toast.error(t('organizationSettings.needBranchDivisionForDept'));
       return;
     }
     setCreateDepartmentBranchId(fallbackBranchId);
@@ -549,13 +624,17 @@ function OrganizationSettingsPanel({
       setCreateDepartmentName('');
       setCreateDepartmentModalOpen(false);
       await loadStructure();
-      toast.success('Đã tạo phòng ban');
+      toast.success(t('organizationSettings.departmentCreated'));
     } catch {
-      toast.error('Không tạo được phòng ban');
+      toast.error(t('organizationSettings.departmentCreateFail'));
     }
   };
 
   const openCreateTeamModal = () => {
+    if (!canCreateTeam) {
+      toast.error(t('adminOrg.grantDenied'));
+      return;
+    }
     const fallbackBranchId =
       manageBranchId || (structureBranches[0]?._id ? String(structureBranches[0]._id) : '');
     const branch = resolveBranchById(fallbackBranchId);
@@ -566,7 +645,7 @@ function OrganizationSettingsPanel({
       manageDepartmentId ||
       (division?.departments?.[0]?._id ? String(division.departments[0]._id) : '');
     if (!fallbackBranchId || !fallbackDivisionId || !fallbackDepartmentId) {
-      toast.error('Cần có đủ chi nhánh, khối và phòng ban trước khi tạo team');
+      toast.error(t('organizationSettings.needFullStructureForTeam'));
       return;
     }
     setCreateTeamBranchId(fallbackBranchId);
@@ -577,6 +656,10 @@ function OrganizationSettingsPanel({
   };
 
   const handleCreateTeam = async () => {
+    if (!canCreateTeam) {
+      toast.error(t('adminOrg.grantDenied'));
+      return;
+    }
     if (!orgId || !createTeamDepartmentId || !createTeamName.trim()) return;
     try {
       await organizationAPI.createTeamByDepartment(orgId, createTeamDepartmentId, {
@@ -585,9 +668,9 @@ function OrganizationSettingsPanel({
       setCreateTeamName('');
       setCreateTeamModalOpen(false);
       await loadStructure();
-      toast.success('Đã tạo team');
+      toast.success(t('organizationSettings.teamCreated'));
     } catch {
-      toast.error('Không tạo được team');
+      toast.error(t('organizationSettings.teamCreateFail'));
     }
   };
 
@@ -609,7 +692,7 @@ function OrganizationSettingsPanel({
     const fallbackTeamId =
       manageTeamId || (department?.teams?.[0]?._id ? String(department.teams[0]._id) : '');
     if (!fallbackBranchId || !fallbackDivisionId) {
-      toast.error('Cần có ít nhất chi nhánh và khối trước khi tạo kênh');
+      toast.error(t('organizationSettings.needBranchDivisionForChannel'));
       return;
     }
     setCreateChannelLevel('team');
@@ -625,15 +708,15 @@ function OrganizationSettingsPanel({
   const handleCreateChannel = async () => {
     if (!orgId || !createChannelName.trim()) return;
     if (createChannelLevel === 'division' && !createChannelDivisionId) {
-      toast.error('Vui lòng chọn khối');
+      toast.error(t('organizationSettings.selectDivision'));
       return;
     }
     if (createChannelLevel === 'department' && !createChannelDepartmentId) {
-      toast.error('Vui lòng chọn phòng ban');
+      toast.error(t('organizationSettings.selectDepartment'));
       return;
     }
     if (createChannelLevel === 'team' && !createChannelTeamId) {
-      toast.error('Vui lòng chọn team');
+      toast.error(t('organizationSettings.selectTeam'));
       return;
     }
     try {
@@ -654,9 +737,9 @@ function OrganizationSettingsPanel({
           new CustomEvent('vh:org-structure-changed', { detail: { orgId } })
         );
       }
-      toast.success('Đã tạo kênh');
+      toast.success(t('organizationSettings.channelCreated'));
     } catch {
-      toast.error('Không tạo được kênh');
+      toast.error(t('organizationSettings.channelCreateFail'));
     }
   };
   const handleRenameDivision = async () => {
@@ -664,9 +747,9 @@ function OrganizationSettingsPanel({
     try {
       await organizationAPI.updateDivision(orgId, manageDivisionId, { name: renameDivisionName.trim() });
       await loadStructure();
-      toast.success('Đã đổi tên khối');
+      toast.success(t('organizationSettings.divisionRenamed'));
     } catch {
-      toast.error('Không đổi được tên khối');
+      toast.error(t('organizationSettings.divisionRenameFail'));
     }
   };
   const handleRenameDepartment = async () => {
@@ -676,9 +759,9 @@ function OrganizationSettingsPanel({
         name: renameDepartmentName.trim(),
       });
       await loadStructure();
-      toast.success('Đã đổi tên phòng ban');
+      toast.success(t('organizationSettings.departmentRenamed'));
     } catch {
-      toast.error('Không đổi được tên phòng ban');
+      toast.error(t('organizationSettings.departmentRenameFail'));
     }
   };
   const handleRenameTeam = async () => {
@@ -686,9 +769,9 @@ function OrganizationSettingsPanel({
     try {
       await organizationAPI.updateTeamByHierarchy(orgId, manageTeamId, { name: renameTeamName.trim() });
       await loadStructure();
-      toast.success('Đã đổi tên team');
+      toast.success(t('organizationSettings.teamRenamed'));
     } catch {
-      toast.error('Không đổi được tên team');
+      toast.error(t('organizationSettings.teamRenameFail'));
     }
   };
   const handleRenameChannel = async () => {
@@ -698,9 +781,9 @@ function OrganizationSettingsPanel({
         name: renameChannelName.trim(),
       });
       await loadStructure();
-      toast.success('Đã đổi tên kênh');
+      toast.success(t('organizationSettings.channelRenamed'));
     } catch {
-      toast.error('Không đổi được tên kênh');
+      toast.error(t('organizationSettings.channelRenameFail'));
     }
   };
 
@@ -710,11 +793,15 @@ function OrganizationSettingsPanel({
       const payload = await organizationAPI.getMembers(orgId);
       const raw = unwrap(payload);
       const rows = Array.isArray(raw?.data) ? raw.data : Array.isArray(raw) ? raw : [];
-      setOrgMembers(rows);
+      const enriched = await enrichMembershipsWithProfiles(rows, {
+        fallback: t('organizations.memberFallbackShort'),
+        limit: 120,
+      });
+      setOrgMembers(enriched);
     } catch {
       setOrgMembers([]);
     }
-  }, [orgId, isFullAccess]);
+  }, [orgId, isFullAccess, t]);
 
   const loadChannelAccessRows = useCallback(async () => {
     if (!orgId || !renameChannelId) {
@@ -725,11 +812,26 @@ function OrganizationSettingsPanel({
       const payload = await organizationAPI.listChannelAccess(orgId, renameChannelId);
       const raw = unwrap(payload);
       const data = raw?.data ?? raw;
-      setAccessRows(Array.isArray(data?.accesses) ? data.accesses : []);
+      const accesses = Array.isArray(data?.accesses) ? data.accesses : [];
+      const profileById = await enrichUserIdsWithProfiles(
+        accesses.map((row) => row?.user),
+        { fallback: t('organizations.memberFallbackShort') }
+      );
+      setAccessRows(
+        accesses.map((row) => {
+          const uid = String(row?.user || '');
+          const profile = profileById[uid];
+          return {
+            ...row,
+            userId: uid,
+            displayName: profile?.displayName || uid.slice(-6) || '—',
+          };
+        })
+      );
     } catch {
       setAccessRows([]);
     }
-  }, [orgId, renameChannelId]);
+  }, [orgId, renameChannelId, t]);
 
   useEffect(() => {
     if (!orgId || !isFullAccess || activeTab !== 'structure') return;
@@ -753,9 +855,9 @@ function OrganizationSettingsPanel({
         },
       });
       await loadChannelAccessRows();
-      toast.success('Đã cấp quyền kênh');
+      toast.success(t('organizationSettings.channelAccessGranted'));
     } catch {
-      toast.error('Không thể cấp quyền kênh');
+      toast.error(t('organizationSettings.channelAccessGrantFail'));
     }
   };
 
@@ -764,293 +866,134 @@ function OrganizationSettingsPanel({
     try {
       await organizationAPI.revokeChannelAccess(orgId, renameChannelId, { userId });
       await loadChannelAccessRows();
-      toast.success('Đã gỡ quyền kênh');
+      toast.success(t('organizationSettings.channelAccessRevoked'));
     } catch {
-      toast.error('Không thể gỡ quyền kênh');
+      toast.error(t('organizationSettings.channelAccessRevokeFail'));
     }
   };
 
-  const openCreateRole = () => {
-    setEditingRoleId(null);
-    setEditingRoleOriginalName('');
-    setRoleDraft({
-      name: '',
-      members: 0,
-      color: 'from-purple-600 to-pink-600',
-      icon: '🧩',
-    });
-    setRoleTier(TIER_DEPARTMENT);
-    setRoleEditorOpen(true);
-  };
-
-  const openEditRole = (role) => {
-    setEditingRoleId(role.id || role._id);
-    setEditingRoleOriginalName(String(role.name || ''));
-    setRoleDraft({
-      name: normalizeRoleDisplayName(role.name),
-      members: role.members,
-      color: role.color || 'from-purple-600 to-pink-600',
-      icon: role.icon || '🧩',
-    });
-    setRoleTier(resolveRoleTier(role));
-    setRoleEditorOpen(true);
-  };
-
-  const handleSaveRole = async () => {
-    if (!roleDraft.name?.trim()) {
-      toast.error('Nhập tên vai trò');
-      return;
-    }
+  const runWithBusy = async (setBusy, busyValue, idleValue, action) => {
+    setBusy(busyValue);
     try {
-      setRoleLoading(true);
-      const fallbackHierarchyName =
-        editingRoleId &&
-        editingRoleOriginalName &&
-        normalizeRoleDisplayName(editingRoleOriginalName) === roleDraft.name?.trim()
-          ? editingRoleOriginalName
-          : '';
-      const payload = {
-        ...roleDraft,
-        name: fallbackHierarchyName || roleDraft.name,
-        permissions: [],
-        priority: priorityFromTier(roleTier),
-        organizationId: orgId,
-        serverId: orgId,
-      };
-      if (editingRoleId) {
-        await roleAPI.updateRole(editingRoleId, payload);
-        toast.success('Đã cập nhật vai trò');
-      } else {
-        await roleAPI.createRole(payload);
-        toast.success('Đã tạo vai trò');
-      }
-      setRoleEditorOpen(false);
-      setEditingRoleId(null);
-      setEditingRoleOriginalName('');
-      setRoleTier(TIER_DEPARTMENT);
-      await loadRoles();
-    } catch (e) {
-      toast.error(e?.message || 'Không lưu được vai trò');
+      await action();
     } finally {
-      setRoleLoading(false);
+      setBusy(idleValue);
     }
   };
+  const saveOrganizationWithBusy = () => runWithBusy(setSavingOrg, true, false, handleSaveOrganization);
+  const createWithBusy = (key, action) => runWithBusy(setCreatingKey, key, '', action);
+  const renameWithBusy = (key, action) => runWithBusy(setRenamingKey, key, '', action);
+  const grantAccessWithBusy = () => runWithBusy(setGrantingAccess, true, false, handleGrantChannelAccess);
 
-  const requestDeleteRole = (roleId) => {
-    setRoleDeleteConfirmId(roleId);
-  };
+  const tabs = isFullAccess ? buildAdminTabs(t) : buildMemberTabs(t);
+  const tabIconMap = isFullAccess ? ADMIN_TAB_ICONS : MEMBER_TAB_ICONS;
+  const figmaTabs = useMemo(
+    () => tabs.map((tab) => ({ ...tab, Icon: tabIconMap[tab.id] })),
+    [tabs, tabIconMap]
+  );
+  const roleLabel =
+    myRole === 'admin' ? t('adminUsers.roleAdmin') : t('adminUsers.roleMember');
+  const roleHint = !isFullAccess ? t('organizationSettings.roleHintMember') : '';
 
-  const confirmDeleteRole = async () => {
-    const roleId = roleDeleteConfirmId;
-    if (!roleId) return;
-    try {
-      setRoleLoading(true);
-      await roleAPI.deleteRole(roleId);
-      toast.success('Đã xóa vai trò');
-      await loadRoles();
-    } catch (e) {
-      toast.error(e?.message || 'Lỗi xóa vai trò');
-    } finally {
-      setRoleLoading(false);
-    }
-  };
-
-  const persistRoleHierarchy = async (updates) => {
-    if (!updates?.length) return;
-    try {
-      setRoleLoading(true);
-      await Promise.all(
-        updates.map(({ id, priority }) => roleAPI.updateRole(id, { priority }))
-      );
-      await loadRoles();
-      toast.success('Đã cập nhật thứ bậc vai trò');
-    } catch (e) {
-      toast.error(e?.message || 'Không lưu được thứ bậc');
-      await loadRoles();
-    } finally {
-      setRoleLoading(false);
-    }
-  };
-
-  const handleSaveJoinForm = async () => {
-    if (!orgId) return;
-    setJoinFormSaving(true);
-    try {
-      await organizationAPI.updateJoinApplicationForm(orgId, {
-        enabled: joinFormEnabled,
-        defaultRoleOnApprove: joinFormDefaultRole,
-        fields: joinFormFields,
-      });
-      toast.success('Đã lưu form gia nhập');
-      onOrganizationUpdated?.();
-      await loadJoinWorkspace();
-    } catch (e) {
-      const msg =
-        e?.response?.data?.message ||
-        e?.response?.data?.error ||
-        e?.message ||
-        'Không lưu được';
-      toast.error(typeof msg === 'string' ? msg : 'Không lưu được');
-    } finally {
-      setJoinFormSaving(false);
-    }
-  };
-
-  const addJoinField = () => {
-    setJoinFormFields((prev) => [
-      ...prev,
-      {
-        id: `field_${Date.now()}`,
-        label: 'Câu hỏi mới',
-        type: 'short_text',
-        required: false,
-        options: [],
-      },
-    ]);
-  };
-
-  const updateJoinField = (index, patch) => {
-    setJoinFormFields((prev) => {
-      const next = [...prev];
-      next[index] = { ...next[index], ...patch };
-      return next;
-    });
-  };
-
-  const removeJoinField = (index) => {
-    setJoinFormFields((prev) => prev.filter((_, i) => i !== index));
-  };
-
-  const tabs = isFullAccess ? ADMIN_TABS : MEMBER_TABS;
+  const gc = suiteLayout ? FIGMA_PAGE_CARD : 'border border-border bg-slate-900/60';
+  const rootShell = suiteLayout
+    ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-y-contain bg-background text-foreground'
+    : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-y-contain bg-background text-slate-100';
+  const pageHeader = suiteLayout
+    ? `shrink-0 border-b border-border bg-surface px-4 py-4 md:px-8 ${FIGMA_PAGE_HEADER}`
+    : 'shrink-0 border-b border-white/[0.08] px-4 py-4 md:px-8';
+  const backLinkCls = suiteLayout
+    ? 'mb-3 text-sm text-primary hover:text-primary/80 hover:underline'
+    : 'mb-3 text-sm text-cyan-400/90 hover:text-cyan-300 hover:underline';
+  const asideShell = suiteLayout
+    ? 'scrollbar-org-settings hidden w-56 shrink-0 overflow-y-auto border-b border-border bg-muted/30 py-4 overscroll-y-contain md:block md:border-b-0 md:border-r lg:w-64'
+    : 'scrollbar-org-settings hidden w-56 shrink-0 overflow-y-auto border-b border-white/[0.08] bg-[#06080d] py-4 overscroll-y-contain md:block md:border-b-0 md:border-r lg:w-64';
+  const tabActiveCls = suiteLayout
+    ? `${FIGMA_TAB_ACTIVE} flex w-full items-center gap-3 text-left`
+    : 'flex w-full items-center gap-3 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 px-3 py-2.5 text-left text-sm font-semibold text-white shadow-lg';
+  const tabInactiveCls = suiteLayout
+    ? `flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold ${FIGMA_TAB_INACTIVE}`
+    : 'flex w-full items-center gap-3 rounded-xl border border-transparent px-3 py-2.5 text-left text-sm font-semibold text-muted-foreground transition-all hover:border-white/10 hover:bg-white/[0.04] hover:text-white';
+  const mobileTabBar = suiteLayout
+    ? 'shrink-0 border-b border-border bg-muted/30 px-2 py-2 md:hidden'
+    : 'shrink-0 border-b border-white/[0.08] bg-[#080a10] px-2 py-2 md:hidden';
 
   if (!organization) return null;
 
-  return (
+  const tabPanels = (
     <>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#0b0e14] text-slate-100">
-        <header className="shrink-0 border-b border-white/[0.08] px-4 py-4 md:px-8">
-          <button
-            type="button"
-            onClick={onBack}
-            className="mb-3 text-sm text-cyan-400/90 hover:text-cyan-300 hover:underline"
-          >
-            ← Quay lại Tổ chức
-          </button>
-          <h1 className="text-xl font-bold text-white md:text-2xl">Cài đặt tổ chức</h1>
-          <p className="mt-1 text-sm font-semibold text-white/90">{organization.name}</p>
-          <p className="text-xs text-gray-400">
-            Vai trò của bạn:{' '}
-            <span className="text-cyan-300">
-              {myRole === 'owner'
-                ? 'Chủ sở hữu'
-                : myRole === 'admin'
-                  ? 'Quản trị viên'
-                  : myRole === 'hr'
-                    ? 'Nhân sự'
-                  : 'Thành viên'}
-            </span>
-            {!isFullAccess && ' — chỉ xem các mục cá nhân trong tổ chức'}
-          </p>
-        </header>
-
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <aside className="hidden w-56 shrink-0 overflow-y-auto border-b border-white/[0.08] bg-[#06080d] py-4 md:block md:border-b-0 md:border-r lg:w-64">
-            <nav className="flex flex-col gap-1 px-3">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => selectTab(tab.id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition-all ${
-                    activeTab === tab.id
-                      ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg'
-                      : 'border border-transparent text-gray-400 hover:border-white/10 hover:bg-white/[0.04] hover:text-white'
-                  }`}
-                >
-                  <span className="text-lg leading-none">{tab.icon}</span>
-                  <span>{tab.label}</span>
-                </button>
-              ))}
-            </nav>
-          </aside>
-
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="shrink-0 border-b border-white/[0.08] bg-[#080a10] px-2 py-2 md:hidden">
-              <div className="flex gap-1 overflow-x-auto pb-1">
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => selectTab(tab.id)}
-                    className={`whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold ${
-                      activeTab === tab.id
-                        ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white'
-                        : 'border border-slate-800 bg-[#040f2a] text-gray-400'
-                    }`}
-                  >
-                    <span className="mr-0.5">{tab.icon}</span>
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-10 md:py-8">
               {loadingOrg && isFullAccess && (
-                <p className="mb-4 text-sm text-gray-400">Đang tải thông tin tổ chức…</p>
+                <p className="mb-4 text-sm text-muted-foreground">{t('organizationSettings.loadingOrgInfo')}</p>
               )}
 
           {/* ——— Admin ——— */}
           {isFullAccess && activeTab === 'general' && (
             <div className="mx-auto max-w-4xl space-y-4">
-              <GlassCard className="border border-slate-800 bg-slate-900/60">
-                <h3 className="mb-4 text-xl font-bold text-white">Thông tin tổ chức</h3>
+              <GlassCard className={gc}>
+                <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.orgInfoTitle')}</h3>
                 <div className="space-y-3">
                   <div>
-                    <label className="mb-1 block text-sm text-gray-300">Tên tổ chức</label>
+                    <label htmlFor="org-settings-name" className={adminLabelClass()}>
+                      {t('organizationSettings.orgNameLabel')}
+                    </label>
                     <input
+                      id="org-settings-name"
                       value={organizationForm.name}
+                      maxLength={ORG_NAME_MAX_LENGTH}
                       onChange={(e) =>
                         setOrganizationForm((p) => ({ ...p, name: e.target.value }))
                       }
-                      className="w-full rounded-xl border border-slate-800 bg-[#040f2a] px-4 py-3 text-white outline-none focus:border-indigo-500"
+                      aria-invalid={orgNameMissing || undefined}
+                      aria-describedby={orgNameMissing ? 'org-settings-name-error' : undefined}
+                      className={adminInputClass(orgNameMissing ? 'border-destructive' : '')}
                     />
+                    {orgNameMissing ? (
+                      <p id="org-settings-name-error" className="mt-1 text-xs text-destructive">
+                        {t('organizationSettings.orgNameRequired')}
+                      </p>
+                    ) : null}
                   </div>
                   <div>
-                    <label className="mb-1 block text-sm text-gray-300">Mô tả</label>
+                    <label htmlFor="org-settings-description" className={adminLabelClass()}>
+                      {t('organizationSettings.descriptionLabel')}
+                    </label>
                     <textarea
+                      id="org-settings-description"
                       rows={3}
+                      maxLength={DESCRIPTION_MAX_LENGTH}
                       value={organizationForm.description}
                       onChange={(e) =>
                         setOrganizationForm((p) => ({ ...p, description: e.target.value }))
                       }
-                      className="w-full rounded-xl border border-slate-800 bg-[#040f2a] px-4 py-3 text-white outline-none focus:border-indigo-500"
+                      className={adminInputClass()}
                     />
                   </div>
-                  <GradientButton variant="primary" onClick={handleSaveOrganization}>
-                    Lưu thay đổi
-                  </GradientButton>
+                  <button
+                    type="button"
+                    className={adminPrimaryBtnClass()}
+                    onClick={saveOrganizationWithBusy}
+                    disabled={savingOrg || orgNameMissing}
+                    aria-busy={savingOrg}
+                  >
+                    <AdminBusySpinner busy={savingOrg} />
+                    {t('organizationSettings.saveChanges')}
+                  </button>
                 </div>
               </GlassCard>
-              <GlassCard className="border border-slate-800 bg-slate-900/60">
-                <h3 className="mb-2 text-lg font-bold text-white">Quota & giới hạn</h3>
-                <p className="text-sm text-gray-400">
-                  Theo gói đăng ký — chi tiết sẽ đồng bộ khi backend billing sẵn sàng.
+              <GlassCard className={gc}>
+                <h3 className="mb-2 text-lg font-bold text-foreground">{t('organizationSettings.quotaTitle')}</h3>
+                <p className="text-sm text-muted-foreground">
+                  {t('organizationSettings.quotaHint')}
                 </p>
               </GlassCard>
               {myRole === 'owner' && (
-                <GlassCard className="border border-red-900/40 bg-red-950/20">
-                  <h3 className="mb-2 text-lg font-bold text-red-300">Vùng nguy hiểm</h3>
-                  <p className="mb-3 text-sm text-gray-400">
-                    Xóa tổ chức sẽ vô hiệu hóa tổ chức này. Nếu bạn là chủ sở hữu duy nhất và không thể rời
-                    tổ chức, hãy xóa tổ chức hoặc chuyển quyền sở hữu trước.
+                <GlassCard className="border border-destructive bg-card">
+                  <h3 className="mb-2 text-lg font-bold text-destructive">{t('organizationSettings.dangerZoneTitle')}</h3>
+                  <p className="mb-3 text-sm text-muted-foreground">
+                    {t('organizationSettings.dangerZoneDesc')}
                   </p>
-                  <button
-                    type="button"
-                    onClick={openDeleteOrgModal}
-                    className="rounded-xl border border-red-500/60 bg-red-950/40 px-4 py-2.5 text-sm font-semibold text-red-200 transition hover:bg-red-950/60"
-                  >
-                    Xóa tổ chức vĩnh viễn
+                  <button type="button" onClick={openDeleteOrgModal} className={adminDangerBtnClass()}>
+                    {t('organizationSettings.deleteOrgPermanent')}
                   </button>
                 </GlassCard>
               )}
@@ -1059,14 +1002,17 @@ function OrganizationSettingsPanel({
 
           {isFullAccess && activeTab === 'structure' && (
             <div className="mx-auto max-w-6xl space-y-4">
-              <GlassCard className="border border-slate-800 bg-slate-900/60">
-                <h3 className="mb-3 text-xl font-bold text-white">Quản trị cấu trúc tổ chức</h3>
+              <GlassCard className={gc}>
+                <h3 className="mb-3 text-xl font-bold text-foreground">{t('organizationSettings.structureAdminTitle')}</h3>
                 {structureLoading ? (
-                  <p className="text-sm text-gray-400">Đang tải cấu trúc…</p>
+                  <AdminListSkeleton rows={3} />
+                ) : structureLoadError ? (
+                  <AdminLoadErrorState message={structureLoadError} onRetry={loadStructure} />
                 ) : (
                   <div className="space-y-4">
                     <div className="grid gap-2 md:grid-cols-2">
-                      <label className="text-sm text-gray-300">Chi nhánh
+                      {!hideBranchUi ? (
+                      <label className={adminLabelClass()}>{t('organizationSettings.branchLabel')}
                         <select value={manageBranchId} onChange={(e) => {
                           const nextBranchId = e.target.value;
                           const nextBranch = structureBranches.find((b) => String(b._id) === String(nextBranchId)) || null;
@@ -1074,485 +1020,280 @@ function OrganizationSettingsPanel({
                           const nextDepartmentId = nextBranch?.divisions?.[0]?.departments?.[0]?._id ? String(nextBranch.divisions[0].departments[0]._id) : '';
                           const nextTeamId = nextBranch?.divisions?.[0]?.departments?.[0]?.teams?.[0]?._id ? String(nextBranch.divisions[0].departments[0].teams[0]._id) : '';
                           setManageBranchId(nextBranchId); setManageDivisionId(nextDivisionId); setManageDepartmentId(nextDepartmentId); setManageTeamId(nextTeamId);
-                        }} className="mt-1 w-full rounded-xl border border-slate-800 bg-[#040f2a] px-3 py-2 text-white">
+                        }} className={STRUCTURE_SELECT_CLASS}>
                           {structureBranches.map((branch) => <option key={branch._id} value={branch._id}>{branch.name}</option>)}
                         </select>
                       </label>
-                      <label className="text-sm text-gray-300">Khối
+                      ) : null}
+                      <label className={adminLabelClass()}>{t('organizationSettings.divisionLabel')}
                         <select value={manageDivisionId} onChange={(e) => {
                           const nextDivisionId = e.target.value;
                           const nextDivision = manageDivisions.find((d) => String(d._id) === String(nextDivisionId)) || null;
                           const nextDepartmentId = nextDivision?.departments?.[0]?._id ? String(nextDivision.departments[0]._id) : '';
                           const nextTeamId = nextDivision?.departments?.[0]?.teams?.[0]?._id ? String(nextDivision.departments[0].teams[0]._id) : '';
                           setManageDivisionId(nextDivisionId); setManageDepartmentId(nextDepartmentId); setManageTeamId(nextTeamId);
-                        }} className="mt-1 w-full rounded-xl border border-slate-800 bg-[#040f2a] px-3 py-2 text-white">
+                        }} className={STRUCTURE_SELECT_CLASS}>
                           {manageDivisions.map((division) => <option key={division._id} value={division._id}>{division.name}</option>)}
                         </select>
+                        {!manageDivisions.length ? <span className="mt-1 block text-xs text-muted-foreground">{t('organizationSettings.structureSelectEmpty')}</span> : null}
                       </label>
-                      <label className="text-sm text-gray-300">Phòng ban
+                      <label className={adminLabelClass()}>{t('organizationSettings.departmentLabel')}
                         <select value={manageDepartmentId} onChange={(e) => {
                           const nextDepartmentId = e.target.value;
                           const nextDepartment = manageDepartments.find((d) => String(d._id) === String(nextDepartmentId)) || null;
                           const nextTeamId = nextDepartment?.teams?.[0]?._id ? String(nextDepartment.teams[0]._id) : '';
                           setManageDepartmentId(nextDepartmentId); setManageTeamId(nextTeamId);
-                        }} className="mt-1 w-full rounded-xl border border-slate-800 bg-[#040f2a] px-3 py-2 text-white">
+                        }} className={STRUCTURE_SELECT_CLASS}>
                           {manageDepartments.map((department) => <option key={department._id} value={department._id}>{department.name}</option>)}
                         </select>
+                        {!manageDepartments.length ? <span className="mt-1 block text-xs text-muted-foreground">{t('organizationSettings.structureSelectEmpty')}</span> : null}
                       </label>
-                      <label className="text-sm text-gray-300">Team
-                        <select value={manageTeamId} onChange={(e) => setManageTeamId(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-800 bg-[#040f2a] px-3 py-2 text-white">
+                      <label className={adminLabelClass()}>{t('organizationSettings.teamLabel')}
+                        <select value={manageTeamId} onChange={(e) => setManageTeamId(e.target.value)} className={STRUCTURE_SELECT_CLASS}>
                           {manageTeams.map((team) => <option key={team._id} value={team._id}>{team.name}</option>)}
                         </select>
+                        {!manageTeams.length ? <span className="mt-1 block text-xs text-muted-foreground">{t('organizationSettings.structureSelectEmpty')}</span> : null}
                       </label>
                     </div>
 
                     <div className="grid gap-2 md:grid-cols-2">
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3">
+                      <div className="rounded-xl border border-border bg-muted p-3">
                         <button
                           type="button"
                           onClick={openCreateDivisionModal}
-                          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+                          className={adminPrimaryBtnClass()}
                         >
-                          Tạo khối
+                          {t('organizationSettings.createDivisionBtn')}
                         </button>
                       </div>
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3">
+                      <div className="rounded-xl border border-border bg-muted p-3">
                         <button
                           type="button"
                           onClick={openCreateDepartmentModal}
-                          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+                          className={adminPrimaryBtnClass()}
                         >
-                          Tạo phòng ban
+                          {t('organizationSettings.createDepartmentBtn')}
                         </button>
                       </div>
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3">
+                      {canCreateTeam ? (
+                      <div className="rounded-xl border border-border bg-muted p-3">
                         <button
                           type="button"
                           onClick={openCreateTeamModal}
-                          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+                          className={adminPrimaryBtnClass()}
                         >
-                          Mở form tạo team
+                          {t('organizationSettings.openCreateTeamForm')}
                         </button>
                       </div>
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3">
+                      ) : null}
+                      <div className="rounded-xl border border-border bg-muted p-3">
                         <button
                           type="button"
                           onClick={openCreateChannelModal}
-                          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+                          className={adminPrimaryBtnClass()}
                         >
-                          Mở form tạo kênh
+                          {t('organizationSettings.openCreateChannelForm')}
                         </button>
                       </div>
                     </div>
 
                     <div className="grid gap-2 md:grid-cols-2">
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3"><div className="mb-2 text-sm font-semibold text-white">Đổi tên khối</div><div className="flex gap-2"><input value={renameDivisionName} onChange={(e) => setRenameDivisionName(e.target.value)} placeholder={manageDivision?.name || 'Tên mới'} className="w-full rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-white" /><button type="button" onClick={handleRenameDivision} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Lưu</button></div></div>
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3"><div className="mb-2 text-sm font-semibold text-white">Đổi tên phòng ban</div><div className="flex gap-2"><input value={renameDepartmentName} onChange={(e) => setRenameDepartmentName(e.target.value)} placeholder={manageDepartment?.name || 'Tên mới'} className="w-full rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-white" /><button type="button" onClick={handleRenameDepartment} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Lưu</button></div></div>
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3"><div className="mb-2 text-sm font-semibold text-white">Đổi tên team</div><div className="flex gap-2"><input value={renameTeamName} onChange={(e) => setRenameTeamName(e.target.value)} placeholder={manageTeam?.name || 'Tên mới'} className="w-full rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-white" /><button type="button" onClick={handleRenameTeam} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Lưu</button></div></div>
-                      <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3"><div className="mb-2 text-sm font-semibold text-white">Đổi tên kênh</div><div className="mb-2 flex gap-2"><select value={renameChannelId} onChange={(e) => { const nextId = e.target.value; const ch = manageChannels.find((c) => String(c._id) === String(nextId)); setRenameChannelId(nextId); setRenameChannelName(ch?.name || ''); }} className="rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-white"><option value="">Chọn kênh</option>{manageChannels.map((channel) => <option key={`${channel._id}-${channel.__scope || 'team'}`} value={channel._id}>[{channel.__scope === 'division' ? 'Khối' : channel.__scope === 'department' ? 'Phòng' : 'Team'}] {channel.name}</option>)}</select><input value={renameChannelName} onChange={(e) => setRenameChannelName(e.target.value)} placeholder="Tên mới" className="w-full rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-white" /><button type="button" onClick={handleRenameChannel} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Lưu</button></div></div>
+                      <RenameUnitCard
+                        title={t('organizationSettings.renameDivisionTitle')}
+                        value={renameDivisionName}
+                        onChange={setRenameDivisionName}
+                        placeholder={manageDivision?.name || t('organizationSettings.newNamePh')}
+                        busy={renamingKey === 'division'}
+                        disabled={Boolean(renamingKey)}
+                        onSave={() => renameWithBusy('division', handleRenameDivision)}
+                        saveLabel={t('common.save')}
+                      />
+                      <RenameUnitCard
+                        title={t('organizationSettings.renameDepartmentTitle')}
+                        value={renameDepartmentName}
+                        onChange={setRenameDepartmentName}
+                        placeholder={manageDepartment?.name || t('organizationSettings.newNamePh')}
+                        busy={renamingKey === 'department'}
+                        disabled={Boolean(renamingKey)}
+                        onSave={() => renameWithBusy('department', handleRenameDepartment)}
+                        saveLabel={t('common.save')}
+                      />
+                      <RenameUnitCard
+                        title={t('organizationSettings.renameTeamTitle')}
+                        value={renameTeamName}
+                        onChange={setRenameTeamName}
+                        placeholder={manageTeam?.name || t('organizationSettings.newNamePh')}
+                        busy={renamingKey === 'team'}
+                        disabled={Boolean(renamingKey)}
+                        onSave={() => renameWithBusy('team', handleRenameTeam)}
+                        saveLabel={t('common.save')}
+                      />
+                      <RenameUnitCard
+                        title={t('organizationSettings.renameChannelTitle')}
+                        value={renameChannelName}
+                        onChange={setRenameChannelName}
+                        placeholder={t('organizationSettings.newNamePh')}
+                        busy={renamingKey === 'channel'}
+                        disabled={Boolean(renamingKey) || !renameChannelId}
+                        onSave={() => renameWithBusy('channel', handleRenameChannel)}
+                        saveLabel={t('common.save')}
+                        leading={
+                          <select
+                            value={renameChannelId}
+                            aria-label={t('organizationSettings.selectChannel')}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              const ch = manageChannels.find((c) => String(c._id) === String(nextId));
+                              setRenameChannelId(nextId);
+                              setRenameChannelName(ch?.name || '');
+                            }}
+                            className={STRUCTURE_INLINE_INPUT_CLASS}
+                          >
+                            <option value="">{t('organizationSettings.selectChannel')}</option>
+                            {manageChannels.map((channel) => (
+                              <option key={`${channel._id}-${channel.__scope || 'team'}`} value={channel._id}>
+                                [{channel.__scope === 'division' ? t('organizationSettings.scopeDivision') : channel.__scope === 'department' ? t('organizationSettings.scopeDepartment') : t('organizationSettings.scopeTeam')}] {channel.name}
+                              </option>
+                            ))}
+                          </select>
+                        }
+                      />
                     </div>
 
-                    <div className="rounded-xl border border-slate-800 bg-[#040f2a] p-3">
-                      <div className="mb-2 text-sm font-semibold text-white">Phân quyền kênh liên phòng (ACL)</div>
+                    <div className="rounded-xl border border-border bg-muted p-3">
+                      <div className="mb-2 text-sm font-semibold text-foreground">{t('organizationSettings.channelAclTitle')}</div>
                       <div className="grid gap-2 md:grid-cols-2">
                         <select
                           value={accessUserId}
+                          aria-label={t('organizationSettings.selectMember')}
                           onChange={(e) => setAccessUserId(e.target.value)}
-                          className="rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-white"
+                          className={STRUCTURE_INLINE_INPUT_CLASS}
                         >
-                          <option value="">Chọn thành viên</option>
-                          {orgMembers.map((member) => (
-                            <option key={member._id} value={member?.user?._id || member?.user}>
-                              {member?.user?.displayName ||
-                                member?.user?.fullName ||
-                                member?.user?.username ||
-                                String(member.user)}
-                            </option>
-                          ))}
+                          <option value="">{t('organizationSettings.selectMember')}</option>
+                          {orgMembers.map((member) => {
+                            const uid = String(member.userId || '');
+                            if (!uid) return null;
+                            const label = member.email
+                              ? `${member.displayName} (${member.email})`
+                              : member.displayName;
+                            return (
+                              <option key={uid} value={uid}>
+                                {label}
+                              </option>
+                            );
+                          })}
                         </select>
-                        <div className="flex items-center gap-4 text-xs text-gray-300">
+                        <div className="flex items-center gap-4 text-xs text-muted-foreground">
                           <label className="flex items-center gap-1">
-                            <input type="checkbox" checked={accessCanRead} onChange={(e) => setAccessCanRead(e.target.checked)} />
-                            Read
+                            <input type="checkbox" className="accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" checked={accessCanRead} onChange={(e) => setAccessCanRead(e.target.checked)} />
+                            {t('organizationSettings.permRead')}
                           </label>
                           <label className="flex items-center gap-1">
-                            <input type="checkbox" checked={accessCanWrite} onChange={(e) => setAccessCanWrite(e.target.checked)} />
-                            Write
+                            <input type="checkbox" className="accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" checked={accessCanWrite} onChange={(e) => setAccessCanWrite(e.target.checked)} />
+                            {t('organizationSettings.permWrite')}
                           </label>
                           <label className="flex items-center gap-1">
-                            <input type="checkbox" checked={accessCanVoice} onChange={(e) => setAccessCanVoice(e.target.checked)} />
-                            Voice
+                            <input type="checkbox" className="accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" checked={accessCanVoice} onChange={(e) => setAccessCanVoice(e.target.checked)} />
+                            {t('organizationSettings.permVoice')}
                           </label>
                         </div>
                       </div>
                       <div className="mt-2 flex justify-end">
                         <button
                           type="button"
-                          onClick={handleGrantChannelAccess}
-                          className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+                          onClick={grantAccessWithBusy}
+                          disabled={grantingAccess || !renameChannelId || !accessUserId}
+                          aria-busy={grantingAccess}
+                          className={adminPrimaryBtnClass()}
                         >
-                          Cấp quyền
+                          <AdminBusySpinner busy={grantingAccess} />
+                          {t('organizationSettings.grantAccess')}
                         </button>
                       </div>
-                      <div className="mt-3 space-y-1">
-                        {accessRows.map((row) => (
-                          <div
-                            key={`${row.user}-${row.channel || 'c'}`}
-                            className="flex items-center justify-between rounded-lg border border-slate-700 bg-slate-900/50 px-3 py-2 text-xs text-gray-200"
-                          >
-                            <span>
-                              {String(row.user)} — R:{row.permissions?.canRead ? 'Y' : 'N'} W:
-                              {row.permissions?.canWrite ? 'Y' : 'N'} V:
-                              {row.permissions?.canVoice ? 'Y' : 'N'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleRevokeChannelAccess(row.user)}
-                              className="text-red-300 hover:text-red-200"
+                      {!accessRows.length ? (
+                        <p className="mt-3 text-xs text-muted-foreground">
+                          {renameChannelId
+                            ? t('organizationSettings.channelAccessEmpty')
+                            : t('organizationSettings.channelAccessPickChannel')}
+                        </p>
+                      ) : null}
+                      <ul className="mt-3 space-y-1">
+                        {accessRows.map((row) => {
+                          const rowUserId = row.userId || String(row.user || '');
+                          const displayName = row.displayName || String(row.user);
+                          return (
+                            <li
+                              key={`${rowUserId}-${row.channel || 'c'}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground"
                             >
-                              Gỡ
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+                              <span className="font-medium">{displayName}</span>
+                              <span className="flex flex-wrap items-center gap-1">
+                                <ChannelPermBadge label={t('organizationSettings.permRead')} on={row.permissions?.canRead} t={t} />
+                                <ChannelPermBadge label={t('organizationSettings.permWrite')} on={row.permissions?.canWrite} t={t} />
+                                <ChannelPermBadge label={t('organizationSettings.permVoice')} on={row.permissions?.canVoice} t={t} />
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setRevokeTarget({ userId: rowUserId, displayName })}
+                                className="rounded px-1 font-semibold text-destructive transition-colors duration-150 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                              >
+                                {t('organizationSettings.revoke')}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
                     </div>
                   </div>
                 )}
-              </GlassCard>
-            </div>
-          )}
-
-          {isFullAccess && activeTab === 'join' && (
-            <div className="mx-auto w-full max-w-6xl space-y-4">
-              <GlassCard className="border border-slate-800 bg-slate-900/60">
-                <h3 className="mb-3 text-xl font-bold text-white">Form gia nhập (link mời)</h3>
-                <p className="mb-2 text-sm text-gray-400">
-                  Khi bật, người dùng phải điền form trước khi vào tổ chức. Bạn có thể thêm trường ngắn, đoạn
-                  văn hoặc một lựa chọn.
-                </p>
-                {orgId && (
-                  <p className="mb-4 text-sm">
-                    <Link
-                      to={`/organizations/join/${orgId}?name=${encodeURIComponent(organization?.name || '')}`}
-                      className="text-cyan-400 hover:underline"
-                    >
-                      Mở trang đơn gia nhập (xem trước)
-                    </Link>
-                  </p>
-                )}
-                {joinFormLoading ? (
-                  <p className="text-sm text-gray-500">Đang tải…</p>
-                ) : (
-                  <div className="space-y-4">
-                    <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-200">
-                      <input
-                        type="checkbox"
-                        checked={joinFormEnabled}
-                        onChange={(e) => setJoinFormEnabled(e.target.checked)}
-                        className="h-4 w-4 rounded"
-                      />
-                      Bật form gia nhập
-                    </label>
-                    <div>
-                      <label className="mb-1 block text-sm text-gray-300">Vai trò khi duyệt</label>
-                      <select
-                        value={joinFormDefaultRole}
-                        onChange={(e) => setJoinFormDefaultRole(e.target.value)}
-                        className="w-full max-w-xs rounded-xl border border-slate-800 bg-[#040f2a] px-3 py-2 text-white"
-                      >
-                        <option value="member">Thành viên</option>
-                        <option value="admin">Quản trị viên</option>
-                      </select>
-                    </div>
-                    <div className="space-y-3">
-                      {joinFormFields.map((f, idx) => (
-                        <div
-                          key={f.id || idx}
-                          className="rounded-xl border border-slate-800 bg-[#040f2a] p-3 space-y-2"
-                        >
-                          <div className="grid gap-2 md:grid-cols-2">
-                            <input
-                              value={f.label}
-                              onChange={(e) => updateJoinField(idx, { label: e.target.value })}
-                              placeholder="Nhãn câu hỏi"
-                              className="rounded-lg border border-slate-700 bg-slate-900/60 px-2 py-1.5 text-sm text-white"
-                            />
-                            <input
-                              value={f.id}
-                              onChange={(e) => updateJoinField(idx, { id: e.target.value.trim() })}
-                              placeholder="id (vd: full_name)"
-                              className="rounded-lg border border-slate-700 bg-slate-900/60 px-2 py-1.5 text-sm text-white"
-                            />
-                          </div>
-                          <div className="flex flex-wrap items-center gap-3">
-                            <select
-                              value={f.type}
-                              onChange={(e) => {
-                                const nextType = e.target.value;
-                                const needsOptions = ['single_choice', 'radio', 'checkbox'].includes(
-                                  nextType
-                                );
-                                updateJoinField(idx, {
-                                  type: nextType,
-                                  options: needsOptions ? joinCreateEmptyOptionsForType(nextType) : [],
-                                });
-                              }}
-                              className="rounded-lg border border-slate-700 bg-slate-900/60 px-2 py-1.5 text-sm text-white"
-                            >
-                              <option value="short_text">Một dòng</option>
-                              <option value="long_text">Đoạn văn</option>
-                              <option value="single_choice">Chọn một (dropdown)</option>
-                              <option value="radio">Radio (một lựa chọn)</option>
-                              <option value="checkbox">Checkbox (nhiều lựa chọn)</option>
-                            </select>
-                            <label className="flex items-center gap-1 text-xs text-gray-400">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(f.required)}
-                                onChange={(e) => updateJoinField(idx, { required: e.target.checked })}
-                              />
-                              Bắt buộc
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => removeJoinField(idx)}
-                              className="ml-auto text-xs text-red-400 hover:underline"
-                            >
-                              Xóa trường
-                            </button>
-                          </div>
-                          {['single_choice', 'radio', 'checkbox'].includes(f.type) && (
-                            <div className="space-y-2 border-t border-white/5 pt-3">
-                              <p className="text-xs text-gray-500">
-                                Lựa chọn — tối đa {JOIN_CHOICE_MAX} ô (tối thiểu {JOIN_CHOICE_MIN} giá trị có nội
-                                dung khi lưu).
-                              </p>
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                {joinPadOptionsForDisplay(f.type, f.options).map((opt, optIdx) => (
-                                  <input
-                                    key={optIdx}
-                                    value={opt}
-                                    onChange={(e) => {
-                                      const padded = joinPadOptionsForDisplay(f.type, f.options);
-                                      padded[optIdx] = e.target.value;
-                                      updateJoinField(idx, { options: padded });
-                                    }}
-                                    placeholder={`Lựa chọn ${optIdx + 1}`}
-                                    className="rounded-lg border border-slate-700 bg-slate-900/60 px-2 py-1.5 text-sm text-white placeholder:text-gray-600"
-                                  />
-                                ))}
-                              </div>
-                              <div className="flex flex-wrap gap-2">
-                                <button
-                                  type="button"
-                                  disabled={
-                                    joinPadOptionsForDisplay(f.type, f.options).length >= JOIN_CHOICE_MAX
-                                  }
-                                  onClick={() => {
-                                    const padded = joinPadOptionsForDisplay(f.type, f.options);
-                                    if (padded.length >= JOIN_CHOICE_MAX) return;
-                                    updateJoinField(idx, { options: [...padded, ''] });
-                                  }}
-                                  className="text-xs font-medium text-cyan-400 hover:underline disabled:cursor-not-allowed disabled:text-gray-600"
-                                >
-                                  + Thêm lựa chọn
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={
-                                    joinPadOptionsForDisplay(f.type, f.options).length <= JOIN_CHOICE_MIN
-                                  }
-                                  onClick={() => {
-                                    const padded = joinPadOptionsForDisplay(f.type, f.options);
-                                    if (padded.length <= JOIN_CHOICE_MIN) return;
-                                    updateJoinField(idx, { options: padded.slice(0, -1) });
-                                  }}
-                                  className="text-xs text-gray-400 hover:text-red-300 hover:underline disabled:cursor-not-allowed disabled:opacity-40"
-                                >
-                                  Xóa ô cuối
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={addJoinField}
-                        className="text-sm font-medium text-cyan-400 hover:underline"
-                      >
-                        + Thêm trường
-                      </button>
-                    </div>
-                    <GradientButton
-                      variant="primary"
-                      onClick={handleSaveJoinForm}
-                      disabled={joinFormSaving}
-                    >
-                      {joinFormSaving ? 'Đang lưu…' : 'Lưu form'}
-                    </GradientButton>
-                  </div>
-                )}
-              </GlassCard>
-
-              <GlassCard className="border border-slate-800 bg-slate-900/60">
-                <h3 className="mb-2 text-sm font-semibold text-white">Đơn chờ duyệt</h3>
-                <p className="text-sm leading-relaxed text-gray-400">
-                  Danh sách đơn gia nhập cần bạn xử lý được gom tại{' '}
-                  <span className="font-medium text-gray-200">Trang chủ tổ chức</span> (Organization
-                  Home) để xem và duyệt thống nhất từ mọi tổ chức bạn quản trị.
-                </p>
-                <Link
-                  to="/organizations"
-                  className="mt-3 inline-block text-sm font-medium text-cyan-400 hover:text-cyan-300 hover:underline"
-                >
-                  Mở Trang chủ tổ chức →
-                </Link>
               </GlassCard>
             </div>
           )}
 
           {isFullAccess && activeTab === 'roles' && (
-            <div className="mx-auto max-w-6xl space-y-4">
-              <GlassCard className="border border-slate-800 bg-slate-900/60">
-                <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
-                    <h3 className="text-xl font-bold text-white">Quản lý vai trò (RBAC)</h3>
-                    <p className="mt-1 max-w-xl text-sm text-slate-400">
-                      Vai trò chỉ là nhãn và cấp Kanban. Quyền chat/voice cấu hình tại từng kênh (bánh răng trên
-                      kênh): gán vai trò cho kênh chat chung của phòng là đủ để thành viên thấy kênh và mục phòng
-                      đó trên sidebar. Kéo thả giữa 4 cột: Điều hành → Khối → Phòng → Team.
-                    </p>
-                  </div>
-                  <GradientButton variant="primary" onClick={openCreateRole} disabled={roleLoading}>
-                    + Tạo vai trò
-                  </GradientButton>
-                </div>
-                {roleEditorOpen && (
-                  <div className="mb-5 rounded-2xl border border-violet-500/30 bg-gradient-to-br from-[#040f2a] to-slate-950/80 p-5 shadow-lg shadow-violet-950/20">
-                    <h4 className="mb-3 text-sm font-semibold text-violet-200">
-                      {editingRoleId ? 'Chỉnh sửa vai trò' : 'Vai trò mới'}
-                    </h4>
-                    <div className="space-y-4">
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                            Tên vai trò
-                          </label>
-                          <input
-                            value={roleDraft.name}
-                            onChange={(e) => setRoleDraft((p) => ({ ...p, name: e.target.value }))}
-                            placeholder="VD: Trưởng phòng Dev"
-                            className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-4 py-2.5 text-white placeholder:text-slate-500 focus:border-violet-500/50 focus:outline-none focus:ring-1 focus:ring-violet-500/40"
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                            Cấp vai trò
-                          </label>
-                          <select
-                            value={roleTier}
-                            onChange={(e) => setRoleTier(e.target.value)}
-                            className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-4 py-2.5 text-white focus:border-violet-500/50 focus:outline-none focus:ring-1 focus:ring-violet-500/40"
-                          >
-                            {TIER_META.map((tier) => (
-                              <option key={tier.id} value={tier.id}>
-                                {tier.title} — {tier.hint}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                      <p className="rounded-xl border border-cyan-500/25 bg-cyan-500/10 px-4 py-3 text-sm leading-relaxed text-cyan-100/90">
-                        Quyền đọc/ghi/voice không gán tại đây. Sau khi tạo vai trò, mở bánh răng trên kênh (ví dụ
-                        kênh chung Phòng Dev), thêm vai trò và bật quyền — không cần cấu hình riêng tên mục
-                        khối/phòng/team.
-                      </p>
-                    </div>
-                    <div className="mt-3 flex justify-end gap-2">
-                      <button
-                        type="button"
-                        className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-gray-300"
-                        onClick={() => {
-                          setRoleEditorOpen(false);
-                          setRoleTier(TIER_DEPARTMENT);
-                          setEditingRoleId(null);
-                          setEditingRoleOriginalName('');
-                        }}
-                      >
-                        Hủy
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded-lg bg-gradient-to-r from-purple-600 to-pink-600 px-3 py-2 text-sm font-semibold text-white"
-                        onClick={handleSaveRole}
-                        disabled={roleLoading}
-                      >
-                        Lưu
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {roleLoading && roles.length === 0 ? (
-                  <p className="py-8 text-center text-sm text-slate-500">Đang tải vai trò…</p>
-                ) : roles.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-700 py-10 text-center text-sm text-slate-500">
-                    Chưa có vai trò. Bấm &quot;+ Tạo vai trò&quot; để bắt đầu.
-                  </p>
-                ) : (
-                  <RoleHierarchyKanban
-                    roles={roles}
-                    disabled={roleLoading}
-                    onRoleNameClick={(role) => setRolePermissionsView(role)}
-                    onEdit={openEditRole}
-                    onDelete={(role) => requestDeleteRole(role.id || role._id)}
-                    onHierarchyPersist={persistRoleHierarchy}
-                  />
-                )}
-              </GlassCard>
-
-              <RolePermissionsViewModal
-                role={rolePermissionsView}
-                isOpen={Boolean(rolePermissionsView)}
-                onClose={() => setRolePermissionsView(null)}
-                onEdit={(role) => {
-                  setRolePermissionsView(null);
-                  openEditRole(role);
-                }}
-              />
+            <div className="min-w-0 p-1 sm:p-2">
+              <OrganizationRbacSettings orgId={orgId} />
             </div>
           )}
 
           {isFullAccess && activeTab === 'security' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-4 text-xl font-bold text-white">Chính sách bảo mật</h3>
+            <GlassCard className={gc}>
+              <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.securityPolicyTitle')}</h3>
+              <p className="mb-3 text-sm text-muted-foreground" role="note">
+                {t('organizationSettings.securityNotWired')}
+              </p>
               <div className="space-y-2">
-                {securitySettings.map((s) => (
+                {securitySettings.map((s) => {
+                  const def = SECURITY_SETTING_DEFS.find((d) => d.id === s.id);
+                  return (
                   <label
                     key={s.id}
-                    className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-[#040f2a] p-4"
+                    className="flex cursor-not-allowed items-center justify-between rounded-xl border border-border bg-muted p-4 opacity-70"
                   >
-                    <span>{s.label}</span>
+                    <span>{def ? t(`organizationSettings.${def.labelKey}`) : s.id}</span>
                     <input
                       type="checkbox"
                       checked={s.checked}
+                      disabled
+                      aria-disabled="true"
                       onChange={() => handleToggleSecurity(s.id)}
                       className="h-5 w-5 rounded"
                     />
                   </label>
-                ))}
+                  );
+                })}
               </div>
             </GlassCard>
           )}
 
           {isFullAccess && activeTab === 'integrations' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-4 text-xl font-bold text-white">Tích hợp</h3>
+            <GlassCard className={gc}>
+              <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.integrationsTitle')}</h3>
               <div className="grid grid-cols-2 gap-3">
                 {integrations.map((i) => (
-                  <div key={i.id} className="rounded-xl border border-slate-800 bg-[#040f2a] p-4">
+                  <div key={i.id} className="rounded-xl border border-border bg-muted p-4">
                     <div className="text-2xl">{i.icon}</div>
-                    <div className="font-semibold text-white">{i.name}</div>
+                    <div className="font-semibold text-foreground">{i.name}</div>
                   </div>
                 ))}
               </div>
@@ -1560,23 +1301,23 @@ function OrganizationSettingsPanel({
           )}
 
           {isFullAccess && activeTab === 'billing' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-2 text-xl font-bold text-white">Thanh toán</h3>
-              <p className="text-sm text-gray-400">Quản lý gói cước và hóa đơn — bản demo.</p>
+            <GlassCard className={gc}>
+              <h3 className="mb-2 text-xl font-bold text-foreground">{t('organizationSettings.billingTitle')}</h3>
+              <p className="text-sm text-muted-foreground">{t('organizationSettings.billingDemo')}</p>
             </GlassCard>
           )}
 
           {isFullAccess && activeTab === 'audit' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-2 text-xl font-bold text-white">Nhật ký hoạt động</h3>
-              <p className="text-sm text-gray-400">Nhật ký audit sẽ hiển thị khi backend cung cấp API.</p>
+            <GlassCard className={gc}>
+              <h3 className="mb-2 text-xl font-bold text-foreground">{t('organizationSettings.auditTitle')}</h3>
+              <p className="text-sm text-muted-foreground">{t('organizationSettings.auditDemo')}</p>
             </GlassCard>
           )}
 
           {/* ——— Member ——— */}
           {!isFullAccess && activeTab === 'profile' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-4 text-xl font-bold text-white">Thông tin trong tổ chức</h3>
+            <GlassCard className={gc}>
+              <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.profileInOrgTitle')}</h3>
               <div className="mb-4 flex items-center gap-4">
                 <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-purple-600 to-pink-600 text-4xl">
                   {avatarUrl ? (
@@ -1588,46 +1329,48 @@ function OrganizationSettingsPanel({
                 <label className="inline-flex cursor-pointer">
                   <input type="file" accept="image/*" className="hidden" onChange={handleAvatarChange} />
                   <span className="rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 px-4 py-2 text-sm font-semibold text-white">
-                    Đổi avatar
+                    {t('organizationSettings.changeAvatar')}
                   </span>
                 </label>
               </div>
               <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-sm text-gray-300">Họ và tên</label>
+                  <label className="mb-1 block text-sm text-gray-300">{t('organizationSettings.fullNameLabel')}</label>
                   <input
                     value={userProfileForm.fullName}
                     onChange={(e) =>
                       setUserProfileForm((p) => ({ ...p, fullName: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-800 bg-[#040f2a] px-4 py-3 text-white"
+                    className="w-full rounded-xl border border-border bg-muted px-4 py-3 text-foreground"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm text-gray-300">Email</label>
+                  <label className="mb-1 block text-sm text-gray-300">{t('organizationSettings.emailLabel')}</label>
                   <input
                     value={user?.email || ''}
                     disabled
-                    className="w-full rounded-xl border border-slate-800 bg-[#040f2a]/60 px-4 py-3 text-gray-400"
+                    className="w-full rounded-xl border border-border bg-muted/60 px-4 py-3 text-muted-foreground"
                   />
                 </div>
                 <GradientButton variant="primary" onClick={handleSaveUserProfile}>
-                  Lưu thay đổi
+                  {t('organizationSettings.saveChanges')}
                 </GradientButton>
               </div>
             </GlassCard>
           )}
 
           {!isFullAccess && activeTab === 'notifications' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-4 text-xl font-bold text-white">Thông báo (tổ chức)</h3>
+            <GlassCard className={gc}>
+              <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.notificationsOrgTitle')}</h3>
               <div className="space-y-2">
-                {notificationSettings.map((s) => (
+                {notificationSettings.map((s) => {
+                  const def = NOTIFICATION_SETTING_DEFS.find((d) => d.id === s.id);
+                  return (
                   <label
                     key={s.id}
-                    className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-[#040f2a] p-4"
+                    className="flex cursor-pointer items-center justify-between rounded-xl border border-border bg-muted p-4"
                   >
-                    <span>{s.label}</span>
+                    <span>{def ? t(`organizationSettings.${def.labelKey}`) : s.id}</span>
                     <input
                       type="checkbox"
                       checked={s.checked}
@@ -1635,41 +1378,42 @@ function OrganizationSettingsPanel({
                       className="h-5 w-5 rounded"
                     />
                   </label>
-                ))}
+                  );
+                })}
               </div>
               <button
                 type="button"
                 className="mt-3 text-sm text-indigo-400 hover:underline"
                 onClick={() => {
                   persistMemberPrefs();
-                  toast.success('Đã lưu cài đặt thông báo');
+                  toast.success(t('organizationSettings.notificationsSaved'));
                 }}
               >
-                Lưu cài đặt thông báo
+                {t('organizationSettings.saveNotifications')}
               </button>
             </GlassCard>
           )}
 
           {!isFullAccess && activeTab === 'privacy' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-4 text-xl font-bold text-white">Quyền riêng tư</h3>
+            <GlassCard className={gc}>
+              <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.privacyTitle')}</h3>
               <div className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-sm text-gray-300">Hiển thị trạng thái online</label>
+                  <label className="mb-1 block text-sm text-gray-300">{t('organizationSettings.onlineStatusLabel')}</label>
                   <select
                     value={privacySettings.onlineStatus}
                     onChange={(e) =>
                       setPrivacySettings((p) => ({ ...p, onlineStatus: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-800 bg-[#040f2a] px-4 py-3 text-white"
+                    className="w-full rounded-xl border border-border bg-muted px-4 py-3 text-foreground"
                   >
-                    <option>Mọi người</option>
-                    <option>Chỉ đồng nghiệp</option>
-                    <option>Không ai</option>
+                    <option value="everyone">{t('organizationSettings.privacyEveryone')}</option>
+                    <option value="colleagues">{t('organizationSettings.privacyColleagues')}</option>
+                    <option value="nobody">{t('organizationSettings.privacyNobody')}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm text-gray-300">Ai có thể nhắn tin cho tôi</label>
+                  <label className="mb-1 block text-sm text-gray-300">{t('organizationSettings.dmPermissionLabel')}</label>
                   <select
                     value={privacySettings.directMessagePermission}
                     onChange={(e) =>
@@ -1678,10 +1422,10 @@ function OrganizationSettingsPanel({
                         directMessagePermission: e.target.value,
                       }))
                     }
-                    className="w-full rounded-xl border border-slate-800 bg-[#040f2a] px-4 py-3 text-white"
+                    className="w-full rounded-xl border border-border bg-muted px-4 py-3 text-foreground"
                   >
-                    <option>Mọi người</option>
-                    <option>Chỉ đồng nghiệp</option>
+                    <option value="everyone">{t('organizationSettings.privacyEveryone')}</option>
+                    <option value="colleagues">{t('organizationSettings.privacyColleagues')}</option>
                   </select>
                 </div>
                 <button
@@ -1689,63 +1433,141 @@ function OrganizationSettingsPanel({
                   className="text-sm text-indigo-400 hover:underline"
                   onClick={() => {
                     persistMemberPrefs();
-                    toast.success('Đã lưu quyền riêng tư');
+                    toast.success(t('organizationSettings.privacySaved'));
                   }}
                 >
-                  Lưu
+                  {t('common.save')}
                 </button>
               </div>
             </GlassCard>
           )}
 
           {!isFullAccess && activeTab === 'appearance' && (
-            <GlassCard className="border border-slate-800 bg-slate-900/60">
-              <h3 className="mb-4 text-xl font-bold text-white">Giao diện</h3>
+            <GlassCard className={gc}>
+              <h3 className="mb-4 text-xl font-bold text-foreground">{t('organizationSettings.appearanceTitle')}</h3>
               <div className="grid grid-cols-2 gap-3">
                 {[
-                  { id: 'dark', name: 'Tối', icon: '🌙' },
-                  { id: 'light', name: 'Sáng', icon: '☀️' },
-                ].map((t) => (
+                  { id: 'dark', labelKey: 'themeDark', icon: '🌙' },
+                  { id: 'light', labelKey: 'themeLight', icon: '☀️' },
+                ].map((themeItem) => (
                   <button
-                    key={t.id}
+                    key={themeItem.id}
                     type="button"
                     onClick={() => {
-                      setThemeMode(t.id);
+                      setThemeMode(themeItem.id);
                       persistMemberPrefs();
-                      toast.success(`Đã chọn giao diện ${t.name.toLowerCase()}`);
+                      toast.success(
+                        t('organizationSettings.themeSelected', {
+                          name: t(`organizationSettings.${themeItem.labelKey}`),
+                        })
+                      );
                     }}
                     className={`rounded-xl p-6 text-left transition-all ${
-                      themeMode === t.id
+                      themeMode === themeItem.id
                         ? 'bg-gradient-to-br from-purple-600 to-pink-600'
-                        : 'border border-slate-800 bg-[#040f2a] hover:bg-slate-800/70'
+                        : 'border border-border bg-muted hover:bg-slate-800/70'
                     }`}
                   >
-                    <div className="mb-2 text-4xl">{t.icon}</div>
-                    <div className="font-bold text-white">{t.name}</div>
+                    <div className="mb-2 text-4xl">{themeItem.icon}</div>
+                    <div className="font-bold text-foreground">{t(`organizationSettings.${themeItem.labelKey}`)}</div>
                   </button>
                 ))}
               </div>
             </GlassCard>
           )}
+    </>
+  );
+
+  return (
+    <>
+      {hideChrome ? (
+        <div className="min-w-0">{tabPanels}</div>
+      ) : suiteLayout ? (
+        <OrganizationSettingsFigmaLayout
+          organizationName={organization.name}
+          roleLabel={roleLabel}
+          roleHint={roleHint}
+          onBack={onBack}
+          tabs={figmaTabs}
+          activeTab={activeTab}
+          onTabChange={selectTab}
+        >
+          {tabPanels}
+        </OrganizationSettingsFigmaLayout>
+      ) : (
+        <div className={rootShell}>
+          <header className={pageHeader}>
+            <button type="button" onClick={onBack} className={backLinkCls}>
+              ← {t('organizationSettings.backOrgs')}
+            </button>
+            <h1 className="text-xl font-bold text-white md:text-2xl">{t('organizationSettings.settingsTitle')}</h1>
+            <p className="mt-1 text-sm font-semibold text-white/90">{organization.name}</p>
+            <p className="text-xs text-muted-foreground">
+              {t('organizationSettings.yourRole')} <span className="text-cyan-300">{roleLabel}</span>
+              {roleHint ? ` — ${roleHint}` : ''}
+            </p>
+          </header>
+
+          <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+            <aside className={asideShell}>
+              <nav className="flex flex-col gap-1 px-3">
+                {tabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => selectTab(tab.id)}
+                    className={activeTab === tab.id ? tabActiveCls : tabInactiveCls}
+                  >
+                    <span className="text-lg leading-none">{tab.icon}</span>
+                    <span>{tab.label}</span>
+                  </button>
+                ))}
+              </nav>
+            </aside>
+
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <div className={mobileTabBar}>
+                <div className="scrollbar-org-settings flex gap-1 overflow-x-auto pb-1">
+                  {tabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => selectTab(tab.id)}
+                      className={`whitespace-nowrap px-3 py-2 text-xs font-semibold ${
+                        activeTab === tab.id
+                          ? 'rounded-lg bg-gradient-to-r from-purple-600 to-pink-600 text-white'
+                          : 'rounded-lg border border-border bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      <span className="mr-0.5">{tab.icon}</span>
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="scrollbar-org-settings min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-6 md:px-10 md:py-8">
+                {tabPanels}
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
       <Modal
         isOpen={createDivisionModalOpen}
         onClose={() => setCreateDivisionModalOpen(false)}
-        title="Tạo khối"
+        title={t('organizationSettings.createDivisionTitle')}
         size="sm"
         layerClassName="z-[250]"
       >
-        <div className="space-y-3 text-slate-100">
-          <label className="block text-sm text-gray-300">
-            Chi nhánh
+        <div className="space-y-3 text-foreground">
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.branchLabel')}
             <select
               value={createDivisionBranchId}
               onChange={(e) => setCreateDivisionBranchId(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {structureBranches.map((branch) => (
                 <option key={branch._id} value={branch._id}>
@@ -1754,29 +1576,33 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Tên khối
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.divisionNameLabel')}
             <input
               value={createDivisionName}
               onChange={(e) => setCreateDivisionName(e.target.value)}
-              placeholder="Tên khối"
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              maxLength={UNIT_NAME_MAX_LENGTH}
+              placeholder={t('organizationSettings.divisionNamePh')}
+              className={STRUCTURE_SELECT_CLASS}
             />
           </label>
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setCreateDivisionModalOpen(false)}
-              className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-gray-200"
+              className={adminSecondaryBtnClass()}
             >
-              Hủy
+              {t('common.cancel')}
             </button>
             <button
               type="button"
-              onClick={handleCreateDivision}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+              onClick={() => createWithBusy('division', handleCreateDivision)}
+              disabled={Boolean(creatingKey) || !createDivisionName.trim()}
+              aria-busy={creatingKey === 'division'}
+              className={adminPrimaryBtnClass()}
             >
-              Tạo
+              <AdminBusySpinner busy={creatingKey === 'division'} />
+              {t('common.create')}
             </button>
           </div>
         </div>
@@ -1785,13 +1611,13 @@ function OrganizationSettingsPanel({
       <Modal
         isOpen={createDepartmentModalOpen}
         onClose={() => setCreateDepartmentModalOpen(false)}
-        title="Tạo phòng ban"
+        title={t('organizationSettings.createDepartmentTitle')}
         size="sm"
         layerClassName="z-[250]"
       >
-        <div className="space-y-3 text-slate-100">
-          <label className="block text-sm text-gray-300">
-            Chi nhánh
+        <div className="space-y-3 text-foreground">
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.branchLabel')}
             <select
               value={createDepartmentBranchId}
               onChange={(e) => {
@@ -1803,7 +1629,7 @@ function OrganizationSettingsPanel({
                 setCreateDepartmentBranchId(nextBranchId);
                 setCreateDepartmentDivisionId(nextDivisionId);
               }}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {structureBranches.map((branch) => (
                 <option key={branch._id} value={branch._id}>
@@ -1812,12 +1638,12 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Khối
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.divisionLabel')}
             <select
               value={createDepartmentDivisionId}
               onChange={(e) => setCreateDepartmentDivisionId(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {createDepartmentDivisions.map((division) => (
                 <option key={division._id} value={division._id}>
@@ -1826,29 +1652,33 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Tên phòng ban
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.departmentNameLabel')}
             <input
               value={createDepartmentName}
               onChange={(e) => setCreateDepartmentName(e.target.value)}
-              placeholder="Tên phòng ban"
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              maxLength={UNIT_NAME_MAX_LENGTH}
+              placeholder={t('organizationSettings.departmentNamePh')}
+              className={STRUCTURE_SELECT_CLASS}
             />
           </label>
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setCreateDepartmentModalOpen(false)}
-              className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-gray-200"
+              className={adminSecondaryBtnClass()}
             >
-              Hủy
+              {t('common.cancel')}
             </button>
             <button
               type="button"
-              onClick={handleCreateDepartment}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+              onClick={() => createWithBusy('department', handleCreateDepartment)}
+              disabled={Boolean(creatingKey) || !createDepartmentName.trim()}
+              aria-busy={creatingKey === 'department'}
+              className={adminPrimaryBtnClass()}
             >
-              Tạo
+              <AdminBusySpinner busy={creatingKey === 'department'} />
+              {t('common.create')}
             </button>
           </div>
         </div>
@@ -1857,13 +1687,13 @@ function OrganizationSettingsPanel({
       <Modal
         isOpen={createTeamModalOpen}
         onClose={() => setCreateTeamModalOpen(false)}
-        title="Tạo team"
+        title={t('organizationSettings.createTeamTitle')}
         size="sm"
         layerClassName="z-[250]"
       >
-        <div className="space-y-3 text-slate-100">
-          <label className="block text-sm text-gray-300">
-            Chi nhánh
+        <div className="space-y-3 text-foreground">
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.branchLabel')}
             <select
               value={createTeamBranchId}
               onChange={(e) => {
@@ -1879,7 +1709,7 @@ function OrganizationSettingsPanel({
                 setCreateTeamDivisionId(nextDivisionId);
                 setCreateTeamDepartmentId(nextDepartmentId);
               }}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {structureBranches.map((branch) => (
                 <option key={branch._id} value={branch._id}>
@@ -1888,8 +1718,8 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Khối
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.divisionLabel')}
             <select
               value={createTeamDivisionId}
               onChange={(e) => {
@@ -1903,7 +1733,7 @@ function OrganizationSettingsPanel({
                 setCreateTeamDivisionId(nextDivisionId);
                 setCreateTeamDepartmentId(nextDepartmentId);
               }}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {createTeamDivisions.map((division) => (
                 <option key={division._id} value={division._id}>
@@ -1912,12 +1742,12 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Phòng ban
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.departmentLabel')}
             <select
               value={createTeamDepartmentId}
               onChange={(e) => setCreateTeamDepartmentId(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {createTeamDepartments.map((department) => (
                 <option key={department._id} value={department._id}>
@@ -1926,29 +1756,33 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Tên team
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.teamNameLabel')}
             <input
               value={createTeamName}
               onChange={(e) => setCreateTeamName(e.target.value)}
-              placeholder="Tên team"
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              maxLength={UNIT_NAME_MAX_LENGTH}
+              placeholder={t('organizationSettings.teamNamePh')}
+              className={STRUCTURE_SELECT_CLASS}
             />
           </label>
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setCreateTeamModalOpen(false)}
-              className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-gray-200"
+              className={adminSecondaryBtnClass()}
             >
-              Hủy
+              {t('common.cancel')}
             </button>
             <button
               type="button"
-              onClick={handleCreateTeam}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+              onClick={() => createWithBusy('team', handleCreateTeam)}
+              disabled={Boolean(creatingKey) || !createTeamName.trim()}
+              aria-busy={creatingKey === 'team'}
+              className={adminPrimaryBtnClass()}
             >
-              Tạo
+              <AdminBusySpinner busy={creatingKey === 'team'} />
+              {t('common.create')}
             </button>
           </div>
         </div>
@@ -1957,39 +1791,39 @@ function OrganizationSettingsPanel({
       <Modal
         isOpen={createChannelModalOpen}
         onClose={() => setCreateChannelModalOpen(false)}
-        title="Tạo kênh"
+        title={t('organizationSettings.createChannelTitle')}
         size="sm"
         layerClassName="z-[250]"
       >
-        <div className="space-y-3 text-slate-100">
+        <div className="space-y-3 text-foreground">
           <div className="grid grid-cols-2 gap-2">
-            <label className="block text-sm text-gray-300">
-              Loại kênh
+            <label className={adminLabelClass()}>
+              {t('organizationSettings.channelTypeLabel')}
               <select
                 value={createChannelType}
                 onChange={(e) => setCreateChannelType(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+                className={STRUCTURE_SELECT_CLASS}
               >
-                <option value="chat">Chat</option>
-                <option value="voice">Voice</option>
+                <option value="chat">{t('organizationSettings.channelTypeChat')}</option>
+                <option value="voice">{t('organizationSettings.channelTypeVoice')}</option>
               </select>
             </label>
-            <label className="block text-sm text-gray-300">
-              Cấp tạo
+            <label className={adminLabelClass()}>
+              {t('organizationSettings.channelLevelLabel')}
               <select
                 value={createChannelLevel}
                 onChange={(e) => setCreateChannelLevel(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+                className={STRUCTURE_SELECT_CLASS}
               >
-                <option value="division">Khối</option>
-                <option value="department">Phòng ban</option>
-                <option value="team">Team</option>
+                <option value="division">{t('organizationSettings.levelDivision')}</option>
+                <option value="department">{t('organizationSettings.levelDepartment')}</option>
+                <option value="team">{t('organizationSettings.levelTeam')}</option>
               </select>
             </label>
           </div>
 
-          <label className="block text-sm text-gray-300">
-            Chi nhánh
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.branchLabel')}
             <select
               value={createChannelBranchId}
               onChange={(e) => {
@@ -2009,7 +1843,7 @@ function OrganizationSettingsPanel({
                 setCreateChannelDepartmentId(nextDepartmentId);
                 setCreateChannelTeamId(nextTeamId);
               }}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {structureBranches.map((branch) => (
                 <option key={branch._id} value={branch._id}>
@@ -2018,8 +1852,8 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Khối
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.divisionLabel')}
             <select
               value={createChannelDivisionId}
               onChange={(e) => {
@@ -2037,7 +1871,7 @@ function OrganizationSettingsPanel({
                 setCreateChannelDepartmentId(nextDepartmentId);
                 setCreateChannelTeamId(nextTeamId);
               }}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              className={STRUCTURE_SELECT_CLASS}
             >
               {createChannelDivisions.map((division) => (
                 <option key={division._id} value={division._id}>
@@ -2046,8 +1880,8 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Phòng ban
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.departmentLabel')}
             <select
               value={createChannelDepartmentId}
               onChange={(e) => {
@@ -2062,7 +1896,7 @@ function OrganizationSettingsPanel({
                 setCreateChannelTeamId(nextTeamId);
               }}
               disabled={createChannelLevel === 'division'}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white disabled:opacity-50"
+              className={adminInputClass('mt-1 disabled:opacity-50')}
             >
               {createChannelDepartments.map((department) => (
                 <option key={department._id} value={department._id}>
@@ -2071,13 +1905,13 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Team
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.teamLabel')}
             <select
               value={createChannelTeamId}
               onChange={(e) => setCreateChannelTeamId(e.target.value)}
               disabled={createChannelLevel !== 'team'}
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white disabled:opacity-50"
+              className={adminInputClass('mt-1 disabled:opacity-50')}
             >
               {createChannelTeams.map((team) => (
                 <option key={team._id} value={team._id}>
@@ -2086,29 +1920,33 @@ function OrganizationSettingsPanel({
               ))}
             </select>
           </label>
-          <label className="block text-sm text-gray-300">
-            Tên kênh
+          <label className={adminLabelClass()}>
+            {t('organizationSettings.channelNameLabel')}
             <input
               value={createChannelName}
               onChange={(e) => setCreateChannelName(e.target.value)}
-              placeholder="Tên kênh"
-              className="mt-1 w-full rounded-xl border border-slate-700 bg-[#040f2a] px-3 py-2 text-white"
+              maxLength={UNIT_NAME_MAX_LENGTH}
+              placeholder={t('organizationSettings.channelNamePh')}
+              className={STRUCTURE_SELECT_CLASS}
             />
           </label>
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setCreateChannelModalOpen(false)}
-              className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-gray-200"
+              className={adminSecondaryBtnClass()}
             >
-              Hủy
+              {t('common.cancel')}
             </button>
             <button
               type="button"
-              onClick={handleCreateChannel}
-              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white"
+              onClick={() => createWithBusy('channel', handleCreateChannel)}
+              disabled={Boolean(creatingKey) || !createChannelName.trim()}
+              aria-busy={creatingKey === 'channel'}
+              className={adminPrimaryBtnClass()}
             >
-              Tạo
+              <AdminBusySpinner busy={creatingKey === 'channel'} />
+              {t('common.create')}
             </button>
           </div>
         </div>
@@ -2117,30 +1955,33 @@ function OrganizationSettingsPanel({
       <Modal
         isOpen={deleteOrgModalOpen}
         onClose={closeDeleteOrgModal}
-        title="Xóa tổ chức vĩnh viễn?"
+        title={t('organizationSettings.deleteOrgModalTitle')}
         size="sm"
         layerClassName="z-[250]"
       >
-        <div className="space-y-4 text-slate-100">
-          <p className="text-sm text-gray-300">
-            Hành động này vô hiệu hóa tổ chức và không thể hoàn tác từ giao diện này.
+        <div className="space-y-4 text-foreground">
+          <p className="text-sm text-muted-foreground">
+            {t('organizationSettings.deleteOrgWarning')}
           </p>
-          <div className="rounded-xl border border-white/10 bg-[#040f2a] px-3 py-2 text-sm">
-            <span className="text-gray-400">Tên tổ chức: </span>
-            <span className="font-semibold text-white">{expectedOrgNameForDelete || '—'}</span>
+          <div className="rounded-xl border border-border bg-muted px-3 py-2 text-sm">
+            <span className="text-muted-foreground">{t('organizationSettings.orgNameConfirm')} </span>
+            <span className="font-semibold text-foreground">{expectedOrgNameForDelete || '—'}</span>
           </div>
           <div>
-            <label className="mb-1 block text-xs text-gray-400">
-              Nhập tên tổ chức để xác nhận.
+            <label htmlFor="org-settings-delete-confirm" className={adminLabelClass()}>
+              {t('organizationSettings.typeOrgNameConfirm')}
             </label>
             <input
+              id="org-settings-delete-confirm"
               type="text"
+              maxLength={ORG_NAME_MAX_LENGTH}
+              autoFocus
               value={deleteOrgNameInput}
               onChange={(e) => setDeleteOrgNameInput(e.target.value)}
-              placeholder="Nhập tên tổ chức"
+              placeholder={t('organizationSettings.typeOrgNamePh')}
               autoComplete="off"
               disabled={deletingOrg}
-              className="w-full rounded-xl border border-slate-700 bg-[#040f2a] px-4 py-3 text-white outline-none placeholder:text-gray-500 focus:border-indigo-500 disabled:opacity-50"
+              className={adminInputClass('disabled:opacity-50')}
             />
           </div>
           <div className="flex justify-end gap-2 pt-1">
@@ -2148,30 +1989,37 @@ function OrganizationSettingsPanel({
               type="button"
               onClick={closeDeleteOrgModal}
               disabled={deletingOrg}
-              className="rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-gray-200 hover:bg-white/5 disabled:opacity-50"
+              className={adminSecondaryBtnClass()}
             >
-              Hủy
+              {t('common.cancel')}
             </button>
             <button
               type="button"
               onClick={handleConfirmDeleteOrganization}
               disabled={!deleteNameMatches || deletingOrg || !expectedOrgNameForDelete}
-              className="rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-500 disabled:cursor-not-allowed disabled:bg-gray-600 disabled:text-gray-300"
+              aria-busy={deletingOrg}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-destructive px-4 py-2.5 text-sm font-semibold text-destructive-foreground transition-colors duration-150 hover:brightness-110 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:active:scale-100"
             >
-              {deletingOrg ? 'Đang xóa…' : 'Xóa tổ chức'}
+              <AdminBusySpinner busy={deletingOrg} />
+              {deletingOrg ? t('organizationSettings.deleting') : t('organizationSettings.deleteOrgBtn')}
             </button>
           </div>
         </div>
       </Modal>
 
       <ConfirmDialog
-        isOpen={roleDeleteConfirmId != null}
-        onClose={() => setRoleDeleteConfirmId(null)}
-        onConfirm={confirmDeleteRole}
-        title="Xóa vai trò"
-        message="Xóa vai trò này?"
-        confirmText="Xóa"
-        cancelText="Hủy"
+        isOpen={Boolean(revokeTarget)}
+        onClose={() => setRevokeTarget(null)}
+        onConfirm={() => handleRevokeChannelAccess(revokeTarget?.userId)}
+        title={t('organizationSettings.revokeConfirmTitle')}
+        message={t('organizationSettings.revokeConfirmMessage', {
+          name: revokeTarget?.displayName || '—',
+          channel: renameChannelName || '—',
+        })}
+        confirmText={t('organizationSettings.revoke')}
+        cancelText={t('common.cancel')}
+        variant="danger"
+        layerClassName="z-[260]"
       />
     </>
   );

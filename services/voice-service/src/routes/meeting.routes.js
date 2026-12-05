@@ -1,8 +1,8 @@
 const express = require('express');
-const internalGatewayAuth = require('/shared/middleware/internalGatewayAuth');
+const internalGatewayAuth = require('@enterprise/shared/middleware/internalGatewayAuth');
 const router = express.Router();
 const meetingController = require('../controllers/meeting.controller');
-const { authenticate } = require('/shared/middleware/auth');
+const { authenticate } = require('@enterprise/shared/middleware/auth');
 
 router.delete(
   '/internal/purge-organization/:organizationId',
@@ -12,18 +12,11 @@ router.delete(
 
 router.use(authenticate);
 
-// Cuộc gọi 1-1 bạn bè — đặt trước route động `/:meetingId`
-const callRoutes = require('./call.routes');
-router.use(callRoutes);
-
 // Tạo meeting mới
 router.post('/', meetingController.createMeeting.bind(meetingController));
 
 // Lấy danh sách meetings
 router.get('/', meetingController.getMeetings.bind(meetingController));
-
-// Bootstrap dữ liệu room cho WebRTC client (đặt trước dynamic route để tránh shadow route)
-router.get('/rooms/:roomId/bootstrap', meetingController.bootstrapRoom.bind(meetingController));
 
 // Lấy meeting theo ID
 router.get('/:meetingId', meetingController.getMeetingById.bind(meetingController));
@@ -40,10 +33,10 @@ router.post('/:meetingId/end', meetingController.endMeeting.bind(meetingControll
 // Thêm participant
 router.post('/:meetingId/participants', meetingController.addParticipant.bind(meetingController));
 
-// Xóa participant
+// Xóa / kick participant
 router.delete('/:meetingId/participants/:userId', meetingController.removeParticipant.bind(meetingController));
 
+// Mute participant (host / org admin)
+router.post('/:meetingId/participants/:userId/mute', meetingController.muteParticipant.bind(meetingController));
+
 module.exports = router;
-
-
-

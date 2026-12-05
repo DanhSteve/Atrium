@@ -1,83 +1,26 @@
 const Membership = require('../models/Membership');
+const Division = require('../models/Division');
 const Department = require('../models/Department');
 const Team = require('../models/Team');
-const Division = require('../models/Division');
 const {
   fetchUserRoleNamesInOrg,
   resolveUserHierarchyScopes,
 } = require('../utils/memberPlacementScope');
-const { logger } = require('/shared');
+const { upsertAssignmentsFromScopes, pickPrimaryScope } = require('./memberScopePolicy.service');
+const { logger } = require('@enterprise/shared');
 
-function pickPrimaryPlacement(scopes, { teams = [], departments = [] } = {}) {
-  if (!scopes) {
-    return { branchId: null, divisionId: null, departmentId: null, teamId: null };
-  }
-
-  if (scopes.teamIds?.size) {
-    const teamId = [...scopes.teamIds][0];
-    const team = teams.find((t) => String(t._id) === String(teamId));
-    return {
-      branchId: team?.branch ? String(team.branch) : null,
-      divisionId: team?.division ? String(team.division) : null,
-      departmentId: team?.department ? String(team.department) : null,
-      teamId: String(teamId),
-    };
-  }
-
-  if (scopes.departmentIds?.size) {
-    const departmentId = [...scopes.departmentIds][0];
-    const dept = departments.find((d) => String(d._id) === String(departmentId));
-    return {
-      branchId: dept?.branch ? String(dept.branch) : null,
-      divisionId: dept?.division ? String(dept.division) : null,
-      departmentId: String(departmentId),
-      teamId: null,
-    };
-  }
-
-  if (scopes.divisionIds?.size) {
-    const divisionId = [...scopes.divisionIds][0];
-    return {
-      branchId: null,
-      divisionId: String(divisionId),
-      departmentId: null,
-      teamId: null,
-    };
-  }
-
-  return { branchId: null, divisionId: null, departmentId: null, teamId: null };
+/** Graph auto-friend retired — derived dmRoster ACL; no-op. */
+function scheduleAutoFriendAfterRoleSync() {
+  return;
 }
 
-async function addUserToEntityMembers(Model, entityId, userId) {
-  if (!entityId || !userId) return;
-  await Model.updateOne({ _id: entityId }, { $addToSet: { members: userId } });
-}
-
-async function removeUserFromOtherTeams(orgId, userId, keepTeamId) {
-  await Team.updateMany(
-    {
-      organization: orgId,
-      isActive: true,
-      _id: keepTeamId ? { $ne: keepTeamId } : { $exists: true },
-      members: userId,
-    },
-    { $pull: { members: userId } }
-  );
-}
-
-async function removeUserFromOtherDepartments(orgId, userId, keepDeptId) {
-  await Department.updateMany(
-    {
-      organization: orgId,
-      _id: keepDeptId ? { $ne: keepDeptId } : { $exists: true },
-      members: userId,
-    },
-    { $pull: { members: userId } }
-  );
+/** Graph auto-friend retired — derived dmRoster ACL; no-op. */
+async function autoFriendDepartmentPeers() {
+  return { ok: true, noop: true };
 }
 
 /**
- * Đồng bộ Membership + Department.members / Team.members từ các role hierarchy (div_/dep_/team_).
+ * Đồng bộ RoleScopeAssignment từ các role hierarchy (div_/dep_/team_).
  * Gọi sau khi gán/gỡ role vị trí trong role-permission-service.
  */
 async function syncMembershipPlacementFromRoles(userId, organizationId) {
@@ -106,29 +49,152 @@ async function syncMembershipPlacementFromRoles(userId, organizationId) {
     departments,
     teams,
   });
-  const placement = pickPrimaryPlacement(scopes, { teams, departments });
 
-  const prevTeamId = membership.team ? String(membership.team) : null;
-  const prevDeptId = membership.department ? String(membership.department) : null;
+  const targetDivisionIds = [...(scopes.divisionIds || [])].map(String).filter(Boolean);
+  const targetDepartmentIds = [...(scopes.departmentIds || [])].map(String).filter(Boolean);
+  const targetTeamIds = [...(scopes.teamIds || [])].map(String).filter(Boolean);
 
-  membership.branch = placement.branchId || null;
-  membership.division = placement.divisionId || null;
-  membership.department = placement.departmentId || null;
-  membership.team = placement.teamId || null;
-  await membership.save();
-
-  if (placement.teamId) {
-    await addUserToEntityMembers(Team, placement.teamId, uid);
-    await removeUserFromOtherTeams(oid, uid, placement.teamId);
-  } else {
-    await removeUserFromOtherTeams(oid, uid, null);
+  // Đồng bộ member list theo scope role hiện tại:
+  // - role còn scope: giữ user trong cấp tương ứng
+  // - role bị gỡ: tự động pull user ra khỏi cấp không còn thuộc scope
+  // Department: enforce 1 user ↔ 1 phòng (primary = first scope id)
+  const primaryDepartmentId = targetDepartmentIds[0] || null;
+  if (targetDepartmentIds.length > 1) {
+    logger.info('[membershipPlacementSync] multi dept scopes collapsed to primary', {
+      userId: uid,
+      organizationId: oid,
+      primaryDepartmentId,
+      skipped: targetDepartmentIds.slice(1),
+    });
   }
 
-  if (placement.departmentId) {
-    await addUserToEntityMembers(Department, placement.departmentId, uid);
-    await removeUserFromOtherDepartments(oid, uid, placement.departmentId);
-  } else if (!placement.teamId) {
-    await removeUserFromOtherDepartments(oid, uid, null);
+  await Promise.all([
+    Division.updateMany(
+      {
+        organization: oid,
+        isActive: true,
+        members: uid,
+        ...(targetDivisionIds.length ? { _id: { $nin: targetDivisionIds } } : {}),
+      },
+      { $pull: { members: uid } }
+    ),
+    Team.updateMany(
+      {
+        organization: oid,
+        isActive: true,
+        members: uid,
+        ...(targetTeamIds.length ? { _id: { $nin: targetTeamIds } } : {}),
+      },
+      { $pull: { members: uid } }
+    ),
+  ]);
+
+  // Department members — chỉ qua departmentMembership.service (1 user ↔ 1 phòng).
+  const deptMembership = require('./departmentMembership.service');
+  try {
+    if (primaryDepartmentId) {
+      await deptMembership.addMembers(oid, primaryDepartmentId, [uid], { actorUserId: uid });
+    } else {
+      const holding = await Department.find({ organization: oid, members: uid }).select('_id').lean();
+      for (const d of holding) {
+        try {
+          await deptMembership.removeMember(oid, d._id, uid);
+        } catch (err) {
+          if (err.statusCode === 409) {
+            await Department.updateOne({ _id: d._id, head: uid }, { $set: { head: null } });
+            await deptMembership.removeMember(oid, d._id, uid).catch((e2) => {
+              logger.warn('[membershipPlacementSync] dept remove after clear head:', e2.message);
+            });
+          } else {
+            logger.warn('[membershipPlacementSync] dept remove:', err.message);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    logger.warn('[membershipPlacementSync] departmentMembership sync failed:', err.message);
+  }
+
+  await Promise.all([
+    targetDivisionIds.length
+      ? Division.updateMany(
+          { organization: oid, isActive: true, _id: { $in: targetDivisionIds } },
+          { $addToSet: { members: uid } }
+        )
+      : null,
+    targetTeamIds.length
+      ? Team.updateMany(
+          { organization: oid, isActive: true, _id: { $in: targetTeamIds } },
+          { $addToSet: { members: uid } }
+        )
+      : null,
+  ]);
+  // Huy P4: dual-sync OrgUnitMembership từ legacy dept/team (qua legacyRef)
+  let ouIds = [];
+  try {
+    const OrganizationalUnit = require('../models/OrganizationalUnit');
+    const OrgUnitMembership = require('../models/OrgUnitMembership');
+    const legacyPairs = [
+      ...targetDivisionIds.map((id) => ({ collection: 'Division', id })),
+      ...targetDepartmentIds.map((id) => ({ collection: 'Department', id })),
+      ...targetTeamIds.map((id) => ({ collection: 'Team', id })),
+    ];
+    if (legacyPairs.length) {
+      const or = legacyPairs.map((p) => ({
+        'legacyRef.collection': p.collection,
+        'legacyRef.id': p.id,
+      }));
+      const ous = await OrganizationalUnit.find({
+        organization: oid,
+        $or: or,
+        'attributes.isActive': { $ne: false },
+      })
+        .select('_id')
+        .lean();
+      ouIds = ous.map((u) => String(u._id));
+    }
+    await OrgUnitMembership.deleteMany({ organization: oid, userId: uid });
+    if (ouIds.length) {
+      const primaryId = ouIds[ouIds.length - 1];
+      await OrgUnitMembership.insertMany(
+        ouIds.map((unitId) => ({
+          organization: oid,
+          userId: uid,
+          unitId,
+          roleInUnit: 'member',
+          isPrimary: String(unitId) === String(primaryId),
+        })),
+        { ordered: false }
+      );
+    }
+  } catch (error) {
+    logger.warn('[membershipPlacementSync] OU membership sync skipped:', error.message);
+  }
+
+  await upsertAssignmentsFromScopes({
+    organizationId: oid,
+    userId: uid,
+    roleNames,
+    scopeSets: { ...scopes, ouIds },
+    source: 'role_sync',
+  });
+  const placement = pickPrimaryScope({ ...scopes, ouIds: new Set(ouIds) });
+
+  let departmentAutoFriend = null;
+  if (primaryDepartmentId) {
+    try {
+      departmentAutoFriend = await autoFriendDepartmentPeers(uid, oid, [primaryDepartmentId]);
+    } catch (error) {
+      logger.warn('[membershipPlacementSync] department auto-friend failed:', error.message);
+      departmentAutoFriend = { ok: false, reason: error.message };
+    }
+  }
+
+  if (targetDepartmentIds.length || targetTeamIds.length) {
+    scheduleAutoFriendAfterRoleSync(uid, {
+      departmentIds: targetDepartmentIds,
+      teamIds: targetTeamIds,
+    });
   }
 
   logger.info('[membershipPlacementSync] synced', {
@@ -137,19 +203,21 @@ async function syncMembershipPlacementFromRoles(userId, organizationId) {
     teamId: placement.teamId,
     departmentId: placement.departmentId,
     divisionId: placement.divisionId,
-    prevTeamId,
-    prevDeptId,
     roleCount: roleNames.length,
+    departmentAutoFriend: departmentAutoFriend?.ok
+      ? { ensured: departmentAutoFriend?.data?.ensured }
+      : departmentAutoFriend,
   });
 
   return {
     ok: true,
     placement,
     roleNames,
+    departmentAutoFriend,
   };
 }
 
 module.exports = {
   syncMembershipPlacementFromRoles,
-  pickPrimaryPlacement,
+  autoFriendDepartmentPeers,
 };

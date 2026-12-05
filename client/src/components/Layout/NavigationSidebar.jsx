@@ -6,6 +6,7 @@ import {
   Eye,
   FileText,
   ListTodo,
+  Link2,
   LogOut,
   MessageSquare,
   Mic,
@@ -14,7 +15,8 @@ import {
   Rocket,
   Sun,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import toast from 'react-hot-toast';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -23,9 +25,20 @@ import { useLocale } from '../../context/LocaleContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useAppStrings } from '../../locales/appStrings';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
+import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
 import api from '../../services/api';
-import friendService from '../../services/friendService';
-import { organizationAPI } from '../../services/api/organizationAPI';
+import {
+  buildCollaborateDocumentsPath,
+  buildCollaborateOrgNotificationsPath,
+  buildCollaborateTasksPath,
+  buildCommunicateChannelsPath,
+  getDefaultPathForSuite,
+  orgQueryFromSearch,
+  SUITE,
+} from '../../utils/suitePathUtils';
+import { useNotificationBadge, useOrganizationsMy } from '../../hooks/queries';
+import { queryKeys } from '../../lib/queryKeys';
 import {
     navDivider,
     navItemActive,
@@ -34,6 +47,9 @@ import {
     navOuterStrip,
     navSidebarRail,
     navTimeText,
+    shellNavRailBackdrop,
+    shellNavRailMenuBackdropZ,
+    shellNavRailZ,
     profileDropdownBody,
     profileDropdownCard,
     profileDropdownHeader,
@@ -41,6 +57,12 @@ import {
     tooltipBubble,
 } from '../../theme/shellTheme';
 import { getUserDisplayName } from '../../utils/helpers';
+import {
+  findOrgBySlug,
+  orgRecordId,
+  organizationsIdsKey,
+  workspacePayloadFromOrg,
+} from '../../utils/orgListUtils';
 import { removeToken } from '../../utils/tokenStorage';
 import ProfileModal from '../Profile/ProfileModal';
 import { ConfirmDialog } from '../Shared';
@@ -50,7 +72,7 @@ import Avatar from '../ui/Avatar';
 const iconBtn =
   'w-10 h-10 sm:w-11 sm:h-11 md:w-12 md:h-12 flex items-center justify-center shrink-0 rounded-xl transition-all duration-200';
 const orgAvatarBtn =
-  'relative flex h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold uppercase tracking-wide transition-all duration-200';
+  'relative flex h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 shrink-0 items-center justify-center rounded-xl border text-[11px] font-bold uppercase tracking-wide transition-all duration-200';
 
 /** Trang thông báo trong menu tổ chức — giữ sidebar org khi mở */
 const ORG_NOTIFICATIONS_PATH = '/notifications/organization';
@@ -71,7 +93,44 @@ const ORG_NAV_DEF = [
   { key: 'notifications', path: ORG_NOTIFICATIONS_PATH, bellBadge: true },
 ];
 
-const NavigationSidebar = ({ landingDemo = false } = {}) => {
+const COMMUNICATE_NAV_DEF = [
+  { key: 'friends', Icon: MessageSquare, path: '/communicate/chat/friends' },
+  { key: 'voice', Icon: Mic, path: '/communicate/voice' },
+  { key: 'notifications', path: '/communicate/notifications', bellBadge: true },
+];
+
+const COLLABORATE_NAV_DEF = [
+  { key: 'org', Icon: Building2, path: '/collaborate/workspaces', isWorkspaceEntry: true },
+  { key: 'tasks', Icon: ListTodo, path: '/collaborate/projects' },
+  { key: 'documents', Icon: FileText, path: '/collaborate/documents' },
+  { key: 'notifications', path: '/collaborate/notifications', bellBadge: true },
+];
+
+const ME_NAV_DEF = [
+  { key: 'dashboard', Icon: Home, path: '/me/dashboard' },
+  { key: 'calendar', Icon: Calendar, path: '/me/calendar' },
+  { key: 'settings', Icon: BarChart3, path: '/me/settings' },
+];
+
+function navDefForSuite(suite) {
+  if (suite === 'communicate') return COMMUNICATE_NAV_DEF;
+  if (suite === 'collaborate') return COLLABORATE_NAV_DEF;
+  if (suite === 'me') return ME_NAV_DEF;
+  return null;
+}
+
+const canUseHoverExpand = () =>
+  typeof window !== 'undefined' &&
+  window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+/** Giữ chỗ cột nav trong flex layout; rail tương tác render qua portal fixed. */
+const RAIL_LAYOUT_SPACER_CLASS = 'w-14 shrink-0 sm:w-16 md:w-[68px]';
+
+function navRailBackdropClassName(extra = '') {
+  return `${shellNavRailBackdrop} ${shellNavRailMenuBackdropZ}${extra ? ` ${extra}` : ''}`;
+}
+
+const NavigationSidebar = ({ suite: suiteProp = null } = {}) => {
   const [time, setTime] = useState(new Date());
   const location = useLocation();
   const navigate = useNavigate();
@@ -80,22 +139,48 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
     activeWorkspace,
     setActiveWorkspace,
     getLastWorkspacePath,
+    getLastCommunicatePath,
+    getLastCollaboratePath,
     lastWorkspaceSlug,
-    setLastWorkspaceSlug,
   } = useWorkspace();
+  const activeOrgId = String(
+    activeWorkspace?._id || activeWorkspace?.id || activeWorkspace?.organizationId || ''
+  ).trim();
   const { locale } = useLocale();
   const { t, dict } = useAppStrings();
+  const singleOrgMode = readSingleOrgModeFlag();
   const { isDarkMode, toggleTheme } = useTheme();
   const [profileOpen, setProfileOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [togglingInvisible, setTogglingInvisible] = useState(false);
-  const [sidebarExpanded, setSidebarExpanded] = useState(false);
-  const [bellBadgeCount, setBellBadgeCount] = useState(0);
+  /** Máy touch / LAN client không hover → giữ rail mở để icon menu luôn bấm được. */
+  const [sidebarExpanded, setSidebarExpanded] = useState(() => !canUseHoverExpand());
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
-  const [myOrganizations, setMyOrganizations] = useState([]);
-  const [createOrgMenuOpen, setCreateOrgMenuOpen] = useState(false);
+  const queryClient = useQueryClient();
   const [joinByLinkOpen, setJoinByLinkOpen] = useState(false);
   const [joinLinkInput, setJoinLinkInput] = useState('');
+  const railMeasureRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const el = railMeasureRef.current;
+    if (!el || typeof window === 'undefined') return undefined;
+
+    const syncRailWidth = () => {
+      const w = Math.ceil(el.getBoundingClientRect().width);
+      if (w > 0) {
+        document.documentElement.style.setProperty('--vh-nav-rail-width', `${w}px`);
+      }
+    };
+
+    syncRailWidth();
+    const ro = new ResizeObserver(syncRailWidth);
+    ro.observe(el);
+    window.addEventListener('resize', syncRailWidth);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncRailWidth);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setTime(new Date()), 1000);
@@ -103,123 +188,124 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
   }, []);
 
   useEffect(() => {
-    if (landingDemo) {
-      setBellBadgeCount(3);
-      return undefined;
+    setProfileOpen(false);
+    setJoinByLinkOpen(false);
+  }, []);
+
+  const onOrgRail = useMemo(() => {
+    if (suiteProp === 'communicate') {
+      return (
+        location.pathname.startsWith('/communicate/channels') ||
+        location.pathname.startsWith('/collaborate/notifications')
+      );
     }
-    let cancelled = false;
-    const loadBellBadge = async () => {
-      try {
-        const onOrgRail =
-          location.pathname.startsWith('/w/') ||
-          location.pathname.startsWith(ORG_NOTIFICATIONS_PATH);
-        const orgIdFromUrl = (() => {
-          if (!location.pathname.startsWith(ORG_NOTIFICATIONS_PATH)) return '';
-          const q = new URLSearchParams(location.search);
-          return String(q.get('organizationId') || q.get('orgId') || '').trim();
-        })();
-        const orgIdForBadge =
-          orgIdFromUrl ||
-          activeWorkspace?._id ||
-          activeWorkspace?.id ||
-          activeWorkspace?.organizationId ||
-          '';
-        const notifParams =
-          onOrgRail && orgIdForBadge
-            ? { scope: 'organization', organizationId: String(orgIdForBadge), limit: 1 }
-            : { scope: 'personal', limit: 1 };
+    if (suiteProp === 'collaborate') {
+      return (
+        location.pathname.startsWith('/collaborate/projects') ||
+        location.pathname.startsWith('/collaborate/tasks') ||
+        location.pathname.startsWith('/collaborate/documents') ||
+        location.pathname.startsWith('/collaborate/notifications')
+      );
+    }
+    if (suiteProp) return false;
+    return (
+      location.pathname.startsWith('/w/') ||
+      location.pathname.startsWith(ORG_NOTIFICATIONS_PATH)
+    );
+  }, [location.pathname, suiteProp]);
 
-        const requests = [
-          api.get('/notifications', { params: notifParams, skipGlobalErrorHandling: true }),
-        ];
-        if (!onOrgRail) {
-          requests.unshift(
-            friendService.getPendingRequests({ skipGlobalErrorHandling: true })
-          );
-        }
+  const orgIdForBadge = useMemo(() => {
+    let orgIdFromUrl = orgQueryFromSearch(location.search);
+    if (
+      !orgIdFromUrl &&
+      (location.pathname.startsWith(ORG_NOTIFICATIONS_PATH) ||
+        location.pathname.startsWith('/collaborate/notifications'))
+    ) {
+      orgIdFromUrl = orgQueryFromSearch(location.search);
+    }
+    return (
+      orgIdFromUrl ||
+      activeWorkspace?._id ||
+      activeWorkspace?.id ||
+      activeWorkspace?.organizationId ||
+      ''
+    );
+  }, [
+    location.pathname,
+    location.search,
+    activeWorkspace?._id,
+    activeWorkspace?.id,
+    activeWorkspace?.organizationId,
+  ]);
 
-        const results = await Promise.allSettled(requests);
-        let pending = 0;
-        let unread = 0;
-        if (!onOrgRail) {
-          const frRes = results[0];
-          const ntRes = results[1];
-          if (frRes?.status === 'fulfilled') {
-            const r = frRes.value;
-            const list = Array.isArray(r?.data?.data)
-              ? r.data.data
-              : Array.isArray(r?.data)
-                ? r.data
-                : [];
-            pending = list.length;
-          }
-          if (ntRes?.status === 'fulfilled') {
-            const d = ntRes.value?.data?.data ?? ntRes.value?.data;
-            unread = Number(d?.unreadCount) || 0;
-          }
-        } else {
-          const ntRes = results[0];
-          if (ntRes?.status === 'fulfilled') {
-            const d = ntRes.value?.data?.data ?? ntRes.value?.data;
-            unread = Number(d?.unreadCount) || 0;
-          }
-        }
-        if (!cancelled) setBellBadgeCount(pending + unread);
-      } catch {
-        if (!cancelled) setBellBadgeCount(0);
-      }
-    };
-    loadBellBadge();
-    const intervalId = setInterval(loadBellBadge, 60000);
-    return () => {
-      cancelled = true;
-      clearInterval(intervalId);
-    };
-  }, [landingDemo, location.pathname, activeWorkspace?._id, activeWorkspace?.id, activeWorkspace?.organizationId]);
+  const notificationScope =
+    (suiteProp === 'collaborate' &&
+      (location.pathname.startsWith('/collaborate/notifications') || (onOrgRail && orgIdForBadge))) ||
+    (!suiteProp && onOrgRail && orgIdForBadge)
+      ? 'organization'
+      : 'personal';
+
+  const { unreadCount } = useNotificationBadge({
+    scope: notificationScope,
+    organizationId: orgIdForBadge,
+    enabled: true,
+  });
+
+  const bellBadgeCount = unreadCount;
+
+  const { data: organizationsFromQuery = [] } = useOrganizationsMy({
+    enabled: true,
+  });
+
+  const myOrganizations = organizationsFromQuery;
+  const orgListIdsKey = useMemo(
+    () =>
+      organizationsIdsKey(organizationsFromQuery),
+    [organizationsFromQuery]
+  );
+  const workspaceUrlSyncRef = useRef('');
+
+  const refreshOrganizations = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.organizations.my() });
+  }, [queryClient]);
 
   useEffect(() => {
-    if (profileOpen || createOrgMenuOpen || joinByLinkOpen) setSidebarExpanded(true);
-  }, [profileOpen, createOrgMenuOpen, joinByLinkOpen]);
+    if (profileOpen || joinByLinkOpen) setSidebarExpanded(true);
+  }, [profileOpen, joinByLinkOpen]);
 
   useEffect(() => {
     if (sidebarExpanded) return;
     if (profileOpen) setProfileOpen(false);
-    if (createOrgMenuOpen) setCreateOrgMenuOpen(false);
     if (joinByLinkOpen) setJoinByLinkOpen(false);
-  }, [sidebarExpanded, profileOpen, createOrgMenuOpen, joinByLinkOpen]);
-
-  const loadMyOrganizations = useCallback(async () => {
-    if (landingDemo) {
-      setMyOrganizations([
-        { _id: 'demo-org-1', name: 'Alpha Corp', slug: 'alpha-corp' },
-        { _id: 'demo-org-2', name: 'BetaLabs', slug: 'betalabs' },
-      ]);
-      return;
-    }
-    try {
-      const payload = await organizationAPI.getOrganizations();
-      const list = Array.isArray(payload?.data)
-        ? payload.data
-        : Array.isArray(payload?.data?.data)
-          ? payload.data.data
-          : Array.isArray(payload)
-            ? payload
-            : [];
-      setMyOrganizations(list);
-    } catch {
-      setMyOrganizations([]);
-    }
-  }, [landingDemo]);
+  }, [sidebarExpanded, profileOpen, joinByLinkOpen]);
 
   useEffect(() => {
-    loadMyOrganizations();
-  }, [loadMyOrganizations]);
+    if (location.pathname.startsWith('/workspaces')) {
+      refreshOrganizations();
+    }
+  }, [location.pathname, refreshOrganizations]);
+
+  /** Tránh overlay menu backdrop kẹt sau điều hướng — chặn click/hover toàn màn hình. */
+  useEffect(() => {
+    setProfileOpen(false);
+    setJoinByLinkOpen(false);
+    setLogoutConfirmOpen(false);
+    setSidebarExpanded(!canUseHoverExpand());
+    setTooltip((p) => (p.show ? { ...p, show: false } : p));
+    workspaceUrlSyncRef.current = '';
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
-    if (!landingDemo && location.pathname.startsWith('/workspaces')) {
-      loadMyOrganizations();
-    }
-  }, [location.pathname, landingDemo, loadMyOrganizations]);
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      setProfileOpen(false);
+      setJoinByLinkOpen(false);
+      setLogoutConfirmOpen(false);
+      setTooltip((p) => (p.show ? { ...p, show: false } : p));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const orgIdFromUrl = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -231,62 +317,53 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
     return match ? decodeURIComponent(match[1]) : '';
   }, [location.pathname]);
 
-  /** Đồng bộ workspace đang chọn với URL (/w/:slug hoặc ?organizationId=) */
+  /** Đồng bộ workspace đang chọn (legacy /w/:slug; org từ context, không ghi URL). */
   useEffect(() => {
-    if (landingDemo || myOrganizations.length === 0) return;
+    if (!orgListIdsKey) return;
 
     let target = null;
-    if (slugFromPath) {
-      target =
-        myOrganizations.find((o) => String(o?.slug || '') === slugFromPath) || null;
+    if (!suiteProp && slugFromPath) {
+      target = findOrgBySlug(myOrganizations, slugFromPath);
     } else if (orgIdFromUrl) {
-      target =
-        myOrganizations.find((o) => String(o?._id || o?.id || '') === orgIdFromUrl) || null;
+      target = myOrganizations.find((o) => orgRecordId(o) === orgIdFromUrl) || null;
+    }
+    if (!target) return;
+
+    const id = orgRecordId(target);
+    const slug = String(target.slug || '').trim();
+    const syncKey = `${slugFromPath}|${orgIdFromUrl}|${id}`;
+    const currentId = orgRecordId(activeWorkspace);
+    const currentSlug = String(activeWorkspace?.slug || '').trim();
+    if (workspaceUrlSyncRef.current === syncKey && currentId === id && currentSlug === slug) {
+      return;
+    }
+    if (currentId === id && currentSlug === slug) {
+      workspaceUrlSyncRef.current = syncKey;
+      return;
     }
 
-    if (!target) return;
-    const id = String(target._id || target.id || '');
-    const slug = String(target.slug || '').trim();
-    const currentId = String(activeWorkspace?._id || activeWorkspace?.id || '');
-    if (currentId === id && String(activeWorkspace?.slug || '') === slug) return;
+    workspaceUrlSyncRef.current = syncKey;
+    setActiveWorkspace(workspacePayloadFromOrg(target));
+  }, [slugFromPath, orgIdFromUrl, orgListIdsKey, setActiveWorkspace, suiteProp, activeWorkspace]);
 
-    setActiveWorkspace({
-      _id: id,
-      id,
-      slug,
-      name: target.name,
-      organizationId: id,
-      myRole: target.myRole,
-    });
-    if (slug) setLastWorkspaceSlug(slug);
-  }, [
-    slugFromPath,
-    orgIdFromUrl,
-    myOrganizations,
-    landingDemo,
-    activeWorkspace?._id,
-    activeWorkspace?.id,
-    activeWorkspace?.slug,
-    setActiveWorkspace,
-    setLastWorkspaceSlug,
-  ]);
-
-  const timeLocale = locale === 'en' ? 'en-US' : 'vi-VN';
+  const LOCALE_TAG_EN = 'en-US';
+  const LOCALE_TAG_VI = 'vi-VN';
+  const timeLocale = locale === 'en' ? LOCALE_TAG_EN : LOCALE_TAG_VI;
   const currentTime = time.toLocaleTimeString(timeLocale, { hour: '2-digit', minute: '2-digit' });
 
   const hasWorkspaceContext = Boolean(activeWorkspace?.slug || String(lastWorkspaceSlug || '').trim());
   const activeWorkspaceId = activeWorkspace?._id || activeWorkspace?.id || activeWorkspace?.organizationId || '';
-  const inOrganizationContext =
-    location.pathname.startsWith('/w/') ||
-    location.pathname.startsWith(ORG_NOTIFICATIONS_PATH) ||
-    (hasWorkspaceContext && location.pathname.startsWith('/documents'));
+  const inOrganizationContext = suiteProp
+    ? suiteProp === 'communicate' || suiteProp === 'collaborate'
+    : location.pathname.startsWith('/w/') ||
+      location.pathname.startsWith(ORG_NOTIFICATIONS_PATH) ||
+      (hasWorkspaceContext && location.pathname.startsWith('/documents'));
   const navItems = useMemo(() => {
-    const base = inOrganizationContext
-      ? ORG_NAV_DEF
-      : PUBLIC_NAV_DEF;
+    const suiteNav = navDefForSuite(suiteProp);
+    const base = suiteNav || (inOrganizationContext ? ORG_NAV_DEF : PUBLIC_NAV_DEF);
     return base.map((def) => {
       const copy = dict?.nav?.[def.key] || {};
-      const fallbackLabel = def.key === 'org' ? 'Workspace' : def.key;
+      const fallbackLabel = def.key === 'org' ? t('nav.workspaces') : def.key;
       const label = copy.label || fallbackLabel;
       const tooltip = copy.tooltip || label;
       if (def.bellBadge) {
@@ -301,16 +378,13 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
         isWorkspaceEntry: Boolean(def.isWorkspaceEntry),
       };
     });
-  }, [dict, inOrganizationContext, locale]);
+  }, [dict, inOrganizationContext, locale, suiteProp, t]);
   const displayName = getUserDisplayName(user);
   const isInvisible = Boolean(user?.isInvisible);
   const isOnline = !isInvisible && String(user?.status || '').toLowerCase() === 'online';
 
   const handleToggleInvisible = async () => {
-    if (landingDemo) {
-      toast(t('nav.toastDemoInvisible'), { icon: '🔒' });
-      return;
-    }
+
     if (togglingInvisible) return;
     const nextInvisible = !isInvisible;
 
@@ -321,19 +395,14 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
       setProfileOpen(false);
     } catch (error) {
       console.error('Toggle invisible mode failed:', error);
-      toast.error(error?.response?.data?.message || t('nav.toastInvisibleErr'));
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('nav.toastInvisibleErr') }));
     } finally {
       setTogglingInvisible(false);
     }
   };
 
   const performLogout = async () => {
-    if (landingDemo) {
-      toast(t('nav.toastDemoLogout'), { icon: '🔒' });
-      setProfileOpen(false);
-      setLogoutConfirmOpen(false);
-      return;
-    }
+
 
     try {
       await Promise.race([logout(), new Promise((resolve) => setTimeout(resolve, 1500))]);
@@ -351,10 +420,7 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
   };
 
   const handleLogoutClick = () => {
-    if (landingDemo) {
-      performLogout();
-      return;
-    }
+
     setLogoutConfirmOpen(true);
     setProfileOpen(false);
   };
@@ -380,21 +446,14 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
     }
   };
 
-  const handleOpenCreateWorkspace = () => {
-    setCreateOrgMenuOpen(false);
-    setJoinByLinkOpen(false);
-    navigate('/workspaces', { state: { openCreateWorkspace: true } });
-  };
-
   const handleOpenJoinByLink = () => {
-    setCreateOrgMenuOpen(false);
     setJoinByLinkOpen(true);
   };
 
   const handleJoinByLinkSubmit = () => {
     const { orgId, token } = extractInvitePayloadFromInput(joinLinkInput);
     if (!orgId || !token) {
-      toast.error('Link mời không hợp lệ');
+      toast.error(t('organizations.inviteLinkInvalid'));
       return;
     }
     const params = new URLSearchParams({
@@ -403,40 +462,44 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
     });
     setJoinByLinkOpen(false);
     setJoinLinkInput('');
-    navigate(`/workspaces?${params.toString()}`);
-    loadMyOrganizations();
+    navigate(
+      suiteProp === 'collaborate'
+        ? `/collaborate/workspaces?${params.toString()}`
+        : `/workspaces?${params.toString()}`
+    );
+    refreshOrganizations();
   };
 
   const handleSelectOrganization = (org) => {
     if (!org) return;
-    const id = String(org._id || org.id || '');
+    const id = orgRecordId(org);
     const slug = String(org.slug || '').trim();
-    setActiveWorkspace({
-      _id: id,
-      id,
-      slug,
-      name: org.name,
-      organizationId: id,
-      myRole: org.myRole,
-    });
-    if (slug) setLastWorkspaceSlug(slug);
-    setCreateOrgMenuOpen(false);
+    workspaceUrlSyncRef.current = `|${slug}|${id}`;
+    setActiveWorkspace(workspacePayloadFromOrg(org));
     setJoinByLinkOpen(false);
 
     const path = location.pathname;
-    if (path.startsWith(ORG_NOTIFICATIONS_PATH)) {
-      navigate(`${ORG_NOTIFICATIONS_PATH}?organizationId=${encodeURIComponent(id)}`);
+    if (suiteProp === 'communicate') {
+      navigate(buildCommunicateChannelsPath());
       return;
     }
-    if (path.startsWith('/documents')) {
-      navigate(`/documents?organizationId=${encodeURIComponent(id)}`);
+    if (suiteProp === 'collaborate') {
+      if (path.startsWith('/collaborate/documents')) {
+        navigate(buildCollaborateDocumentsPath(id));
+        return;
+      }
+      if (path.startsWith('/collaborate/notifications')) {
+        navigate(buildCollaborateOrgNotificationsPath(id));
+        return;
+      }
+      navigate(buildCollaborateTasksPath(id));
       return;
     }
-    if (path.startsWith('/w/') || inOrganizationContext) {
-      navigate(slug ? `/w/${encodeURIComponent(slug)}` : '/workspaces');
+    if (path.startsWith(ORG_NOTIFICATIONS_PATH) || path.startsWith('/documents')) {
+      navigate(`/workspaces?orgId=${encodeURIComponent(id)}`);
       return;
     }
-    navigate(slug ? `/w/${encodeURIComponent(slug)}` : '/workspaces');
+    navigate('/workspaces');
   };
 
   const isOrganizationActive = (org) => {
@@ -450,51 +513,68 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
   };
 
   const isActivePath = (path) => {
-    if (path === '/workspaces') {
-      return location.pathname.startsWith('/workspaces') || location.pathname.startsWith('/w/');
-    }
-    if (path === '/notifications') {
+    if (path === '/workspaces' || path === '/collaborate/workspaces') {
       return (
-        location.pathname === '/notifications' || location.pathname === '/notifications/'
+        location.pathname.startsWith('/workspaces') ||
+        location.pathname.startsWith('/w/') ||
+        location.pathname === '/collaborate/workspaces'
       );
     }
-    if (path === ORG_NOTIFICATIONS_PATH) {
-      return location.pathname.startsWith(ORG_NOTIFICATIONS_PATH);
+    if (path === '/notifications' || path === '/communicate/notifications') {
+      return (
+        location.pathname === '/notifications' ||
+        location.pathname === '/notifications/' ||
+        location.pathname === '/communicate/notifications'
+      );
+    }
+    if (path === ORG_NOTIFICATIONS_PATH || path === '/collaborate/notifications') {
+      return (
+        location.pathname.startsWith(ORG_NOTIFICATIONS_PATH) ||
+        location.pathname.startsWith('/collaborate/notifications')
+      );
     }
     if (path === '/') return location.pathname === '/';
-    return location.pathname.startsWith(path);
+    return location.pathname === path || location.pathname.startsWith(`${path}/`);
   };
 
-  const workspaceTab = useMemo(() => {
-    const params = new URLSearchParams(location.search);
-    const tab = String(params.get('tab') || '').trim().toLowerCase();
-    return tab;
-  }, [location.search]);
-
   const getOrgNavTargetPath = (item) => {
-    const workspacePath = getLastWorkspacePath();
+    if (suiteProp === 'communicate') {
+      if (item.key === 'channels' || item.key === 'org') return getLastCommunicatePath();
+      if (item.key === 'notifications') return '/communicate/notifications';
+      return item.path;
+    }
+    if (suiteProp === 'collaborate') {
+      if (item.key === 'org') return '/collaborate/workspaces';
+      if (item.key === 'tasks') return getLastCollaboratePath();
+      if (item.key === 'documents') return buildCollaborateDocumentsPath(activeOrgId);
+      if (item.key === 'notifications') return buildCollaborateOrgNotificationsPath(activeOrgId);
+      return item.path;
+    }
     if (item.key === 'notifications') {
       if (!inOrganizationContext) return '/notifications';
-      if (activeWorkspaceId) {
-        return `${ORG_NOTIFICATIONS_PATH}?organizationId=${encodeURIComponent(activeWorkspaceId)}`;
-      }
-      return ORG_NOTIFICATIONS_PATH;
+      return getLastWorkspacePath();
     }
     if (!inOrganizationContext) return item.path;
-    if (item.key === 'org') return workspacePath;
-    if (item.key === 'tasks') return `${workspacePath}?tab=tasks`;
-    if (item.key === 'documents' && activeWorkspaceId) {
-      return `/documents?organizationId=${encodeURIComponent(activeWorkspaceId)}`;
-    }
+    if (item.key === 'org') return getLastWorkspacePath();
     return item.path;
   };
 
   const isNavItemActive = (item) => {
-    if (inOrganizationContext && item.key === 'org') {
-      return location.pathname.startsWith('/w/') && workspaceTab !== 'tasks';
+    if (suiteProp === 'communicate' && item.key === 'channels') {
+      return location.pathname.startsWith('/communicate/channels');
     }
-    if (inOrganizationContext && item.key === 'tasks') {
-      return location.pathname.startsWith('/w/') && workspaceTab === 'tasks';
+    if (suiteProp === 'collaborate' && item.key === 'tasks') {
+      const path = location.pathname;
+      return (
+        path.startsWith('/collaborate/projects') ||
+        path.startsWith('/collaborate/tasks')
+      );
+    }
+    if (suiteProp === 'collaborate' && item.key === 'documents') {
+      return location.pathname.startsWith('/collaborate/documents');
+    }
+    if (suiteProp === 'collaborate' && item.key === 'notifications') {
+      return location.pathname.startsWith('/collaborate/notifications');
     }
     return isActivePath(item.path);
   };
@@ -503,7 +583,7 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
 
   const Tooltip = ({ label, children, className = '' }) => {
     const handleEnter = (e) => {
-      if (createOrgMenuOpen || joinByLinkOpen) return;
+      if (joinByLinkOpen) return;
       const rect = e.currentTarget.getBoundingClientRect();
       setTooltip({
         show: true,
@@ -525,9 +605,9 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
   };
 
   useEffect(() => {
-    if (!createOrgMenuOpen && !joinByLinkOpen) return;
+    if (!joinByLinkOpen) return;
     setTooltip((prev) => (prev.show ? { ...prev, show: false } : prev));
-  }, [createOrgMenuOpen, joinByLinkOpen]);
+  }, [joinByLinkOpen]);
 
   const tooltipArrowClass = isDarkMode
     ? 'border-transparent border-r-[8px] border-r-slate-800 border-y-[6px] border-y-transparent border-l-0'
@@ -557,27 +637,36 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
   const activeCls = navItemActive();
   const timeCls = navTimeText(isDarkMode);
   const divCls = navDivider(isDarkMode);
-  const createOrgShortLabelRaw = t('organizations.createOrgShort');
-  const createOrgShortLabel = String(createOrgShortLabelRaw || '').includes('.')
-    ? 'Tạo tổ chức'
-    : createOrgShortLabelRaw;
+  const joinByLinkLabel = t('nav.joinByInviteLink');
 
-  return (
-    <>
+  const railNode = (
       <div
-        className={`relative flex h-screen shrink-0 flex-col overflow-hidden border-r transition-[width] duration-300 ease-out ${borderR} ${
-          sidebarExpanded ? 'w-14 sm:w-16 md:w-[68px]' : 'w-2'
-        }`}
-        onMouseEnter={() => setSidebarExpanded(true)}
+        ref={railMeasureRef}
+        className={`fixed inset-y-0 left-0 ${shellNavRailZ} isolate flex h-screen shrink-0 flex-col border-r transition-[width] duration-300 ease-out ${borderR} w-14 overflow-visible pointer-events-auto touch-manipulation sm:w-16 md:w-[68px]`}
+        onMouseEnter={() => {
+          if (canUseHoverExpand()) setSidebarExpanded(true);
+        }}
         onMouseLeave={() => {
-          if (!profileOpen && !createOrgMenuOpen && !joinByLinkOpen) setSidebarExpanded(false);
+          if (!canUseHoverExpand()) return;
+          if (!profileOpen && !joinByLinkOpen) setSidebarExpanded(false);
+        }}
+        onPointerDown={() => {
+          if (!canUseHoverExpand()) setSidebarExpanded(true);
         }}
         title={sidebarExpanded ? undefined : t('nav.railHint')}
       >
         <div className={`flex h-full min-w-[56px] shrink-0 flex-col overflow-y-hidden overflow-x-visible sm:w-16 md:w-[68px] w-14 ${rail}`}>
           <div className="scrollbar-overlay flex flex-1 min-h-0 flex-col items-center gap-1 overflow-x-visible overflow-y-auto py-3">
             <Link
-              to="/dashboard"
+              to={
+                suiteProp === 'communicate'
+                  ? getDefaultPathForSuite(SUITE.COMMUNICATE)
+                  : suiteProp === 'collaborate'
+                    ? getDefaultPathForSuite(SUITE.COLLABORATE)
+                    : suiteProp === 'me'
+                      ? getDefaultPathForSuite(SUITE.ME)
+                      : '/dashboard'
+              }
               className={`${iconBtn} ${navLogoTile()} shrink-0`}
               aria-label={t('nav.brandHome')}
             >
@@ -612,7 +701,11 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
                 const Icon = item.Icon;
                 const active = isNavItemActive(item);
                 const targetPath = item.isWorkspaceEntry
-                  ? getLastWorkspacePath()
+                  ? suiteProp === 'communicate'
+                    ? getLastCommunicatePath()
+                    : suiteProp === 'collaborate'
+                      ? '/collaborate/workspaces'
+                      : getLastWorkspacePath()
                   : getOrgNavTargetPath(item);
                 return (
                   <Tooltip key={idx} label={item.tooltip ?? item.label}>
@@ -630,13 +723,14 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
               })}
             </nav>
 
+            {(suiteProp === 'communicate' || suiteProp === 'collaborate' || (!suiteProp && inOrganizationContext)) && (
             <>
               <div className={`my-1 h-px w-8 ${divCls}`} />
               <div className="flex w-full flex-col items-center gap-1.5">
                 {myOrganizations.map((org) => {
                   const active = isOrganizationActive(org);
                   return (
-                    <Tooltip key={String(org?._id || org?.slug || org?.name)} label={org?.name || 'Workspace'}>
+                    <Tooltip key={String(org?._id || org?.slug || org?.name)} label={org?.name || t('nav.workspaces')}>
                       <button
                         type="button"
                         onClick={() => handleSelectOrganization(org)}
@@ -649,13 +743,13 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
                               ? 'border-white/15 bg-white/5 text-slate-200 hover:border-white/30 hover:bg-white/10'
                               : 'border-slate-300 bg-white text-slate-800 hover:border-cyan-300 hover:bg-slate-50'
                         }`}
-                        aria-label={org?.name || 'Workspace'}
+                        aria-label={org?.name || t('nav.workspaces')}
                         aria-current={active ? 'true' : undefined}
                       >
                         {active && (
                           <span className="absolute -left-2 h-5 w-1 rounded-r-full bg-cyan-400" aria-hidden />
                         )}
-                        <span>{(org?.name || 'W').slice(0, 2).toUpperCase()}</span>
+                        <span>{(org?.name || t('nav.workspaces')).slice(0, 2).toUpperCase()}</span>
                         {Number(org?.onlineMembers || 0) > 0 && (
                           <span
                             className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 ${
@@ -668,27 +762,25 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
                     </Tooltip>
                   );
                 })}
-                {!landingDemo && (
-                  <Tooltip label={createOrgShortLabel}>
+                {!singleOrgMode && (
+                  <Tooltip label={joinByLinkLabel}>
                     <button
                       type="button"
-                      onClick={() => {
-                        setJoinByLinkOpen(false);
-                        setCreateOrgMenuOpen(true);
-                      }}
+                      onClick={handleOpenJoinByLink}
                       className={`${orgAvatarBtn} ${
                         isDarkMode
                           ? 'border-dashed border-emerald-400/50 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400 hover:bg-emerald-500/20'
                           : 'border-dashed border-emerald-400 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100'
                       }`}
-                      aria-label={createOrgShortLabel}
+                      aria-label={joinByLinkLabel}
                     >
-                      <span className="text-xl font-light leading-none">+</span>
+                      <Link2 className="h-5 w-5" strokeWidth={1.75} aria-hidden />
                     </button>
                   </Tooltip>
                 )}
               </div>
             </>
+            )}
 
             <Tooltip label={isDarkMode ? t('nav.themeLight') : t('nav.themeDark')}>
               <button
@@ -718,68 +810,38 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
           </div>
         </div>
       </div>
+  );
+
+  return (
+    <>
+      <div className={`${RAIL_LAYOUT_SPACER_CLASS} h-screen shrink-0 pointer-events-none`} aria-hidden />
+      {typeof document !== 'undefined' ? createPortal(railNode, document.body) : railNode}
 
       <ProfileModal isOpen={isProfileModalOpen} onClose={() => setIsProfileModalOpen(false)} />
       {tooltipPortal}
-      {createOrgMenuOpen &&
-        createPortal(
-          <>
-            <div className="fixed inset-0 z-[998]" onClick={() => setCreateOrgMenuOpen(false)} />
-            <div
-              className={`fixed left-20 top-1/2 z-[999] w-[280px] -translate-y-1/2 rounded-2xl border p-4 shadow-xl ${
-                isDarkMode
-                  ? 'border-white/10 bg-[#111622] text-slate-100'
-                  : 'border-slate-200 bg-white text-slate-900'
-              }`}
-            >
-              <div className="mb-3 text-sm font-bold">Thêm tổ chức</div>
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleOpenCreateWorkspace}
-                  className={`w-full rounded-lg px-3 py-2 text-left text-sm font-semibold transition ${
-                    isDarkMode
-                      ? 'bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30'
-                      : 'bg-cyan-100 text-cyan-900 hover:bg-cyan-200'
-                  }`}
-                >
-                  Tạo tổ chức
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenJoinByLink}
-                  className={`w-full rounded-lg px-3 py-2 text-left text-sm transition ${
-                    isDarkMode
-                      ? 'bg-white/5 text-slate-200 hover:bg-white/10'
-                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-                  }`}
-                >
-                  Tham gia bằng link
-                </button>
-              </div>
-            </div>
-          </>,
-          document.body
-        )}
       {joinByLinkOpen &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-[998]" onClick={() => setJoinByLinkOpen(false)} />
             <div
-              className={`fixed left-1/2 top-1/2 z-[999] w-[420px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-4 shadow-xl ${
+              className={navRailBackdropClassName()}
+              onClick={() => setJoinByLinkOpen(false)}
+              aria-hidden
+            />
+            <div
+              className={`fixed left-1/2 top-1/2 z-[1190] w-[420px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-4 shadow-xl ${
                 isDarkMode
                   ? 'border-white/10 bg-[#111622] text-slate-100'
                   : 'border-slate-200 bg-white text-slate-900'
               }`}
             >
-              <div className="mb-1 text-base font-bold">Tham gia tổ chức</div>
+              <div className="mb-1 text-base font-bold">{t('nav.joinOrganization')}</div>
               <div className={`mb-3 text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                Dán link mời có `inviteToken` để tham gia nhanh.
+                {t('nav.pasteInviteLinkHint')}
               </div>
               <input
                 value={joinLinkInput}
                 onChange={(event) => setJoinLinkInput(event.target.value)}
-                placeholder="Dán link mời (inviteToken)"
+                placeholder={t('nav.pasteInviteLinkPlaceholder')}
                 className={`w-full rounded-lg border px-3 py-2 text-sm outline-none ${
                   isDarkMode
                     ? 'border-white/10 bg-white/5 text-white placeholder:text-slate-400 focus:border-cyan-400/60'
@@ -799,13 +861,13 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
                 <button
                   type="button"
                   onClick={handleJoinByLinkSubmit}
-                  className={`rounded-lg px-3 py-2 text-sm font-semibold transition ${
+                  className={`rounded-lg px-3 py-2 text-sm font-semibold transition motion-reduce:transition-none ${
                     isDarkMode
                       ? 'bg-cyan-500/25 text-cyan-100 hover:bg-cyan-500/35'
                       : 'bg-cyan-100 text-cyan-900 hover:bg-cyan-200'
                   }`}
                 >
-                  Tham gia
+                  {t('workspace.join')}
                 </button>
               </div>
             </div>
@@ -816,20 +878,17 @@ const NavigationSidebar = ({ landingDemo = false } = {}) => {
       {profileOpen &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-[998]" onClick={() => setProfileOpen(false)} />
             <div
-              className={`fixed bottom-6 left-20 z-[999] w-[320px] animate-slideUp overflow-hidden rounded-2xl ${profileDropdownCard(isDarkMode)}`}
+              className={navRailBackdropClassName()}
+              onClick={() => setProfileOpen(false)}
+              aria-hidden
+            />
+            <div
+              className={`fixed bottom-6 left-20 z-[1190] w-[320px] animate-slideUp overflow-hidden rounded-2xl ${profileDropdownCard(isDarkMode)}`}
             >
               <div className={`relative px-4 pb-4 pt-6 ${profileDropdownHeader()}`}>
                 <div className="flex items-center gap-3">
-                  <div className="relative">
-                    <Avatar user={user} size="lg" online />
-                    <span
-                      className={`absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full border-2 ${
-                        isDarkMode ? 'border-[#151c2c]' : 'border-white'
-                      } ${isOnline ? 'bg-emerald-400' : 'bg-slate-400'}`}
-                    />
-                  </div>
+                  <Avatar user={user} size="lg" online={isOnline} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">{displayName}</div>
                     <div className="truncate text-xs text-white/80">{user?.username || user?.email || ''}</div>

@@ -10,7 +10,7 @@ if (process.env.NODE_ENV === 'production') {
 
 const app = require('./app');
 // Sử dụng hàm connectDB / disconnectDB / connectRedis chung từ /shared
-const { connectDB, disconnectDB, connectRedis } = require('/shared');
+const { connectDB, disconnectDB, connectRedis } = require('@enterprise/shared');
 
 const PORT = process.env.PORT || 3001;
 
@@ -24,6 +24,16 @@ connectDB()
     app.listen(PORT, () => {
       console.log(`Auth Service đang chạy trên cổng ${PORT}`);
       console.log('[AuthService] ✅ Server ready to accept requests');
+      try {
+        const { getSecurityFeatureFlags } = require('./config/securityFeatureFlags');
+        const flags = getSecurityFeatureFlags();
+        console.log(
+          '[AuthService] Wave C security flags (stubs, no auth flow change):',
+          JSON.stringify(flags)
+        );
+      } catch (err) {
+        console.warn('[AuthService] securityFeatureFlags load skipped:', err.message);
+      }
     });
   })
   .catch((error) => {

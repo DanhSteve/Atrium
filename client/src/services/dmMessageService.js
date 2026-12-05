@@ -10,9 +10,27 @@ const DM_PAGE_SIZE = 50;
 export const dmMessageService = {
   pageSize: DM_PAGE_SIZE,
 
-  /** GET /messages?receiverId=&page=&limit= */
-  getConversation(peerId, page = 1, limit = DM_PAGE_SIZE) {
-    return api.get('/messages', { params: { receiverId: peerId, page, limit } });
+  /**
+   * GET /messages?receiverId=&limit= — pagination qua pageToken (không gửi page legacy).
+   * @param {string} peerId
+   * @param {{ pageToken?: string|null, limit?: number }} opts
+   */
+  getConversation(peerId, opts = {}) {
+    const normalized =
+      typeof opts === 'number'
+        ? { limit: opts }
+        : opts && typeof opts === 'object'
+          ? opts
+          : {};
+    const params = {
+      receiverId: peerId,
+      limit: normalized.limit ?? DM_PAGE_SIZE,
+      fields: 'summary',
+    };
+    if (normalized.pageToken) {
+      params.pageToken = normalized.pageToken;
+    }
+    return api.get('/messages', { params });
   },
 
   /** GET /messages?receiverId=&markConversationRead=1 */
@@ -27,6 +45,11 @@ export const dmMessageService = {
     return api.get('/messages', { params: { unreadByPeer: 1 } });
   },
 
+  /** GET /messages?lastByPeer=1 — tin DM mới nhất theo từng peer (rail snippet). */
+  getLastByPeer() {
+    return api.get('/messages', { params: { lastByPeer: 1, fields: 'summary' } });
+  },
+
   addReaction(messageId, emoji) {
     return api.post(`/messages/${messageId}/reactions`, { emoji });
   },
@@ -39,11 +62,24 @@ export const dmMessageService = {
     return api.patch(`/messages/${messageId}/recall`);
   },
 
-  /** GET /messages?receiverId=&search=1&q= */
-  searchConversation(peerId, q, page = 1, limit = 50) {
-    return api.get('/messages', {
-      params: { receiverId: peerId, q, search: 1, page, limit },
-    });
+  /** GET /messages?receiverId=&search=1&q= — trang đầu không gửi page; older dùng pageToken. */
+  searchConversation(peerId, q, opts = {}) {
+    const normalized =
+      typeof opts === 'number'
+        ? { limit: arguments[3] ?? 50, pageToken: arguments[2] || undefined }
+        : opts && typeof opts === 'object'
+          ? opts
+          : {};
+    const params = {
+      receiverId: peerId,
+      q,
+      search: 1,
+      limit: normalized.limit ?? 50,
+    };
+    if (normalized.pageToken) {
+      params.pageToken = normalized.pageToken;
+    }
+    return api.get('/messages', { params });
   },
 
   unwrap,

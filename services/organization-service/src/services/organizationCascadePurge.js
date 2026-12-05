@@ -1,6 +1,6 @@
 const axios = require('axios');
-const { mongoose } = require('/shared/config/mongo');
-const { getRedisClient, logger } = require('/shared');
+const { mongoose } = require('@enterprise/shared/config/mongo');
+const { getRedisClient, logger } = require('@enterprise/shared');
 const Membership = require('../models/Membership');
 const JoinApplication = require('../models/JoinApplication');
 const Channel = require('../models/Channel');
@@ -13,19 +13,21 @@ const Organization = require('../models/Organization');
 const ChannelAccess = require('../models/ChannelAccess');
 const ChannelRoleAccess = require('../models/ChannelRoleAccess');
 const ScopeRoleAccess = require('../models/ScopeRoleAccess');
+const RoleScopeAssignment = require('../models/RoleScopeAssignment');
 
 const GATEWAY_INTERNAL_TOKEN = String(process.env.GATEWAY_INTERNAL_TOKEN || '').trim();
 const CHAT_INTERNAL_TOKEN = String(process.env.CHAT_INTERNAL_TOKEN || '').trim();
 
-const TASK_SERVICE_URL = (process.env.TASK_SERVICE_URL || 'http://task-service:3009').replace(/\/$/, '');
-const DOCUMENT_SERVICE_URL = (process.env.DOCUMENT_SERVICE_URL || 'http://document-service:3010').replace(/\/$/, '');
-const VOICE_SERVICE_URL = (process.env.VOICE_SERVICE_URL || 'http://voice-service:3005').replace(/\/$/, '');
-const CHAT_SERVICE_URL = (process.env.CHAT_SERVICE_URL || 'http://chat-service:3006').replace(/\/$/, '');
-const AI_TASK_SERVICE_URL = (process.env.AI_TASK_SERVICE_URL || 'http://ai-task-service:3020').replace(/\/$/, '');
-const ROLE_PERMISSION_SERVICE_URL = (process.env.ROLE_PERMISSION_SERVICE_URL || 'http://role-permission-service:3015').replace(
-  /\/$/,
-  ''
-);
+const PROJECT_SERVICE_URL = String(process.env.PROJECT_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!PROJECT_SERVICE_URL) {
+  throw new Error('Thiếu biến môi trường: PROJECT_SERVICE_URL');
+}
+const VOICE_SERVICE_URL = String(process.env.VOICE_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!VOICE_SERVICE_URL) throw new Error('Thiếu biến môi trường: VOICE_SERVICE_URL');
+const CHAT_SERVICE_URL = String(process.env.CHAT_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!CHAT_SERVICE_URL) throw new Error('Thiếu biến môi trường: CHAT_SERVICE_URL');
+const ROLE_PERMISSION_SERVICE_URL = String(process.env.ROLE_PERMISSION_SERVICE_URL || '').trim().replace(/\/+$/, '');
+if (!ROLE_PERMISSION_SERVICE_URL) throw new Error('Thiếu biến môi trường: ROLE_PERMISSION_SERVICE_URL');
 const PURGE_MAX_RETRIES = 5;
 const PURGE_RETRY_DELAY_MS = 2000;
 
@@ -79,27 +81,41 @@ async function requestWithRetry(requestFn, errorPrefix, { maxRetries = PURGE_MAX
 }
 
 async function purgeRemoteTasks(organizationId) {
-  const url = `${TASK_SERVICE_URL}/api/tasks/internal/purge-organization/${encodeURIComponent(organizationId)}`;
+  const url = `${PROJECT_SERVICE_URL}/api/tasks/internal/purge-organization/${encodeURIComponent(organizationId)}`;
   await requestWithRetry(
     () => axios.delete(url, { headers: gatewayHeaders(), timeout: 120000, validateStatus: () => true }),
-    'task-service purge'
+    'project-service purge'
   );
 }
 
+/** In-process Document wipe (document-service retired into org). */
 async function purgeRemoteDocuments(organizationId) {
-  const url = `${DOCUMENT_SERVICE_URL}/internal/documents/purge-organization/${encodeURIComponent(organizationId)}`;
-  await requestWithRetry(
-    () => axios.delete(url, { headers: gatewayHeaders(), timeout: 120000, validateStatus: () => true }),
-    'document-service purge'
+  const Document = require('../models/Document');
+  const { buildOrganizationDocumentPurgeFilter } = require('../utils/documentPurgeFilter');
+  const filter = buildOrganizationDocumentPurgeFilter(organizationId);
+  if (!filter) {
+    throw new Error(`document purge: invalid organizationId ${organizationId}`);
+  }
+  const result = await Document.deleteMany(filter);
+  logger.info(
+    `[organizationCascadePurge] documents deleted=${result.deletedCount} org=${organizationId}`
   );
 }
 
 async function purgeRemoteMeetings(organizationId) {
   const url = `${VOICE_SERVICE_URL}/api/meetings/internal/purge-organization/${encodeURIComponent(organizationId)}`;
-  await requestWithRetry(
-    () => axios.delete(url, { headers: gatewayHeaders(), timeout: 120000, validateStatus: () => true }),
-    'voice-service purge'
-  );
+  try {
+    // Huy: soft-fail nhanh — voice Mongo thường lệch env; không được kéo dài cascade > gateway timeout
+    await requestWithRetry(
+      () => axios.delete(url, { headers: gatewayHeaders(), timeout: 15000, validateStatus: () => true }),
+      'voice-service purge',
+      { maxRetries: 1 }
+    );
+  } catch (error) {
+    logger.warn(
+      `[organizationCascadePurge] voice-service purge skipped for ${organizationId}: ${error?.message || error}`
+    );
+  }
 }
 
 async function purgeRemoteChatMessages(organizationId) {
@@ -112,14 +128,6 @@ async function purgeRemoteChatMessages(organizationId) {
         { headers: chatHeaders(), timeout: 120000, validateStatus: () => true }
       ),
     'chat-service purge'
-  );
-}
-
-async function purgeRemoteAiTaskData(organizationId) {
-  const url = `${AI_TASK_SERVICE_URL}/api/ai/tasks/internal/purge-organization/${encodeURIComponent(organizationId)}`;
-  await requestWithRetry(
-    () => axios.delete(url, { headers: gatewayHeaders(), timeout: 120000, validateStatus: () => true }),
-    'ai-task-service purge'
   );
 }
 
@@ -154,6 +162,17 @@ async function purgeRemoteRoles(organizationId) {
 async function purgeLocalOrganizationRecords(organizationId) {
   const oid = new mongoose.Types.ObjectId(String(organizationId));
 
+  try {
+    const OrganizationalUnit = require('../models/OrganizationalUnit');
+    const OrgUnitMembership = require('../models/OrgUnitMembership');
+    const OrgLevelSchema = require('../models/OrgLevelSchema');
+    await OrgUnitMembership.deleteMany({ organization: oid });
+    await OrganizationalUnit.deleteMany({ organization: oid });
+    await OrgLevelSchema.deleteMany({ organization: oid });
+  } catch (e) {
+    logger.warn(`[organizationCascadePurge] OU/schema wipe skipped: ${e?.message || e}`);
+  }
+
   await Team.deleteMany({ organization: oid });
   await Channel.deleteMany({ organization: oid });
   await Department.deleteMany({ organization: oid });
@@ -161,9 +180,16 @@ async function purgeLocalOrganizationRecords(organizationId) {
   await Branch.deleteMany({ organization: oid });
   await Server.deleteMany({ organizationId: oid });
   await JoinApplication.deleteMany({ organization: oid });
+  try {
+    const CompanyInvite = require('../models/CompanyInvite');
+    await CompanyInvite.deleteMany({ organization: oid });
+  } catch (e) {
+    logger.warn(`[organizationCascadePurge] CompanyInvite wipe skipped: ${e?.message || e}`);
+  }
   await ChannelAccess.deleteMany({ organization: oid });
   await ChannelRoleAccess.deleteMany({ organization: oid });
   await ScopeRoleAccess.deleteMany({ organization: oid });
+  await RoleScopeAssignment.deleteMany({ organization: oid });
   await Membership.deleteMany({ organization: oid });
 
   const redis = getRedisClient();
@@ -194,7 +220,6 @@ async function purgeOrganizationEverywhere(organizationId) {
     purgeRemoteDocuments(oidStr),
     purgeRemoteMeetings(oidStr),
     purgeRemoteChatMessages(oidStr),
-    purgeRemoteAiTaskData(oidStr),
     purgeRemoteRoles(oidStr),
   ]);
 

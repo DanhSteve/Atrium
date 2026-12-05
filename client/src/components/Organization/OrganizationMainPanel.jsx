@@ -1,47 +1,149 @@
+import { useQueryClient } from '@tanstack/react-query';
+import {
+    AlertCircle,
+    AtSign,
+    Bell,
+    Calendar,
+    ChevronLeft,
+    ChevronsDown,
+    ClipboardList,
+    FileText,
+    Hash,
+    PanelLeft,
+    Image as ImageIcon,
+    MessageSquare,
+    Mic,
+    Paperclip,
+    Plus,
+    Search,
+    Send,
+    Settings,
+    Smile,
+    Users,
+    Video,
+    X
+} from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useLocale } from '../../context/LocaleContext';
 import { useTheme } from '../../context/ThemeContext';
+import OrganizationDocumentsWorkspacePanel from '../../features/orgDocuments/OrganizationDocumentsWorkspacePanel';
+import OrganizationNotificationsWorkspacePanel from '../../features/orgNotifications/OrganizationNotificationsWorkspacePanel';
 import { useAppStrings } from '../../locales/appStrings';
-import CreateTaskFromAiModal from '../Chat/CreateTaskFromAiModal';
-import { getAiTaskEligibility, AI_TASK_TOOLTIP_SHORT } from '../../utils/aiTaskEligibility';
+import useTaskWorkspaceScope from '../../hooks/useTaskWorkspaceScope';
+import { entShell, roleBadgeClass, roleBadgeLabel } from '../../theme/enterpriseWorkspace';
+import { isWorkspaceAuxTab, normalizeWorkspaceTab } from '../../utils/workspaceTabUtils';
+import DepartmentMeetingsPanel from './DepartmentMeetingsPanel';
+import DepartmentMembersPanel from './DepartmentMembersPanel';
 
+import ProjectHubChangeRequestDetailDrawer from '../../features/projects/hub/ProjectHubChangeRequestDetailDrawer';
+import WorkItemDetail from '../../features/projects/hub/WorkItemDetail/WorkItemDetail';
+import { queryKeys } from '../../lib/queryKeys';
+import { fetchChatMediaFile } from '../../utils/chatGifStickerSend';
+import { normalizeComposerFile } from '../../utils/composerAttachmentUtils';
+import { isHoursSoftWarning } from '../../utils/hoursSoftWarning';
+import { shouldPlaceToolbarBelowBubble } from '../../utils/messageToolbarPlacement';
 import {
-  Bell,
-  ChevronsDown,
-  Filter,
-  Hash,
-  Home,
-  LayoutGrid,
-  List,
-  MessageSquare,
-  Plus,
-  Search,
-  Settings,
-  Zap,
-} from 'lucide-react';
-
-import { Modal } from '../Shared';
-import UnifiedChatComposer from '../Chat/UnifiedChatComposer';
-import ChatUploadProgressBar from '../Chat/ChatUploadProgressBar';
+  resolveLineChatScope,
+  resolveScopedWorkspaceChannels,
+} from '../../utils/orgChannelScope';
+import {
+  CHAT_RAIL_BASE_W,
+  CHAT_RAIL_MAX_W,
+  CHAT_RAIL_MIN_W,
+} from '../../utils/orgWorkspaceLayoutPrefs';
+import {
+  channelNameToDisplaySlug,
+  displayDepartmentName,
+  resolveChannelHeaderDescription,
+} from '../../utils/orgEntityDisplay';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
+import ChatContextPicker from '../Chat/ChatContextPicker';
+import ChatContextPreview from '../Chat/ChatContextPreview';
 import { ChatMessageAttachmentBody } from '../Chat/ChatFileAttachment';
+import ChatUploadProgressBar from '../Chat/ChatUploadProgressBar';
+import ComposerEmojiPicker from '../Chat/ComposerEmojiPicker';
+import UnifiedChatComposer from '../Chat/UnifiedChatComposer';
+import { contextCallTargetFromMessage, normalizeMessageRefs } from '../Chat/chatContextRefs';
+import { Modal } from '../Shared';
+import UserAvatar from '../Shared/UserAvatar';
+import ChannelMessageMoreMenu from './ChannelMessageMoreMenu';
 import ChannelMessageToolbar from './ChannelMessageToolbar';
 import OrgMessageInlineEditor from './OrgMessageInlineEditor';
-import ChannelMessageMoreMenu from './ChannelMessageMoreMenu';
-import TasksKanbanDnd, { COL_DONE, COL_PROGRESS, COL_TODO } from '../Tasks/TasksKanbanDnd';
-import { shouldPlaceToolbarBelowBubble } from '../../utils/messageToolbarPlacement';
-import { COMPOSER_EMOJI_LIST } from '../../utils/chatEmojiList';
-import { displayDepartmentName, channelNameToDisplaySlug } from '../../utils/orgEntityDisplay';
 
-import OrganizationVoiceChannelView from './OrganizationVoiceChannelView';
-import OrganizationWorkspaceStructureSidebar from './OrganizationWorkspaceStructureSidebar';
-import OrganizationSidebarAudioBar from './OrganizationSidebarAudioBar';
-import OrganizationVoiceConnectionPanel from './OrganizationVoiceConnectionPanel';
 import VoiceAudioSettingsPanel from '../../pages/Voice/VoiceAudioSettingsPanel';
 import { loadVoiceAudioPrefs } from '../../pages/Voice/voiceAudioPrefs';
-import { entShell, roleBadgeClass, roleBadgeLabel } from '../../theme/enterpriseWorkspace';
-import { parseMessageMentions } from '../../utils/parseMessageMentions';
+import { mapProjectsToBoardPickerRows, projectAPI } from '../../services/api/projectAPI';
+import {
+    taskAPI,
+    unwrapTaskApiPayload,
+    unwrapTaskBoardDetailPayload
+} from '../../services/api/taskAPI';
+import { buildCollaborateProjectsNewPath } from '../../utils/suitePathUtils';
 import { collectMentionLabelsFromContacts } from '../../utils/tokenizeMessageMentions';
+import OrgMessageHoverActions from '../Chat/OrgMessageHoverActions';
+import OrganizationChatView from './OrganizationChatView';
+import OrganizationSidebarAudioBar from './OrganizationSidebarAudioBar';
+import OrganizationVoiceChannelView from './OrganizationVoiceChannelView';
+import OrganizationVoiceConnectionPanel from './OrganizationVoiceConnectionPanel';
+import OrganizationWorkspaceStructureSidebar from './OrganizationWorkspaceStructureSidebar';
+import {
+    FIGMA_ORG_CHANNEL_HEADER,
+    FIGMA_ORG_CHANNEL_HEADER_DESC,
+    FIGMA_ORG_CHANNEL_HEADER_TITLE,
+    FIGMA_ORG_CHANNEL_ICON_BTN,
+} from './figmaOrganizationClasses';
+import { channelUnreadCount } from './organizationStructureTheme';
+
+function isContextCallMessage(message) {
+  return String(message?.visibility?.mode || '') === 'project_intersection';
+}
+
+function contextCallProjectId(row) {
+  return String(row?.projectId || row?._id || '').trim();
+}
+
+function MessageContextChips({ message, isDarkMode, t, onOpen }) {
+  const refs = normalizeMessageRefs(message);
+  const call = contextCallTargetFromMessage(message);
+  if (!call && !refs.length) return null;
+  const chipCls = `mb-2 w-full rounded-xl border px-3 py-2 text-left ${
+    isDarkMode ? 'border-indigo-400/25 bg-indigo-500/10' : 'border-indigo-200 bg-indigo-50'
+  }`;
+  return (
+    <>
+      {call ? (
+        <button
+          type="button"
+          className={chipCls}
+          onClick={() => onOpen(call)}
+          aria-label={t('orgPanel.contextRefChipAria', { label: call.label || t('orgPanel.contextCallFallback') })}
+        >
+          <div
+            className={`text-[10px] font-semibold uppercase tracking-wide ${
+              isDarkMode ? 'text-indigo-200' : 'text-indigo-700'
+            }`}
+          >
+            {t('orgPanel.contextCallBadge')}
+          </div>
+          <div className="text-sm font-semibold">{call.label || t('orgPanel.contextCallFallback')}</div>
+        </button>
+      ) : null}
+      {refs.map((ref) => (
+        <button
+          key={`${ref.kind}-${ref.id}`}
+          type="button"
+          className={chipCls}
+          onClick={() => onOpen(ref)}
+          aria-label={t('orgPanel.contextRefChipAria', { label: ref.label || ref.id })}
+        >
+          <span className="font-mono text-sm font-semibold">{ref.label || ref.id}</span>
+        </button>
+      ))}
+    </>
+  );
+}
 
 function messageDayKey(iso) {
   if (!iso) return '';
@@ -90,6 +192,20 @@ function senderAvatarUrl(message, isMine, currentUser) {
   return null;
 }
 
+function senderUserId(message, isMine, currentUser) {
+  if (isMine) {
+    const id = currentUser?.id || currentUser?._id || currentUser?.userId;
+    return id != null ? String(id) : null;
+  }
+  const u = message?.senderId;
+  if (u && typeof u === 'object') {
+    const id = u._id || u.id || u.userId;
+    return id != null ? String(id) : null;
+  }
+  if (u != null && u !== '') return String(u);
+  return null;
+}
+
 function userInitialsFromProfile(user) {
   const name =
     user?.displayName || user?.fullName || user?.username || user?.email?.split?.('@')?.[0] || '';
@@ -99,18 +215,342 @@ function userInitialsFromProfile(user) {
   return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 }
 
+function FigmaOrgChatComposer({
+  canWriteInChannel,
+  channelReadOnly,
+  chSlug,
+  placeholder: placeholderOverride,
+  fileInputRef,
+  imageInputRef,
+  messageInput,
+  mentionItems = [],
+  onChangeMessageInput,
+  onClearReply,
+  onCreateContactCard,
+  onCreatePoll,
+  onOpenContextPicker,
+  onOpenEmoji,
+  onSendMessage,
+  hasContextCall = false,
+  replyingToMessage,
+  replyToLabel,
+  selectedChannelId,
+  sendingMessage,
+  t,
+}) {
+  const MAX_TEXTAREA_HEIGHT = 120;
+  const disabled = !selectedChannelId || sendingMessage || channelReadOnly;
+  const sendDisabled = disabled || (!String(messageInput || '').trim() && !hasContextCall);
+  const placeholder =
+    placeholderOverride ||
+    (channelReadOnly
+      ? t('orgPanel.composerReadOnlyHint')
+      : selectedChannelId
+        ? t('orgPanel.composerFigmaHint', {
+            ch: chSlug || t('organizations.channelNameFallback'),
+          })
+        : t('orgPanel.composerPlaceholder'));
+  const iconButton =
+    'flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:-translate-y-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0';
+
+  const inputRef = useRef(null);
+  const mentionMenuRef = useRef(null);
+  const mentionButtonRef = useRef(null);
+  const [showMentionMenu, setShowMentionMenu] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+
+  const safeMentionItems = useMemo(
+    () => (Array.isArray(mentionItems) ? mentionItems.filter((item) => item && item.label) : []),
+    [mentionItems]
+  );
+
+  const filteredMentionItems = useMemo(() => {
+    const q = mentionQuery.trim().toLowerCase();
+    if (!q) return safeMentionItems;
+    return safeMentionItems.filter((item) => {
+      const label = String(item.label || '').toLowerCase();
+      const username = String(item.username || '').toLowerCase();
+      return label.includes(q) || username.includes(q);
+    });
+  }, [safeMentionItems, mentionQuery]);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
+  }, [messageInput]);
+
+  useEffect(() => {
+    if (!showMentionMenu) return undefined;
+    const handleOutsideClick = (event) => {
+      if (mentionMenuRef.current?.contains(event.target)) return;
+      if (mentionButtonRef.current?.contains(event.target)) return;
+      if (inputRef.current?.contains(event.target)) return;
+      setShowMentionMenu(false);
+      setMentionQuery('');
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showMentionMenu]);
+
+  const insertMention = (item) => {
+    if (disabled) return;
+    const label = String(item?.label || item?.username || '').trim();
+    if (!label) return;
+    const el = inputRef.current;
+    const cur = String(messageInput || '');
+    if (el && typeof el.selectionStart === 'number') {
+      const cursor = el.selectionStart;
+      const head = cur.slice(0, cursor);
+      const tail = cur.slice(cursor);
+      const match = head.match(/(^|\s)@([^\s@]*)$/);
+      if (match) {
+        const token = match[0];
+        const prefix = head.slice(0, head.length - token.length);
+        const spacer = token.startsWith(' ') ? ' ' : '';
+        onChangeMessageInput?.(`${prefix}${spacer}@${label} ${tail}`);
+      } else {
+        onChangeMessageInput?.(`${cur}${cur && !cur.endsWith(' ') ? ' ' : ''}@${label} `);
+      }
+    } else {
+      onChangeMessageInput?.(`${cur}${cur && !cur.endsWith(' ') ? ' ' : ''}@${label} `);
+    }
+    setShowMentionMenu(false);
+    setMentionQuery('');
+    requestAnimationFrame(() => {
+      try {
+        inputRef.current?.focus();
+      } catch {
+        /* ignore */
+      }
+    });
+  };
+
+  const handleSend = () => {
+    if (sendDisabled) return;
+    onSendMessage?.();
+  };
+
+  const handleInputChange = (nextValue) => {
+    onChangeMessageInput?.(nextValue);
+    if (!safeMentionItems.length) return;
+    const el = inputRef.current;
+    const cursor =
+      el && typeof el.selectionStart === 'number' ? el.selectionStart : nextValue.length;
+    const head = nextValue.slice(0, cursor);
+    const match = head.match(/(?:^|\s)@([^\s@]*)$/);
+    if (match) {
+      setMentionQuery(match[1] || '');
+      setShowMentionMenu(true);
+    } else if (showMentionMenu) {
+      setShowMentionMenu(false);
+      setMentionQuery('');
+    }
+  };
+
+  const handleKeyDown = (event) => {
+    if (showMentionMenu && filteredMentionItems.length > 0 && event.key === 'Enter') {
+      event.preventDefault();
+      insertMention(filteredMentionItems[0]);
+      return;
+    }
+    if (event.key === 'Escape' && showMentionMenu) {
+      event.preventDefault();
+      setShowMentionMenu(false);
+      setMentionQuery('');
+      return;
+    }
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    event.preventDefault();
+    handleSend();
+  };
+
+  return (
+    <div className="mr-auto w-full">
+      {replyingToMessage ? (
+        <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/60 px-3 py-2 text-sm text-foreground shadow-xs">
+          <div className="min-w-0">
+            <span className="text-muted-foreground">{t('orgPanel.replying')}</span>
+            <span className="font-semibold text-primary">{replyToLabel(replyingToMessage)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onClearReply?.()}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            aria-label={t('orgPanel.cancelReplyAria')}
+          >
+            <X size={15} aria-hidden />
+          </button>
+        </div>
+      ) : null}
+
+      <div className="relative overflow-visible rounded-2xl border border-border bg-surface shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-primary/35 focus-within:shadow-md">
+        {showMentionMenu && safeMentionItems.length > 0 ? (
+          <div
+            ref={mentionMenuRef}
+            className="absolute bottom-[calc(100%-4px)] left-0 right-0 z-40 mx-2 mb-1 max-h-56 overflow-hidden rounded-xl border border-border bg-surface shadow-xl"
+          >
+            <div className="border-b border-border px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('chat.mentionSuggestions')}
+            </div>
+            <div className="max-h-48 overflow-y-auto">
+              {filteredMentionItems.length ? (
+                filteredMentionItems.map((item) => (
+                  <button
+                    key={String(item.value || item.label)}
+                    type="button"
+                    onClick={() => insertMention(item)}
+                    className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-muted"
+                  >
+                    <UserAvatar avatar={item.avatar} name={item.label} size="chip" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-foreground">
+                        {item.label}
+                      </span>
+                      {item.username ? (
+                        <span className="block truncate text-xs text-muted-foreground">
+                          @{item.username}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="px-3 py-3 text-sm text-muted-foreground">
+                  {t('chat.mentionNoMatch')}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex items-end gap-1 px-2 py-1.5 sm:px-2.5">
+          <div className="flex shrink-0 items-center gap-0.5 pb-0.5">
+            <button
+              type="button"
+              title={t('orgPanel.menuUploadFile')}
+              aria-label={t('orgPanel.menuUploadFile')}
+              disabled={!canWriteInChannel}
+              onClick={() => fileInputRef.current?.click()}
+              className={iconButton}
+            >
+              <Paperclip size={17} aria-hidden />
+            </button>
+            <button
+              type="button"
+              title={t('orgPanel.menuUploadImage')}
+              aria-label={t('orgPanel.menuUploadImage')}
+              disabled={!canWriteInChannel}
+              onClick={() => imageInputRef.current?.click()}
+              className={iconButton}
+            >
+              <ImageIcon size={17} aria-hidden />
+            </button>
+            <button
+              type="button"
+              title={t('orgPanel.emojiTab')}
+              aria-label={t('orgPanel.emojiTab')}
+              disabled={disabled}
+              onClick={onOpenEmoji}
+              className={iconButton}
+            >
+              <Smile size={17} aria-hidden />
+            </button>
+            <button
+              type="button"
+              title={t('orgPanel.menuContextCall')}
+              aria-label={t('orgPanel.menuContextCall')}
+              disabled={!canWriteInChannel}
+              onClick={() => onOpenContextPicker?.()}
+              className={`${iconButton} hidden sm:flex`}
+            >
+              <ClipboardList size={17} aria-hidden />
+            </button>
+            <button
+              type="button"
+              title={t('orgPanel.menuPoll')}
+              aria-label={t('orgPanel.menuPoll')}
+              disabled={!canWriteInChannel}
+              onClick={onCreatePoll}
+              className={`${iconButton} hidden sm:flex`}
+            >
+              <AlertCircle size={17} aria-hidden />
+            </button>
+            <button
+              type="button"
+              title={t('orgPanel.menuContact')}
+              aria-label={t('orgPanel.menuContact')}
+              disabled={!canWriteInChannel}
+              onClick={onCreateContactCard}
+              className={`${iconButton} hidden sm:flex`}
+            >
+              <Users size={17} aria-hidden />
+            </button>
+            <button
+              ref={mentionButtonRef}
+              type="button"
+              title={t('chat.toolbarMention')}
+              aria-label={t('chat.toolbarMention')}
+              disabled={disabled || !safeMentionItems.length}
+              onClick={() => {
+                if (!safeMentionItems.length) return;
+                setMentionQuery('');
+                setShowMentionMenu((prev) => !prev);
+              }}
+              className={iconButton}
+            >
+              <AtSign size={17} aria-hidden />
+            </button>
+          </div>
+
+          <textarea
+            ref={inputRef}
+            value={messageInput}
+            onChange={(event) => handleInputChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={disabled}
+            rows={1}
+            placeholder={placeholder}
+            className="max-h-[120px] min-h-10 flex-1 resize-none bg-transparent py-2 text-[0.9375rem] leading-6 text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-70"
+          />
+          <button
+            type="button"
+            onClick={handleSend}
+            disabled={sendDisabled}
+            aria-label={t('orgPanel.send')}
+            className="mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm transition-[background-color,transform,box-shadow] duration-150 hover:-translate-y-0.5 hover:bg-primary-hover hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:shadow-none disabled:hover:translate-y-0"
+          >
+            <Send size={17} aria-hidden />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const OrganizationMainPanel = ({
-  landingDemo = false,
   workspaceTabView = 'chat',
+  workspaceDocFiles = [],
+  loadingWorkspaceDocuments = false,
+  workspaceDocumentsError = '',
+  onWorkspaceDocumentsReload,
+  notificationsFetchEnabled = false,
+  orgMembers = [],
+  onAnnounceMeetingJoin,
   selectedOrganization,
   departments = [],
   selectedDepartment,
+  selectedDepartmentId = '',
   branches = [],
   selectedBranchId = '',
   selectedDivisionId = '',
   onSelectBranch,
   onSelectDivision,
   channels = [],
+  projectChannels = [],
   channelPermissionMatrix = {},
   membershipScope = null,
   teams = [],
@@ -121,6 +561,9 @@ const OrganizationMainPanel = ({
   onChangeMessageInput,
   onSendMessage,
   loadingMessages = false,
+  hasMoreOlderMessages = false,
+  loadingOlderMessages = false,
+  onLoadOlderMessages,
   sendingMessage = false,
   currentUserId,
   currentUser = null,
@@ -128,9 +571,13 @@ const OrganizationMainPanel = ({
   onSelectDepartment,
   onSelectTeam,
   onOpenNotificationsPage,
+  onOpenDocumentInWorkspace,
   onCreateDepartment,
   onCreateChannel,
   onOpenChannelSettings,
+  onOpenDivisionSettings,
+  onOpenDepartmentSettings,
+  onOpenTeamSettings,
   onSendChatOption,
   chatContacts = [],
   loadingChatContacts = false,
@@ -173,10 +620,34 @@ const OrganizationMainPanel = ({
   onRegisterVoiceComposerHelpers,
   /** Gắn emoji vào ô nhập đang active (text hoặc voice sidebar) */
   onAppendComposerEmoji,
+  onCreateTaskBoardFromTeamMenu,
+  initialTaskBoardTeam = null,
+  suiteLayout = false,
+  suiteMode = null,
+  departmentWorkspaceActive = false,
+  onBackFromTeam = null,
+  leftRailOpen = true,
+  leftRailWidth = CHAT_RAIL_BASE_W,
+  onLeftRailOpenChange,
+  onLeftRailWidthChange,
+  rightPanelOpen = false,
+  onRightPanelOpenChange,
+  isLgViewport = true,
+  /** Docs: phòng + kênh user thuộc (lọc chat phòng ban + project files). */
+  memberDepartmentIds = null,
+  memberDepartmentChannelIds = null,
 }) => {
   const { locale } = useLocale();
   const { t } = useAppStrings();
   const { isDarkMode } = useTheme();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    setShowEmojiPicker(false);
+    setMoreMenu({ open: false, anchorRect: null, message: null });
+  }, [location.pathname]);
 
   const formatDateDividerLabel = (iso) => {
     if (!iso) return '';
@@ -188,7 +659,9 @@ const OrganizationMainPanel = ({
     const y = new Date(now);
     y.setDate(y.getDate() - 1);
     const yesterday0 = startOf(y);
-    const loc = locale === 'en' ? 'en-US' : 'vi-VN';
+    const LOCALE_TAG_EN = 'en-US';
+    const LOCALE_TAG_VI = 'vi-VN';
+    const loc = locale === 'en' ? LOCALE_TAG_EN : LOCALE_TAG_VI;
     const dd = d.toLocaleDateString(loc, { day: '2-digit', month: '2-digit' });
     if (t0 === today0) return `${t('orgPanel.dateToday')} — ${dd}`;
     if (t0 === yesterday0) return `${t('orgPanel.dateYesterday')} — ${dd}`;
@@ -214,28 +687,52 @@ const OrganizationMainPanel = ({
   const [manualContactPhone, setManualContactPhone] = useState('');
   const [manualContactEmail, setManualContactEmail] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [contextProject, setContextProject] = useState(null);
+  const [contextRef, setContextRef] = useState(null);
+  const [contextPickerOpen, setContextPickerOpen] = useState(false);
+  const [contextProjects, setContextProjects] = useState([]);
+  const [contextProjectsLoading, setContextProjectsLoading] = useState(false);
+  const [contextPreviewTarget, setContextPreviewTarget] = useState(null);
+  const [chatWorkDetail, setChatWorkDetail] = useState(null);
+  const [chatCrDetail, setChatCrDetail] = useState(null);
+
+  useEffect(() => {
+    setContextProject(null);
+    setContextRef(null);
+    setContextPickerOpen(false);
+    setContextPreviewTarget(null);
+  }, [selectedChannelId]);
   const [emojiSearch, setEmojiSearch] = useState('');
   const [emojiPickerTab, setEmojiPickerTab] = useState('emoji');
+  const [mediaPickerSending, setMediaPickerSending] = useState(false);
   const fileInputRef = useRef(null);
   const imageInputRef = useRef(null);
   const chatScrollRef = useRef(null);
   const messagesEndRef = useRef(null);
   const isNearBottomRef = useRef(true);
+  const forceScrollOnChannelRef = useRef(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const [editingMessageId, setEditingMessageId] = useState(null);
   const [editDraft, setEditDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [moreMenu, setMoreMenu] = useState({ open: false, anchorRect: null, message: null });
-  const [createTaskModalOpen, setCreateTaskModalOpen] = useState(false);
-  const [createTaskSourceMessage, setCreateTaskSourceMessage] = useState(null);
-  const [createTaskMentions, setCreateTaskMentions] = useState([]);
   /** Hover: thanh công cụ phía trên bubble hoặc phía dưới (tránh cắt khi tin ở đầu khung chat) */
   const [toolbarPlacementById, setToolbarPlacementById] = useState({});
-  const [workspaceTab, setWorkspaceTab] = useState(workspaceTabView === 'tasks' ? 'tasks' : 'chat');
+  const [workspaceTab, setWorkspaceTab] = useState(() => normalizeWorkspaceTab(workspaceTabView));
   const [taskSearchQuery, setTaskSearchQuery] = useState('');
   const [taskDepartmentFilter, setTaskDepartmentFilter] = useState('all');
   const [taskCreateOpen, setTaskCreateOpen] = useState(false);
+  const [projectBriefCreateOpen, setProjectBriefCreateOpen] = useState(false);
+  const [projectBriefs, setProjectBriefs] = useState([]);
+  const [loadingProjectBriefs, setLoadingProjectBriefs] = useState(false);
+  const [taskBoards, setTaskBoards] = useState([]);
+  const [loadingTaskBoards, setLoadingTaskBoards] = useState(false);
+  const [selectedTaskBoardId, setSelectedTaskBoardId] = useState('');
+  const [taskBoardSearchFocusToken, setTaskBoardSearchFocusToken] = useState(0);
+  const [taskBoardDetail, setTaskBoardDetail] = useState(null);
+  const [accessibleTaskBoards, setAccessibleTaskBoards] = useState([]);
+  const [loadingTaskBoardDetail, setLoadingTaskBoardDetail] = useState(false);
   const [creatingTask, setCreatingTask] = useState(false);
   const [taskForm, setTaskForm] = useState({
     title: '',
@@ -246,7 +743,8 @@ const OrganizationMainPanel = ({
     departmentId: '',
   });
   const [voiceConnectionState, setVoiceConnectionState] = useState('idle'); // idle | connecting | connected | error
-  const initialVoiceTogglePrefs = loadVoiceAudioPrefs();
+  const orgVoiceUserId = String(currentUserId || currentUser?.id || currentUser?._id || '').trim();
+  const initialVoiceTogglePrefs = loadVoiceAudioPrefs(orgVoiceUserId);
   const [voiceAudioState, setVoiceAudioState] = useState({
     isMuted: Boolean(initialVoiceTogglePrefs.micMuted),
     isSpeakerOff: Boolean(initialVoiceTogglePrefs.speakerOff),
@@ -257,7 +755,7 @@ const OrganizationMainPanel = ({
     toggleMute: null,
     toggleSpeaker: null,
   });
-  const initialOrgVoiceAudio = loadVoiceAudioPrefs();
+  const initialOrgVoiceAudio = loadVoiceAudioPrefs(orgVoiceUserId);
   const [orgVoiceSettingsOpen, setOrgVoiceSettingsOpen] = useState(false);
   const [orgMicId, setOrgMicId] = useState(initialOrgVoiceAudio.micDeviceId);
   const [orgSpeakerId, setOrgSpeakerId] = useState(initialOrgVoiceAudio.speakerDeviceId);
@@ -269,6 +767,8 @@ const OrganizationMainPanel = ({
   const LEFT_ASIDE_MIN_W = 100;
   const LEFT_ASIDE_MAX_W = LEFT_ASIDE_BASE_W + 100;
   const [leftAsideW, setLeftAsideW] = useState(LEFT_ASIDE_BASE_W);
+  const leftAsideWRef = useRef(leftAsideW);
+  leftAsideWRef.current = leftAsideW;
   const leftAsideResizeRef = useRef(null);
 
   useEffect(() => {
@@ -286,6 +786,7 @@ const OrganizationMainPanel = ({
       const st = leftAsideResizeRef.current;
       if (!st || !st.active) return;
       leftAsideResizeRef.current = null;
+      if (st.persistChatRail) onLeftRailWidthChange?.(leftAsideWRef.current);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -293,27 +794,67 @@ const OrganizationMainPanel = ({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, []);
+  }, [onLeftRailWidthChange]);
+
+  useEffect(() => {
+    if (!suiteLayout) return;
+    const next = Math.max(
+      CHAT_RAIL_MIN_W,
+      Math.min(CHAT_RAIL_MAX_W, Number(leftRailWidth) || CHAT_RAIL_BASE_W)
+    );
+    setLeftAsideW(next);
+  }, [suiteLayout, leftRailWidth]);
+
+  const resolvedDepartmentId = String(
+    selectedDepartment?._id || selectedDepartment?.id || selectedDepartmentId || ''
+  );
+  const deptWorkspaceContext = Boolean(
+    departmentWorkspaceActive && resolvedDepartmentId && !selectedTeamId
+  );
+
+  // Trong dept workspace: mặc định lọc task theo phòng hiện tại (không 'all').
+  useEffect(() => {
+    if (resolvedDepartmentId && (deptWorkspaceContext || selectedTeamId || departmentWorkspaceActive)) {
+      setTaskDepartmentFilter(resolvedDepartmentId);
+      return;
+    }
+    setTaskDepartmentFilter('all');
+  }, [resolvedDepartmentId, deptWorkspaceContext, selectedTeamId, departmentWorkspaceActive]);
 
   const openWorkspaceChat = () => {
-    setWorkspaceTab('chat');
-    onWorkspaceTabChange?.('chat');
+    const next = deptWorkspaceContext ? 'announcement' : 'chat';
+    setWorkspaceTab(next);
+    onWorkspaceTabChange?.(next);
   };
 
   useEffect(() => {
-    onWorkspaceTabChange?.(workspaceTab);
-  }, [workspaceTab, onWorkspaceTabChange]);
-
-  useEffect(() => {
-    const nextTab = workspaceTabView === 'tasks' ? 'tasks' : 'chat';
+    const deptMode = Boolean(departmentWorkspaceActive && !selectedTeamId);
+    const nextTab = normalizeWorkspaceTab(workspaceTabView, { departmentMode: deptMode });
     setWorkspaceTab((prev) => (prev === nextTab ? prev : nextTab));
-  }, [workspaceTabView]);
+  }, [workspaceTabView, departmentWorkspaceActive, selectedTeamId]);
 
-  const scopedChannels = selectedTeamId
-    ? channels.filter((channel) => String(channel.team || '') === String(selectedTeamId))
-    : channels;
+  const auxWorkspaceTab = isWorkspaceAuxTab(workspaceTab);
+  const isChatLikeTab = workspaceTab === 'chat' || workspaceTab === 'announcement';
+  const currentUserIdStr = String(currentUserId || currentUser?.id || currentUser?._id || '').trim();
+  const isDepartmentHead = Boolean(
+    resolvedDepartmentId &&
+      currentUserIdStr &&
+      String(selectedDepartment?.head?._id || selectedDepartment?.head || '') === currentUserIdStr
+  );
+  const canManageDeptMeetings = Boolean(canManageWorkspaceStructure || isDepartmentHead);
+
+  const scopedChannels = useMemo(
+    () =>
+      resolveScopedWorkspaceChannels(channels, {
+        teamId: selectedTeamId,
+        departmentId: resolvedDepartmentId,
+        departmentOnly: Boolean(departmentWorkspaceActive && !selectedTeamId && resolvedDepartmentId),
+      }),
+    [channels, selectedTeamId, resolvedDepartmentId, departmentWorkspaceActive]
+  );
   const chatChannels = scopedChannels.filter((channel) => channel.type !== 'voice');
   const voiceChannels = scopedChannels.filter((channel) => channel.type === 'voice');
+  const channelMatrixReady = Object.keys(channelPermissionMatrix || {}).length > 0;
   const getChannelPerm = (channelId) => {
     const row = channelPermissionMatrix?.[String(channelId)] || null;
     const canSee = Boolean(row?.canSee ?? row?.canRead);
@@ -326,17 +867,63 @@ const OrganizationMainPanel = ({
     };
   };
   const selectedChannel =
-    channels.find((channel) => String(channel._id) === String(selectedChannelId)) || null;
+    [...channels, ...projectChannels].find(
+      (channel) => String(channel._id) === String(selectedChannelId)
+    ) || null;
+  const lineChatScope = resolveLineChatScope({
+    departmentWorkspaceActive,
+    selectedTeamId,
+    channel: selectedChannel,
+  });
   const selectedChannelPerm = getChannelPerm(selectedChannelId);
   const canWriteInChannel = Boolean(selectedChannelPerm.canWrite);
   const channelReadOnly =
     Boolean(selectedChannelId) &&
     Boolean(selectedChannelPerm.canSee || selectedChannelPerm.canRead) &&
     !canWriteInChannel;
+  const openContextPicker = () => {
+    setContextPickerOpen((open) => !open);
+    void loadContextCallProjects();
+  };
+  const handleComposerSend = () => {
+    const ref = contextRef
+      ? {
+          kind: contextRef.kind,
+          id: contextRef.id,
+          projectId: contextRef.projectId,
+          label: contextRef.label || contextRef.title || '',
+        }
+      : null;
+    onSendMessage?.({
+      contextProjectId: contextCallProjectId(contextProject),
+      contextProjectName: String(contextProject?.name || contextProject?.title || '').trim(),
+      contextRefs: ref ? [ref] : undefined,
+      onSent: () => {
+        setContextProject(null);
+        setContextRef(null);
+        setContextPickerOpen(false);
+      },
+    });
+  };
   const isVoiceChannel = selectedChannel?.type === 'voice';
-  const canVoiceChannel = Boolean(getChannelPerm(selectedChannelId).canVoice);
+  const isVoiceWorkspace = workspaceTab === 'voice' || isVoiceChannel;
+  const canUseVoiceChannel = (channel) => {
+    if (!channel?._id) return false;
+    if (!channelMatrixReady) return true;
+    return Boolean(getChannelPerm(channel._id).canVoice);
+  };
+  const activeVoiceChannel = isVoiceChannel
+    ? selectedChannel
+    : workspaceTab === 'voice'
+      ? voiceChannels.find(canUseVoiceChannel) || voiceChannels[0] || null
+      : null;
+  const activeVoiceChannelId = activeVoiceChannel?._id ? String(activeVoiceChannel._id) : '';
+  const activeVoiceChannelPerm = getChannelPerm(activeVoiceChannelId);
+  const canVoiceChannel = activeVoiceChannel
+    ? !channelMatrixReady || Boolean(activeVoiceChannelPerm.canVoice)
+    : Boolean(getChannelPerm(selectedChannelId).canVoice);
   const selectedTeam = teams.find((team) => String(team._id) === String(selectedTeamId)) || null;
-  const voiceConnVisible = isVoiceChannel && canVoiceChannel;
+  const voiceConnVisible = isVoiceWorkspace && Boolean(activeVoiceChannelId) && canVoiceChannel;
   const voiceConnConnected = voiceConnectionState === 'connected';
   const currentUserName =
     currentUser?.displayName ||
@@ -346,9 +933,9 @@ const OrganizationMainPanel = ({
     t('orgPanel.you');
   const currentUserAvatar = currentUser?.avatar || currentUser?.profile?.avatar || null;
   useEffect(() => {
-    if (!isVoiceChannel || !canVoiceChannel) {
+    if (!isVoiceWorkspace || !canVoiceChannel) {
       setVoiceConnectionState('idle');
-      const prefs = loadVoiceAudioPrefs();
+      const prefs = loadVoiceAudioPrefs(orgVoiceUserId);
       setVoiceAudioState((prev) => ({
         isMuted: prefs.micMuted,
         isSpeakerOff: prefs.speakerOff,
@@ -356,7 +943,7 @@ const OrganizationMainPanel = ({
       }));
       voiceControlActionsRef.current = { toggleMute: null, toggleSpeaker: null, disconnect: null };
     }
-  }, [isVoiceChannel, canVoiceChannel, selectedChannelId]);
+  }, [isVoiceWorkspace, canVoiceChannel, activeVoiceChannelId, orgVoiceUserId]);
 
   const handleOrgAudioPrefChange = ({ micMuted, speakerOff }) => {
     setVoiceAudioState((prev) => ({
@@ -416,43 +1003,47 @@ const OrganizationMainPanel = ({
           el.scrollTop = maxScroll;
         }
       } else {
-        messagesEndRef.current?.scrollIntoView({ behavior, block: 'end' });
+        el.scrollTop = 0;
       }
       isNearBottomRef.current = true;
       setShowJumpToLatest(false);
     };
     requestAnimationFrame(() => {
       apply();
-      requestAnimationFrame(updateNearBottomState);
+      requestAnimationFrame(() => {
+        apply();
+        requestAnimationFrame(updateNearBottomState);
+      });
     });
   }, [updateNearBottomState]);
 
   useEffect(() => {
-    if (workspaceTab === 'tasks' || isVoiceChannel) return;
+    if (auxWorkspaceTab || isVoiceWorkspace) return;
+    forceScrollOnChannelRef.current = true;
     isNearBottomRef.current = true;
     setShowJumpToLatest(false);
-  }, [selectedChannelId, workspaceTab, isVoiceChannel]);
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = 0;
+  }, [selectedChannelId, workspaceTab, isVoiceWorkspace, auxWorkspaceTab]);
 
   useEffect(() => {
-    if (workspaceTab === 'tasks' || isVoiceChannel || loadingMessages) return;
-    scrollChatToLatest('auto');
-  }, [
-    selectedChannelId,
-    loadingMessages,
-    workspaceTab,
-    isVoiceChannel,
-    scrollChatToLatest,
-  ]);
+    if (auxWorkspaceTab || isVoiceWorkspace || loadingMessages) return;
 
-  useEffect(() => {
-    if (workspaceTab === 'tasks' || isVoiceChannel || loadingMessages) return;
+    if (forceScrollOnChannelRef.current) {
+      forceScrollOnChannelRef.current = false;
+      scrollChatToLatest('auto');
+      return;
+    }
+
     if (!isNearBottomRef.current) return;
     scrollChatToLatest(sortedWorkspaceMessages.length > 0 ? 'smooth' : 'auto');
   }, [
+    selectedChannelId,
     sortedWorkspaceMessages,
     loadingMessages,
     workspaceTab,
-    isVoiceChannel,
+    isVoiceWorkspace,
+    auxWorkspaceTab,
     scrollChatToLatest,
   ]);
 
@@ -496,45 +1087,569 @@ const OrganizationMainPanel = ({
   }, [workspaceTasks]);
 
 
-  const orgIdForTask = selectedOrganization?._id || selectedOrganization?.id || null;
+  const orgIdForTask =
+    organizationId || selectedOrganization?._id || selectedOrganization?.id || null;
+  const workspaceSlugForTask = String(selectedOrganization?.slug || '').trim();
+  const { canCreateProjectCapability, createProjectDeniedKey } = useTaskWorkspaceScope(
+    orgIdForTask ? String(orgIdForTask) : ''
+  );
+  const taskBoardApiCtx = useMemo(
+    () => ({
+      organizationId: orgIdForTask ? String(orgIdForTask) : '',
+      workspaceSlug: workspaceSlugForTask,
+    }),
+    [orgIdForTask, workspaceSlugForTask]
+  );
+
+  const loadTaskBoards = useCallback(async () => {
+    if (!orgIdForTask) {
+      setTaskBoards([]);
+      setSelectedTaskBoardId('');
+      setTaskBoardDetail(null);
+      return;
+    }
+    setLoadingTaskBoards(true);
+    try {
+      const filters = { ...taskBoardApiCtx };
+      // Additive scope — BE có thể bỏ qua; client vẫn lọc theo space khi có dept/team.
+      if (selectedTeamId) {
+        filters.teamId = String(selectedTeamId);
+      } else if (resolvedDepartmentId) {
+        filters.departmentId = String(resolvedDepartmentId);
+      }
+      const res = await projectAPI.list(filters);
+      const payload = unwrapTaskApiPayload(res);
+      const raw = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+      const scoped = (Array.isArray(raw) ? raw : []).filter((p) => {
+        if (selectedTeamId) {
+          const pTeam = String(p?.teamId || p?.team?._id || p?.team || '').trim();
+          if (pTeam && pTeam !== String(selectedTeamId)) return false;
+        } else if (resolvedDepartmentId) {
+          const pDept = String(
+            p?.departmentId || p?.department?._id || p?.department || p?.scopeId || ''
+          ).trim();
+          const scopeType = String(p?.scopeType || '').toLowerCase();
+          if (scopeType === 'department' && pDept && pDept !== String(resolvedDepartmentId)) {
+            return false;
+          }
+        }
+        return true;
+      });
+      const list = mapProjectsToBoardPickerRows(scoped);
+      setTaskBoards(list);
+      if (!list.some((b) => String(b._id) === String(selectedTaskBoardId))) {
+        setSelectedTaskBoardId(list[0]?._id ? String(list[0]._id) : '');
+      }
+    } catch (err) {
+      setTaskBoards([]);
+      toast.error(resolveApiErrorMessage(err, t('taskBoard.loadBoardFail')));
+    } finally {
+      setLoadingTaskBoards(false);
+    }
+  }, [
+    taskBoardApiCtx,
+    selectedTeamId,
+    resolvedDepartmentId,
+    organizationId,
+    selectedTaskBoardId,
+    t,
+  ]);
+
+  const loadContextCallProjects = useCallback(async () => {
+    if (!orgIdForTask) {
+      setContextProjects([]);
+      return;
+    }
+    setContextProjectsLoading(true);
+    try {
+      const res = await projectAPI.list({ ...taskBoardApiCtx });
+      const payload = unwrapTaskApiPayload(res);
+      const raw = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+      setContextProjects(
+        raw
+          .map((p) => {
+            const projectId = String(p?.projectId || p?._id || '').trim();
+            if (!projectId) return null;
+            return {
+              projectId,
+              name: String(p.title || p.name || p.projectCode || projectId).trim(),
+              projectCode: String(p.projectCode || '').trim(),
+              defaultBoardId: String(p.defaultBoardId || p.boards?.[0]?._id || '').trim(),
+            };
+          })
+          .filter(Boolean)
+      );
+    } catch {
+      setContextProjects([]);
+    } finally {
+      setContextProjectsLoading(false);
+    }
+  }, [orgIdForTask, taskBoardApiCtx]);
+
+  const openChatContextDetail = useCallback(
+    async (payload, target, panel = 'detail') => {
+      setContextPreviewTarget(null);
+      const kind = String(payload?.kind || target?.kind || '');
+      const projectId = String(payload?.projectId || target?.projectId || '').trim();
+      const entityId = String(payload?.id || target?.id || '').trim();
+      if (kind === 'change_request') {
+        if (!projectId || !entityId) return;
+        setChatCrDetail({
+          projectId,
+          crId: entityId,
+          initialTab: panel === 'activity' ? 'activity' : 'overview',
+        });
+        return;
+      }
+      if (kind !== 'task' || !entityId) return;
+      let workItem = {
+        _id: entityId,
+        title: payload?.title || target?.title || target?.label || '',
+        issueType: payload?.issueType || 'task',
+        status: payload?.status || '',
+        priority: payload?.priority || '',
+        projectId,
+      };
+      try {
+        const res = await taskAPI.getTask(entityId, taskBoardApiCtx);
+        const data = unwrapTaskApiPayload(res);
+        if (data && typeof data === 'object') workItem = data;
+      } catch {
+        /* stub from preview */
+      }
+      setChatWorkDetail({
+        workItem,
+        projectId,
+        projectCode: payload?.project?.projectCode || '',
+        boardId: String(workItem.boardId || '').trim(),
+        initialPanel: panel,
+      });
+    },
+    [taskBoardApiCtx]
+  );
+
+  const loadProjectBriefs = useCallback(async () => {
+    if (!orgIdForTask) {
+      setProjectBriefs([]);
+      return;
+    }
+    setLoadingProjectBriefs(true);
+    try {
+      const res = await taskAPI.listProjectBriefs({
+        organizationId: String(orgIdForTask),
+        status: 'open',
+      });
+      const payload = unwrapTaskApiPayload(res);
+      const list = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+      setProjectBriefs(list);
+    } catch {
+      setProjectBriefs([]);
+    } finally {
+      setLoadingProjectBriefs(false);
+    }
+  }, [orgIdForTask]);
+
+  const teamsInScope = useMemo(() => {
+    // Project board = org-level — không filter team theo board.scopeType department (legacy).
+    if (selectedTeamId) {
+      const team = teams.find((row) => String(row._id) === String(selectedTeamId));
+      return team ? [team] : [];
+    }
+    if (resolvedDepartmentId) {
+      return teams.filter(
+        (team) => String(team.department || team.departmentId || '') === String(resolvedDepartmentId)
+      );
+    }
+    return [];
+  }, [teams, selectedTeamId, resolvedDepartmentId]);
+
+  const taskBoardDetailRef = useRef(taskBoardDetail);
+  taskBoardDetailRef.current = taskBoardDetail;
+
+  const loadTaskBoardDetail = useCallback(async (boardId, options = {}) => {
+    const silent = Boolean(options?.silent);
+    if (!boardId) {
+      setTaskBoardDetail(null);
+      return;
+    }
+    if (!silent) setLoadingTaskBoardDetail(true);
+    try {
+      const res = await taskAPI.getBoardDetail(String(boardId), taskBoardApiCtx);
+      setTaskBoardDetail(unwrapTaskBoardDetailPayload(res));
+    } catch (err) {
+      if (!silent) setTaskBoardDetail(null);
+      toast.error(resolveApiErrorMessage(err, t('taskBoard.loadBoardDetailFail')));
+    } finally {
+      if (!silent) setLoadingTaskBoardDetail(false);
+    }
+  }, [taskBoardApiCtx]);
+
+  const loadAccessibleTaskBoards = useCallback(async () => {
+    if (!orgIdForTask) {
+      setAccessibleTaskBoards([]);
+      return;
+    }
+    try {
+      const res = await projectAPI.list({ ...taskBoardApiCtx });
+      const payload = unwrapTaskApiPayload(res);
+      const raw = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+      setAccessibleTaskBoards(mapProjectsToBoardPickerRows(raw));
+    } catch {
+      setAccessibleTaskBoards([]);
+    }
+  }, [taskBoardApiCtx]);
+
+  useEffect(() => {
+    if (workspaceTab === 'tasks' && workspaceSearchOpen) {
+      onWorkspaceSearchOpenChange?.(false);
+    }
+  }, [workspaceTab, workspaceSearchOpen, onWorkspaceSearchOpenChange]);
+
+  useEffect(() => {
+    if (workspaceTab !== 'tasks') return;
+    loadTaskBoards();
+    loadAccessibleTaskBoards();
+    loadProjectBriefs();
+  }, [workspaceTab, loadTaskBoards, loadAccessibleTaskBoards, loadProjectBriefs]);
+
+  useEffect(() => {
+    if (workspaceTab !== 'tasks') return;
+    const current = taskBoardDetailRef.current;
+    const sameBoard =
+      Boolean(selectedTaskBoardId) &&
+      current?.board &&
+      String(current.board._id) === String(selectedTaskBoardId);
+    loadTaskBoardDetail(selectedTaskBoardId, { silent: sameBoard });
+  }, [workspaceTab, selectedTaskBoardId, loadTaskBoardDetail]);
+
+  const refreshTaskBoardView = useCallback(async () => {
+    if (!selectedTaskBoardId) return;
+    await loadTaskBoardDetail(selectedTaskBoardId, { silent: true });
+  }, [selectedTaskBoardId, loadTaskBoardDetail]);
+
+  const handleReorderBoardList = useCallback(
+    async (listId, position) => {
+      if (!selectedTaskBoardId || !listId) return;
+      let rollbackLists = null;
+      try {
+        setTaskBoardDetail((prev) => {
+          if (!prev?.lists) return prev;
+          const source = [...prev.lists];
+          rollbackLists = source;
+          const ids = source.map((l) => String(l._id));
+          const fromIdx = ids.indexOf(String(listId));
+          if (fromIdx < 0) return prev;
+          const next = source.filter((l) => String(l._id) !== String(listId));
+          const targetIdx = Math.max(0, Math.min(Number(position || 1) - 1, next.length));
+          next.splice(targetIdx, 0, source[fromIdx]);
+          return {
+            ...prev,
+            lists: next.map((l, idx) => ({ ...l, order: (idx + 1) * 1000 })),
+          };
+        });
+        await taskAPI.reorderBoardList(
+          String(selectedTaskBoardId),
+          String(listId),
+          { position },
+          taskBoardApiCtx
+        );
+      } catch (err) {
+        if (rollbackLists) {
+          setTaskBoardDetail((prev) => (prev ? { ...prev, lists: rollbackLists } : prev));
+        }
+        toast.error(resolveApiErrorMessage(err, t('taskBoard.reorderListFail')));
+      }
+    },
+    [selectedTaskBoardId, taskBoardApiCtx]
+  );
+
+  const isSelectedProjectCompleted = ['closed', 'completed'].includes(
+    String(
+      taskBoardDetail?.board?.status ||
+        taskBoards.find((b) => String(b._id) === String(selectedTaskBoardId))?.status ||
+        ''
+    )
+      .trim()
+      .toLowerCase()
+  );
+
+  const handleAddBoardList = async (title) => {
+    if (!selectedTaskBoardId) return null;
+    try {
+      const res = await taskAPI.createBoardList(selectedTaskBoardId, { title }, taskBoardApiCtx);
+      const list = unwrapTaskApiPayload(res);
+      if (list?._id) {
+        setTaskBoardDetail((prev) => {
+          if (!prev) return prev;
+          const lists = [...(Array.isArray(prev.lists) ? prev.lists : []), list].sort(
+            (a, b) => Number(a.order || 0) - Number(b.order || 0)
+          );
+          return { ...prev, lists };
+        });
+        return list;
+      }
+      await loadTaskBoardDetail(selectedTaskBoardId);
+      return null;
+    } catch (err) {
+      toast.error(resolveApiErrorMessage(err, t('taskBoard.addListFail')));
+      throw err;
+    }
+  };
+
+  const handleAddBoardCard = async (listId, cardData) => {
+    if (!selectedTaskBoardId) return;
+    try {
+      const res = await taskAPI.createBoardCard(selectedTaskBoardId, cardData, taskBoardApiCtx);
+      const card = unwrapTaskApiPayload(res);
+      if (!card?._id) return;
+      setTaskBoardDetail((prev) => {
+        if (!prev) return prev;
+        const cards = Array.isArray(prev.cards) ? [...prev.cards, card] : [card];
+        const lists = Array.isArray(prev.lists)
+          ? prev.lists.map((l) =>
+              String(l._id) === String(listId)
+                ? { ...l, cardCount: Number(l.cardCount || 0) + 1 }
+                : l
+            )
+          : prev.lists;
+        return { ...prev, cards, lists };
+      });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.all });
+    } catch (err) {
+      toast.error(resolveApiErrorMessage(err, t('taskBoard.addCardFail')));
+    }
+  };
+
+  const handleMoveBoardCard = async (cardId, toListId, index, ownerTeamId) => {
+    if (!cardId || !toListId || !selectedTaskBoardId) return;
+    try {
+      const payload = { toListId: String(toListId) };
+      if (index != null && Number.isFinite(Number(index))) {
+        payload.index = Number(index);
+      }
+      if (ownerTeamId !== undefined) {
+        payload.ownerTeamId = ownerTeamId;
+      }
+      const res = await taskAPI.moveBoardCard(String(cardId), payload, taskBoardApiCtx);
+      const moved = unwrapTaskApiPayload(res);
+      if (moved?.approvalPending) {
+        toast(t('taskBoard.approvalPendingToast'), { icon: '⏳' });
+        setTaskBoardDetail((prev) => {
+          if (!prev?.cards) return prev;
+          const cards = prev.cards.map((c) => {
+            if (String(c._id) !== String(cardId)) return c;
+            return {
+              ...c,
+              ...(moved && typeof moved === 'object' ? moved : {}),
+              status: 'awaiting_approval',
+              // giữ list cũ — transition chưa apply
+              listId: c.listId,
+            };
+          });
+          return { ...prev, cards };
+        });
+        return;
+      }
+      setTaskBoardDetail((prev) => {
+        if (!prev?.cards) return prev;
+        const cards = prev.cards.map((c) => {
+          if (String(c._id) !== String(cardId)) return c;
+          return {
+            ...c,
+            listId: toListId,
+            ...(ownerTeamId !== undefined ? { ownerTeamId } : {}),
+            ...(moved && typeof moved === 'object' ? moved : {}),
+          };
+        });
+        return { ...prev, cards };
+      });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.all });
+    } catch (err) {
+      toast.error(resolveApiErrorMessage(err, t('taskBoard.moveCardFail')));
+      throw err;
+    }
+  };
+
+  const handleUpdateBoardCard = async (cardId, updates) => {
+    if (!cardId || !selectedTaskBoardId) return;
+    try {
+      const res = await taskAPI.updateBoardCard(String(cardId), updates || {}, taskBoardApiCtx);
+      const updated = unwrapTaskApiPayload(res);
+      if (updated?.approvalPending) {
+        toast(t('taskBoard.approvalPendingToast'), { icon: '⏳' });
+      }
+      setTaskBoardDetail((prev) => {
+        if (!prev?.cards) return prev;
+        const cards = prev.cards.map((c) =>
+          String(c._id) === String(cardId)
+            ? {
+                ...c,
+                ...(updates || {}),
+                ...(updated && typeof updated === 'object' ? updated : {}),
+                ...(updated?.approvalPending
+                  ? { status: 'awaiting_approval', listId: c.listId }
+                  : {}),
+              }
+            : c
+        );
+        return { ...prev, cards };
+      });
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.all });
+    } catch (err) {
+      if (!isHoursSoftWarning(err)) {
+        toast.error(resolveApiErrorMessage(err, t('taskBoard.updateCardFail')));
+      }
+      throw err;
+    }
+  };
+
+  /** Patch cards trên board hiện tại — không gọi API, không loading. */
+  const applyBoardCardsPatch = useCallback((updater) => {
+    setTaskBoardDetail((prev) => {
+      if (!prev) return prev;
+      const current = Array.isArray(prev.cards) ? prev.cards : [];
+      const nextCards = typeof updater === 'function' ? updater(current) : current;
+      if (!Array.isArray(nextCards) || nextCards === current) return prev;
+      return { ...prev, cards: nextCards };
+    });
+  }, []);
+
   const canCreateWorkspaceTask = Boolean(taskWorkspaceScope?.canCreateTask);
-  const canUseAiWorkspaceTask = Boolean(taskWorkspaceScope?.canUseAiTask ?? taskWorkspaceScope?.canCreateTask);
+  const canOpenCreateProjectWizard = Boolean(canCreateProjectCapability);
+
+  const openProjectSetupWizard = useCallback(
+    (opts = {}) => {
+      const orgId = String(opts.organizationId || orgIdForTask || organizationId || '').trim();
+      if (!orgId) {
+        toast.error(t('organizations.selectOrgFirst') || 'Chọn organization trước.');
+        return;
+      }
+      if (!canOpenCreateProjectWizard) {
+        toast.error(t(createProjectDeniedKey));
+        return;
+      }
+      navigate(
+        buildCollaborateProjectsNewPath(orgId, {
+          title: opts.title || '',
+          description: opts.description || '',
+          projectCode: opts.projectCode || '',
+          briefId: opts.briefId || '',
+        })
+      );
+      onCreateTaskBoardFromTeamMenu?.(null);
+    },
+    [
+      navigate,
+      orgIdForTask,
+      organizationId,
+      canOpenCreateProjectWizard,
+      createProjectDeniedKey,
+      t,
+      onCreateTaskBoardFromTeamMenu,
+    ]
+  );
+
+  useEffect(() => {
+    if (!initialTaskBoardTeam) return;
+    openProjectSetupWizard({
+      organizationId: String(orgIdForTask || organizationId || ''),
+    });
+  }, [initialTaskBoardTeam]);
+
+  /** SoT: cùng grant project.project.create — không dùng membership owner|admin. */
+  const canCreateProjectBrief = Boolean(canCreateProjectCapability);
+
+  /** Hierarchy gợi ý PM: trưởng phòng → trưởng nhóm (team đang chọn trước). */
+  const briefDepartmentHeadUserId = useMemo(() => {
+    const head = selectedDepartment?.head;
+    if (!head) return '';
+    if (typeof head === 'object') {
+      return String(head._id || head.id || head.userId || '').trim();
+    }
+    return String(head).trim();
+  }, [selectedDepartment?.head]);
+
+  const briefTeamLeaderUserIds = useMemo(() => {
+    const deptId = String(resolvedDepartmentId || '').trim();
+    if (!deptId) return [];
+    const inDept = (teams || []).filter(
+      (team) => String(team.department || team.departmentId || '') === deptId
+    );
+    const ordered = selectedTeamId
+      ? [
+          ...inDept.filter((team) => String(team._id) === String(selectedTeamId)),
+          ...inDept.filter((team) => String(team._id) !== String(selectedTeamId)),
+        ]
+      : inDept;
+    const ids = [];
+    const seen = new Set();
+    for (const team of ordered) {
+      const raw = team?.leader;
+      const lid =
+        raw && typeof raw === 'object'
+          ? String(raw._id || raw.id || raw.userId || '').trim()
+          : String(raw || '').trim();
+      if (!lid || seen.has(lid) || lid === briefDepartmentHeadUserId) continue;
+      seen.add(lid);
+      ids.push(lid);
+    }
+    return ids;
+  }, [teams, resolvedDepartmentId, selectedTeamId, briefDepartmentHeadUserId]);
+
+  const myAssignedProjectBriefs = useMemo(() => {
+    const uid = String(currentUserId || '').trim();
+    if (!uid) return [];
+    return (projectBriefs || []).filter((b) => String(b?.assigneePmId || '') === uid);
+  }, [projectBriefs, currentUserId]);
+
+  /** Owner/Admin xem brief đã giao cho người khác — không nói «giao cho bạn». */
+  const oversightProjectBriefs = useMemo(() => {
+    const uid = String(currentUserId || '').trim();
+    return (projectBriefs || []).filter((b) => String(b?.assigneePmId || '') !== uid);
+  }, [projectBriefs, currentUserId]);
+
+  const boardCapabilities = taskBoardDetail?.capabilities || null;
+  // Caps đã load → chỉ tin board detail; không fallback workspace / canManageBoard→members.
+  const canManageListsUi =
+    Boolean(
+      boardCapabilities != null
+        ? boardCapabilities.canManageLists
+        : canCreateWorkspaceTask
+    ) && !isSelectedProjectCompleted;
+  const canCreateCardsUi =
+    Boolean(
+      boardCapabilities != null
+        ? boardCapabilities.canCreateCards
+        : canCreateWorkspaceTask
+    ) && !isSelectedProjectCompleted;
+  const canManageMembersUi = Boolean(boardCapabilities?.canManageMembers);
+  const canUpdateSettingsUi = Boolean(boardCapabilities?.canUpdateSettings);
 
   const taskAssigneeLabel = (task) =>
     task?.assignee?.displayName ||
     task?.assignee?.username ||
-    (task?.assigneeId ? String(task.assigneeId).slice(-6) : 'Chưa gán');
+    (task?.assigneeId ? String(task.assigneeId).slice(-6) : t('taskBoard.unassigned'));
 
   const taskAssignerLabel = (task) =>
     task?.createdByUser?.displayName ||
     task?.createdByUser?.username ||
     (task?.createdBy ? String(task.createdBy).slice(-6) : '—');
 
-  const menuCreateTaskCheck = useMemo(() => {
-    const base = getAiTaskEligibility(moreMenu.message, {
-      organizationId: orgIdForTask ? String(orgIdForTask) : null,
-    });
-    if (!base.ok) return base;
-    if (!canUseAiWorkspaceTask) {
-      return {
-        ok: false,
-        reason: 'Chỉ trưởng phòng, team leader, quản trị viên hoặc chủ sở hữu mới được tạo task tự động',
-      };
-    }
-    return base;
-  }, [moreMenu.message, orgIdForTask, canUseAiWorkspaceTask, t]);
-
   /** Workspace (kênh tổ chức): luôn gọi hook trước mọi return sớm. */
   const workspace = useMemo(() => {
     const ent = entShell(isDarkMode);
     return {
       ...ent,
-      composerBar: isDarkMode
-        ? 'relative mt-auto shrink-0 rounded-b-xl border-t border-white/[0.06] bg-[#11141C]/98 px-4 pb-3 pt-2.5'
-        : 'relative mt-auto shrink-0 rounded-b-xl border-t border-slate-200/80 bg-white px-4 pb-3 pt-2.5',
-      composerWrap: 'shrink-0 bg-transparent p-0',
+      composerBar: suiteLayout
+        ? 'relative shrink-0 border-t border-border bg-background px-4 pb-3 pt-2'
+        : isDarkMode
+          ? 'relative mt-auto shrink-0 rounded-b-xl border-t border-white/[0.06] bg-transparent px-4 pb-3 pt-2.5'
+          : 'relative mt-auto shrink-0 rounded-b-xl border-t border-slate-200/80 bg-white px-4 pb-3 pt-2.5',
+      composerWrap: suiteLayout
+        ? 'mr-auto w-full max-w-[920px] shrink-0 bg-transparent p-0'
+        : 'shrink-0 bg-transparent p-0',
     };
-  }, [isDarkMode]);
+  }, [isDarkMode, suiteLayout]);
 
   const formatTime = (isoDate) => {
     if (!isoDate) return '';
@@ -663,13 +1778,15 @@ const OrganizationMainPanel = ({
 
   const normalizedContacts = chatContacts.map((item) => {
     const id = item.id || item._id;
+    const email = item.email || '';
+    const emailLocal = email.includes('@') ? email.split('@')[0] : '';
     return {
       id,
-      name: item.name || item.displayName || item.username || t('organizations.userFallback'),
-      username: item.username || '',
+      name: item.name || item.displayName || item.username || emailLocal || t('organizations.userFallback'),
+      username: item.username || emailLocal || '',
       role: item.role || '',
       phone: item.phone || item.phoneNumber || item.mobile || '',
-      email: item.email || '',
+      email,
       avatar: item.avatar || null,
       category: item.category || 'friend',
     };
@@ -698,11 +1815,27 @@ const OrganizationMainPanel = ({
     return byCategory && bySearch;
   });
 
-  const filteredComposerEmojis = COMPOSER_EMOJI_LIST.filter((emoji) => {
-    const keyword = emojiSearch.trim().toLowerCase();
-    if (!keyword) return true;
-    return emoji.toLowerCase().includes(keyword);
-  });
+  const handlePickChatMedia = useCallback(
+    async (item) => {
+      if (!item?.url || !canWriteInChannel || sendingMessage) return false;
+      setMediaPickerSending(true);
+      try {
+        const rawFile = await fetchChatMediaFile(item);
+        const file = normalizeComposerFile(rawFile, t);
+        const kind = (file.type || '').startsWith('image/') ? 'image' : 'file';
+        await onSendChatOption?.({ kind, file });
+        setShowEmojiPicker(false);
+        setEmojiSearch('');
+        return true;
+      } catch (error) {
+        toast.error(resolveApiErrorMessage(error, { t, fallback: t('organizations.fileSendFail') }));
+        return false;
+      } finally {
+        setMediaPickerSending(false);
+      }
+    },
+    [canWriteInChannel, sendingMessage, onSendChatOption, t]
+  );
 
   const addPollOption = () => {
     if (pollOptions.length >= 6) return;
@@ -825,32 +1958,392 @@ const OrganizationMainPanel = ({
   const deptName = selectedDepartment?.name
     ? displayDepartmentName(selectedDepartment.name, locale)
     : '—';
+  const useFigmaChannelHeader =
+    suiteLayout && isChatLikeTab && !isVoiceChannel;
+  const useFigmaOrgChatChrome = suiteLayout && isChatLikeTab && !isVoiceChannel;
   const selectedBranch = branches.find((b) => String(b._id) === String(selectedBranchId)) || null;
   const selectedDivision = selectedBranch?.divisions?.find((d) => String(d._id) === String(selectedDivisionId)) || null;
   const branchName = selectedBranch?.name ? displayDepartmentName(selectedBranch.name, locale) : '—';
   const divisionName = selectedDivision?.name ? displayDepartmentName(selectedDivision.name, locale) : '—';
   const teamName = selectedTeam?.name || '—';
+  const openCreateTaskBoardModal = useCallback(() => {
+    openProjectSetupWizard();
+  }, [openProjectSetupWizard]);
+
+  const openCreateBoardFromBrief = useCallback(
+    (brief) => {
+      if (!brief?._id) return;
+      openProjectSetupWizard({
+        title: brief.title || '',
+        description: brief.body || '',
+        projectCode: brief.projectCode || '',
+        briefId: String(brief._id),
+      });
+    },
+    [openProjectSetupWizard]
+  );
+
   const chSlug = selectedChannel
     ? channelNameToDisplaySlug(selectedChannel.name || 'chat', locale)
     : '';
+  const channelNameFallback = t('organizations.channelNameFallback');
+  const lineChatComposerPlaceholder = channelReadOnly
+    ? t('orgPanel.composerReadOnlyHint')
+    : !selectedChannelId
+      ? t('orgPanel.composerPlaceholder')
+      : lineChatScope === 'dept'
+        ? t('orgPanel.composerDeptHint', { ch: chSlug || channelNameFallback })
+        : lineChatScope === 'team'
+          ? t('orgPanel.composerTeamHint', { ch: chSlug || channelNameFallback })
+          : t('orgPanel.composerFigmaHint', { ch: chSlug || channelNameFallback });
+  const lineChatEmptyCopy = !selectedChannelId
+    ? lineChatScope === 'dept'
+      ? t('orgPanel.emptyDeptNoChannel')
+      : lineChatScope === 'team'
+        ? t('orgPanel.emptyTeamNoChannel')
+        : t('orgPanel.emptyChannelMsgs')
+    : lineChatScope === 'dept'
+      ? t('orgPanel.emptyDeptChannelMsgs')
+      : lineChatScope === 'team'
+        ? t('orgPanel.emptyTeamChannelMsgs')
+        : t('orgPanel.emptyChannelMsgs');
+  const activeVoiceSlug = activeVoiceChannel?.name
+    ? channelNameToDisplaySlug(activeVoiceChannel.name, locale)
+    : '';
   const onlinePreviewIds = (workspaceOnlineUserIds || []).slice(0, 5);
-  const mapDropColumnToStatus = (colId) => {
-    if (colId === COL_DONE) return 'done';
-    if (colId === COL_PROGRESS) return 'in_progress';
-    return 'todo';
+  const canReadRailChannel = (channel) => {
+    if (!channelMatrixReady) return true;
+    const perm = getChannelPerm(channel?._id);
+    return Boolean(perm.canSee || perm.canRead);
   };
+  const railChatChannels = chatChannels.filter(canReadRailChannel);
+  const railVoiceChannels = voiceChannels.filter(canReadRailChannel);
+  const canManageScopedChannels = Boolean(
+    canManageWorkspaceStructure && (selectedTeamId || deptWorkspaceContext)
+  );
+  const moduleIconMap = {
+    chat: Hash,
+    announcement: MessageSquare,
+    voice: Mic,
+    tasks: ClipboardList,
+    documents: FileText,
+    notifications: Bell,
+    members: Users,
+    calendar: Calendar,
+    meetings: Video,
+  };
+  const moduleKind = isVoiceWorkspace
+    ? 'voice'
+    : workspaceTab === 'tasks'
+      ? 'tasks'
+      : workspaceTab === 'documents'
+        ? 'documents'
+        : workspaceTab === 'notifications'
+          ? 'notifications'
+          : workspaceTab === 'members'
+            ? 'members'
+            : workspaceTab === 'calendar'
+              ? 'calendar'
+              : workspaceTab === 'meetings'
+                ? 'meetings'
+                : workspaceTab === 'announcement'
+                  ? 'announcement'
+                  : 'chat';
+  const ModuleHeaderIcon = moduleIconMap[moduleKind] || Hash;
+  const moduleTitle =
+    moduleKind === 'chat' || moduleKind === 'announcement'
+      ? `#${chSlug || (moduleKind === 'announcement' ? t('workspace.moduleAnnouncement') : t('organizations.channelNameFallback'))}`
+      : moduleKind === 'voice'
+        ? `#${activeVoiceSlug || 'voice'}`
+        : moduleKind === 'tasks'
+          ? t('nav.tasks.label')
+          : moduleKind === 'documents'
+            ? t('documents.orgTitle')
+            : moduleKind === 'members'
+              ? t('workspace.moduleMembers')
+              : moduleKind === 'calendar'
+                ? t('workspace.moduleCalendar')
+                : moduleKind === 'meetings'
+                  ? t('workspace.moduleMeetings')
+                  : t('notifications.titleOrganization');
+  const chatHeaderFallback =
+    departmentWorkspaceActive && !selectedTeamId
+      ? t('workspace.deptTextChat')
+      : t('taskBoard.teamTextChat');
+  const voiceHeaderFallback =
+    departmentWorkspaceActive && !selectedTeamId
+      ? t('workspace.deptVoiceContext')
+      : selectedTeamId
+        ? `${teamName} · ${orgName}`
+        : orgName;
+  const moduleDescription =
+    moduleKind === 'chat' || moduleKind === 'announcement'
+      ? resolveChannelHeaderDescription(selectedChannel, chatHeaderFallback)
+      : moduleKind === 'voice'
+        ? resolveChannelHeaderDescription(selectedChannel, voiceHeaderFallback)
+        : selectedTeamId
+          ? `${teamName} · ${orgName}`
+          : departmentWorkspaceActive && deptName !== '—'
+            ? `${deptName} · ${orgName}`
+            : orgName;
+  const railTone = isDarkMode
+    ? {
+        panel: 'border-white/10 bg-[#0b1120]/95 text-slate-100',
+        card: 'border-white/10 bg-white/[0.045]',
+        item: 'text-muted-foreground hover:border-white/10 hover:bg-white/[0.055] hover:text-white',
+        active: 'border-primary/45 bg-primary/15 text-foreground shadow-[inset_3px_0_0_var(--color-primary)]',
+        muted: 'text-slate-500',
+      }
+    : {
+        panel: 'border-slate-200 bg-white text-slate-900',
+        card: 'border-slate-200 bg-slate-50',
+        item: 'text-slate-600 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-950',
+        active: 'border-primary/35 bg-primary/10 text-primary shadow-[inset_3px_0_0_var(--color-primary)]',
+        muted: 'text-slate-500',
+      };
+  const renderRailChannelButton = (channel, Icon, typeLabel) => {
+    const id = String(channel?._id || '');
+    const active = id && String(selectedChannelId || '') === id;
+    const label = channel?.name ? channelNameToDisplaySlug(channel.name, locale) : typeLabel;
+    const unread = channelUnreadCount(channel);
+    const showSettings = canManageChannelRoleAccess && onOpenChannelSettings;
+    const actionBtnClass = `absolute right-1.5 top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 ${
+      isDarkMode
+        ? 'bg-[#1D2330] text-[#A1A8B3] hover:bg-[#252b3a] hover:text-white'
+        : 'bg-white text-slate-500 shadow-sm hover:bg-slate-100'
+    }`;
+    return (
+      <div key={id || label} className="group relative">
+        <button
+          type="button"
+          onClick={() => id && onSelectChannel?.(id)}
+          onContextMenu={(e) => {
+            if (!showSettings) return;
+            e.preventDefault();
+            onOpenChannelSettings(channel);
+          }}
+          className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm font-semibold transition ${
+            showSettings ? 'pr-9' : ''
+          } ${active ? railTone.active : `border-transparent ${railTone.item}`}`}
+        >
+          <Icon size={15} className="shrink-0 text-muted-foreground group-hover:text-current" />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {unread > 0 ? (
+            <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground">
+              {unread}
+            </span>
+          ) : null}
+        </button>
+        {showSettings ? (
+          <button
+            type="button"
+            title={t('orgPanel.channelSettings')}
+            aria-label={t('orgPanel.channelSettings')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenChannelSettings(channel);
+            }}
+            className={actionBtnClass}
+          >
+            <Settings size={14} />
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+  const suiteRailScopeTitle = selectedTeamId
+    ? teamName
+    : selectedDepartment && deptName !== '—'
+      ? deptName
+      : orgName;
+
+  const suiteRailInner = (
+    <>
+      <div className="scrollbar-overlay flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+        <div className="mb-3 flex items-center justify-between gap-2 px-1">
+          <p className="min-w-0 truncate text-sm font-semibold">{suiteRailScopeTitle}</p>
+          {deptWorkspaceContext && canManageWorkspaceStructure && onOpenDepartmentSettings ? (
+            <button
+              type="button"
+              onClick={() => onOpenDepartmentSettings(selectedDepartment)}
+              className="rounded-lg border border-border bg-surface p-1.5 text-muted-foreground transition hover:border-primary/40 hover:text-primary"
+              title={t('orgPanel.departmentPermissionSettingsTitle')}
+            >
+              <Settings size={14} />
+            </button>
+          ) : null}
+        </div>
+
+        <div>
+          <div className={`mb-2 px-1 text-[11px] font-bold uppercase tracking-[0.12em] ${railTone.muted}`}>
+            {deptWorkspaceContext
+              ? t('workspace.moduleAnnouncement')
+              : t('taskBoard.chatChannels')}
+          </div>
+          <div className="space-y-1.5">
+            {railChatChannels.length ? (
+              railChatChannels.map((channel) => renderRailChannelButton(channel, Hash, 'general'))
+            ) : (
+              <p className={`rounded-xl border border-dashed border-border px-3 py-4 text-sm ${railTone.muted}`}>
+                {t('taskBoard.noChatChannels')}
+              </p>
+            )}
+            {canManageScopedChannels && typeof onCreateChannel === 'function' ? (
+              <button
+                type="button"
+                onClick={() => onCreateChannel(deptWorkspaceContext ? 'announcement' : 'chat')}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border px-3 py-2 text-sm font-semibold text-muted-foreground transition hover:border-primary/40 hover:text-primary"
+              >
+                <Plus size={15} />
+                {deptWorkspaceContext
+                  ? t('workspace.moduleAnnouncement')
+                  : t('taskBoard.createChatChannel')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="mt-5">
+          <div className={`mb-2 px-1 text-[11px] font-bold uppercase tracking-[0.12em] ${railTone.muted}`}>
+            {t('workspace.moduleMeetings')}
+          </div>
+          <div className="space-y-1.5">
+            {railVoiceChannels.length ? (
+              railVoiceChannels.map((channel) => renderRailChannelButton(channel, Mic, 'voice'))
+            ) : (
+              <p className={`rounded-xl border border-dashed border-border px-3 py-4 text-sm ${railTone.muted}`}>
+                {t('taskBoard.noVoiceChannels')}
+              </p>
+            )}
+            {canManageScopedChannels && typeof onCreateChannel === 'function' ? (
+              <button
+                type="button"
+                onClick={() => onCreateChannel('voice')}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border px-3 py-2 text-sm font-semibold text-muted-foreground transition hover:border-primary/40 hover:text-primary"
+              >
+                <Plus size={15} />
+                {t('taskBoard.createVoiceChannel')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {voiceConnVisible && voiceConnectionState !== 'idle' ? (
+        <OrganizationVoiceConnectionPanel
+          isDarkMode={isDarkMode}
+          t={t}
+          connected={voiceConnConnected}
+          channelLabel={
+            selectedChannel?.name
+              ? channelNameToDisplaySlug(selectedChannel.name, locale)
+              : ''
+          }
+          orgName={orgName}
+          onDisconnect={() => voiceControlActionsRef.current.disconnect?.()}
+        />
+      ) : null}
+
+      {voiceConnVisible ? (
+        <div className={`shrink-0 border-t border-border ${isDarkMode ? 'bg-[#0b1120]' : 'bg-white'}`}>
+          <OrganizationSidebarAudioBar
+            isDarkMode={isDarkMode}
+            t={t}
+            voiceUserId={orgVoiceUserId}
+            voiceInChannel={voiceConnVisible}
+            voiceAudioState={voiceAudioState}
+            onToggleMute={() => voiceControlActionsRef.current.toggleMute?.()}
+            onToggleSpeaker={() => voiceControlActionsRef.current.toggleSpeaker?.()}
+            onAudioPrefChange={handleOrgAudioPrefChange}
+            onOpenOrganizationSettings={() => onOpenOrganizationSettings?.(selectedOrganization)}
+            onOpenVoiceSettings={() => setOrgVoiceSettingsOpen(true)}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+
+  const startChatRailResize = (e) => {
+    if (e.button !== 0) return;
+    leftAsideResizeRef.current = {
+      active: true,
+      startX: e.clientX,
+      startW: leftAsideW,
+      minW: CHAT_RAIL_MIN_W,
+      maxW: CHAT_RAIL_MAX_W,
+      persistChatRail: true,
+    };
+    e.preventDefault();
+  };
+
+  const hideSuiteChatRail = workspaceTab === 'documents';
+  const suiteOrgModuleRail =
+    suiteLayout && leftRailOpen && isLgViewport && !hideSuiteChatRail ? (
+      <aside
+        className={`relative hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-r lg:flex ${railTone.panel}`}
+        style={{
+          width: leftAsideW,
+          minWidth: CHAT_RAIL_MIN_W,
+          maxWidth: CHAT_RAIL_MAX_W,
+        }}
+      >
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-valuenow={leftAsideW}
+          aria-valuemin={CHAT_RAIL_MIN_W}
+          aria-valuemax={CHAT_RAIL_MAX_W}
+          title={t('organizations.layoutResizeDblClickHint', {
+            min: CHAT_RAIL_MIN_W,
+            max: CHAT_RAIL_MAX_W,
+          })}
+          className="absolute inset-y-0 right-0 z-20 w-2 cursor-col-resize touch-none hover:bg-primary/20"
+          onMouseDown={startChatRailResize}
+          onDoubleClick={() => {
+            setLeftAsideW(CHAT_RAIL_BASE_W);
+            onLeftRailWidthChange?.(CHAT_RAIL_BASE_W);
+          }}
+        />
+        {suiteRailInner}
+      </aside>
+    ) : null;
+
+  const suiteOrgModuleRailDrawer =
+    suiteLayout && leftRailOpen && !isLgViewport && !hideSuiteChatRail ? (
+      <div className="fixed inset-0 z-[240] bg-black/40 lg:hidden" role="presentation">
+        <button
+          type="button"
+          className="absolute inset-0 h-full w-full cursor-default"
+          aria-label={t('nav.close')}
+          onClick={() => onLeftRailOpenChange?.(false)}
+        />
+        <aside
+          className={`relative z-[1] flex h-full w-[min(100vw,320px)] flex-col overflow-hidden border-r ${railTone.panel}`}
+        >
+          {suiteRailInner}
+        </aside>
+      </div>
+    ) : null;
 
   return (
     <>
-    <div className={`${workspace.shell} h-full min-h-0`}>
-      <div className={workspace.shellInner || 'flex h-full min-h-0 flex-1 gap-2 overflow-hidden'}>
+    {suiteOrgModuleRailDrawer}
+    <div className={`${workspace.shell} h-full min-h-0 w-full max-w-full`}>
+      <div
+        className={
+          suiteLayout
+            ? 'flex h-full min-h-0 flex-1 overflow-hidden'
+            : workspace.shellInner || 'flex h-full min-h-0 flex-1 gap-2 overflow-hidden'
+        }
+      >
+        {suiteLayout ? suiteOrgModuleRail : workspaceTab === 'tasks' ? null : (
         <aside
           className={`${workspace.aside} relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden`}
           style={{ width: leftAsideW, minWidth: LEFT_ASIDE_MIN_W, maxWidth: LEFT_ASIDE_MAX_W }}
         >
           <div
             className="absolute inset-y-0 right-0 z-20 w-2 cursor-col-resize"
-            title={`Kéo để đổi độ rộng (${LEFT_ASIDE_MIN_W}px – ${LEFT_ASIDE_MAX_W}px)`}
+            title={t('taskBoard.resizeAside', { min: LEFT_ASIDE_MIN_W, max: LEFT_ASIDE_MAX_W })}
             onMouseDown={(e) => {
               if (e.button !== 0) return;
               leftAsideResizeRef.current = {
@@ -876,7 +2369,7 @@ const OrganizationMainPanel = ({
                     if (selectedOrganization?._id) onInviteOrganization?.(selectedOrganization._id);
                   }}
                   className="min-w-0 text-left"
-                  title={canInviteMembers ? 'Mời vào tổ chức' : 'Bạn không có quyền mời thành viên'}
+                  title={canInviteMembers ? t('taskBoard.inviteOrg') : t('taskBoard.noInvitePermission')}
                 >
                   <div className={`truncate text-lg font-semibold ${workspace.textPrimary}`}>
                     {orgName}
@@ -923,9 +2416,21 @@ const OrganizationMainPanel = ({
               onSelectChannel={onSelectChannel}
               onCreateChannel={onCreateChannel}
               onOpenChannelSettings={onOpenChannelSettings}
+              onOpenDivisionSettings={onOpenDivisionSettings}
+              onOpenDepartmentSettings={onOpenDepartmentSettings}
+              onOpenTeamSettings={onOpenTeamSettings}
               canManageWorkspaceStructure={canManageWorkspaceStructure}
               canManageChannelRoleAccess={canManageChannelRoleAccess}
               canSeeAllStructure={canSeeAllStructure}
+              departmentWorkspaceActive={departmentWorkspaceActive}
+              canCreateTaskBoard={canOpenCreateProjectWizard}
+              onCreateTaskBoard={
+                canOpenCreateProjectWizard
+                  ? () => {
+                      openProjectSetupWizard();
+                    }
+                  : undefined
+              }
             />
           </div>
 
@@ -951,6 +2456,7 @@ const OrganizationMainPanel = ({
             <OrganizationSidebarAudioBar
               isDarkMode={isDarkMode}
               t={t}
+              voiceUserId={orgVoiceUserId}
               voiceInChannel={voiceConnVisible}
               voiceAudioState={voiceAudioState}
               onToggleMute={() => voiceControlActionsRef.current.toggleMute?.()}
@@ -961,9 +2467,97 @@ const OrganizationMainPanel = ({
             />
           </div>
         </aside>
+        )}
 
-        <div className={`${workspace.main} h-full min-h-0 overflow-hidden`}>
-          <header className={workspace.header}>
+        <div
+          className={`${
+            suiteLayout ? 'flex min-w-0 flex-1 flex-col bg-background/75 backdrop-blur-sm dark:bg-background/65' : workspace.main
+          } h-full min-h-0 overflow-hidden ${isDarkMode && !suiteLayout && !useFigmaChannelHeader ? '!bg-transparent' : ''}`}
+        >
+          {workspaceTab !== 'documents' ? (
+          <header
+            className={
+              suiteLayout
+                ? FIGMA_ORG_CHANNEL_HEADER
+                : `${workspace.header} ${isDarkMode ? '!bg-transparent' : ''}`
+            }
+          >
+            {suiteLayout ? (
+              <>
+                {typeof onBackFromTeam === 'function' && selectedTeamId ? (
+                  <button
+                    type="button"
+                    onClick={() => onBackFromTeam()}
+                    title={t('workspace.backToDepartments')}
+                    aria-label={t('workspace.backToDepartments')}
+                    className={FIGMA_ORG_CHANNEL_ICON_BTN}
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                ) : null}
+                <ModuleHeaderIcon size={16} className="shrink-0 text-muted-foreground" />
+                <span className={FIGMA_ORG_CHANNEL_HEADER_TITLE}>
+                  {moduleTitle}
+                </span>
+                <div className="h-4 w-px shrink-0 bg-border" />
+                <span className={FIGMA_ORG_CHANNEL_HEADER_DESC}>
+                  {moduleDescription}
+                </span>
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    title={
+                      leftRailOpen
+                        ? t('organizations.hideChannelRail')
+                        : t('organizations.showChannelRail')
+                    }
+                    aria-label={
+                      leftRailOpen
+                        ? t('organizations.hideChannelRail')
+                        : t('organizations.showChannelRail')
+                    }
+                    onClick={() => onLeftRailOpenChange?.(!leftRailOpen)}
+                    className={`${FIGMA_ORG_CHANNEL_ICON_BTN} ${
+                      leftRailOpen ? 'bg-muted text-primary' : ''
+                    }`}
+                  >
+                    <PanelLeft size={14} />
+                  </button>
+                  {typeof onRightPanelOpenChange === 'function' ? (
+                    <button
+                      type="button"
+                      title={
+                        rightPanelOpen
+                          ? t('organizations.hideMemberDock')
+                          : t('organizations.showMemberDock')
+                      }
+                      aria-label={
+                        rightPanelOpen
+                          ? t('organizations.hideMemberDock')
+                          : t('organizations.showMemberDock')
+                      }
+                      onClick={() => onRightPanelOpenChange?.(!rightPanelOpen)}
+                      className={`${FIGMA_ORG_CHANNEL_ICON_BTN} ${
+                        rightPanelOpen ? 'bg-muted text-primary' : ''
+                      }`}
+                    >
+                      <Users size={14} />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    title={t('orgPanel.workspaceSearchAria')}
+                    aria-label={t('orgPanel.workspaceSearchAria')}
+                    onClick={() => onWorkspaceSearchOpenChange?.(true)}
+                    className={`${FIGMA_ORG_CHANNEL_ICON_BTN} ${
+                      workspaceSearchOpen ? 'bg-muted text-primary' : ''
+                    }`}
+                  >
+                    <Search size={14} />
+                  </button>
+                </div>
+              </>
+            ) : (
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <nav
@@ -1000,22 +2594,31 @@ const OrganizationMainPanel = ({
                 <h2
                   className={`truncate text-base font-semibold ${workspace.textPrimary}`}
                 >
-                  {selectedChannelId
-                    ? `#${chSlug || t('organizations.channelNameFallback')}`
-                    : deptName}
+                  {workspaceTab === 'tasks'
+                    ? t('nav.tasks.label')
+                    : workspaceTab === 'documents'
+                      ? t('documents.orgTitle')
+                      : workspaceTab === 'notifications'
+                        ? t('notifications.titleOrganization')
+                        : selectedChannelId
+                          ? `#${chSlug || t('organizations.channelNameFallback')}`
+                          : deptName}
                 </h2>
-                {workspaceTab !== 'tasks' && !isVoiceChannel && sortedWorkspaceMessages.length > 0 ? (
+                {isChatLikeTab && !isVoiceChannel && sortedWorkspaceMessages.length > 0 ? (
                   <p className={`mt-0.5 text-[10px] ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}>
                     {t('orgPanel.msgCountLine', { n: sortedWorkspaceMessages.length })}
                   </p>
                 ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-2">
+                <div className="flex items-center gap-0.5">
                 <button
                   type="button"
                   title={t('orgPanel.workspaceSearchAria')}
                   aria-label={t('orgPanel.workspaceSearchAria')}
-                  onClick={() => onWorkspaceSearchOpenChange?.(true)}
+                  onClick={() => {
+                    onWorkspaceSearchOpenChange?.(true);
+                  }}
                   className={`rounded-lg p-2 transition ${
                     workspaceSearchOpen
                       ? isDarkMode
@@ -1028,165 +2631,80 @@ const OrganizationMainPanel = ({
                 >
                   <Search className="h-5 w-5" strokeWidth={2} />
                 </button>
-                <button
-                  type="button"
-                  title={t('orgPanel.notifTitle')}
-                  aria-label={t('orgPanel.notifTitle')}
-                  onClick={() => onOpenNotificationsPage?.()}
-                  className={`rounded-lg p-2 transition ${
-                    isDarkMode
-                      ? 'text-[#b4b8c4] hover:bg-white/[0.06] hover:text-white'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <Bell className="h-5 w-5" strokeWidth={2} />
-                </button>
+                </div>
               </div>
             </div>
+            )}
           </header>
+          ) : null}
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div
-            ref={chatScrollRef}
-            className="scrollbar-chat min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
-            onScroll={handleChatScroll}
+            ref={isChatLikeTab && !isVoiceChannel ? undefined : isVoiceChannel ? undefined : chatScrollRef}
+            className={
+              (isChatLikeTab && !isVoiceChannel) ||
+              isVoiceChannel ||
+              workspaceTab === 'tasks' || workspaceTab === 'documents'
+                ? 'min-h-0 flex-1 overflow-hidden'
+                : 'scrollbar-chat min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain'
+            }
+            onScroll={
+              (isChatLikeTab && !isVoiceChannel) ||
+              isVoiceChannel ||
+              workspaceTab === 'tasks' ||
+              workspaceTab === 'documents'
+                ? undefined
+                : handleChatScroll
+            }
           >
-            {workspaceTab === 'tasks' ? (
-              <div className="min-h-0 px-4 py-3">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold ${isDarkMode ? 'bg-[#5865F2]/25 text-white' : 'bg-indigo-100 text-indigo-800'}`}
-                    >
-                      <LayoutGrid className="h-3.5 w-3.5" />
-                      Bảng
-                    </button>
-                    <button
-                      type="button"
-                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold ${isDarkMode ? 'bg-white/[0.05] text-[#aab0bf]' : 'bg-slate-100 text-slate-600'}`}
-                    >
-                      <List className="h-3.5 w-3.5" />
-                      Danh sách
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div
-                      className={`flex items-center gap-2 rounded-xl px-3 py-2 ${isDarkMode ? 'bg-white/[0.04] text-[#9aa0ae]' : 'bg-white border border-slate-200 text-slate-600'}`}
-                    >
-                      <Search className="h-3.5 w-3.5" />
-                      <input
-                        value={taskSearchQuery}
-                        onChange={(e) => setTaskSearchQuery(e.target.value)}
-                        placeholder="Tìm task..."
-                        className={`w-40 bg-transparent text-xs outline-none ${isDarkMode ? 'placeholder:text-[#6d7380]' : 'placeholder:text-slate-400'}`}
-                      />
-
-                    </div>
-                    <div
-                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs ${isDarkMode ? 'bg-white/[0.04] text-[#aab0bf]' : 'bg-white border border-slate-200 text-slate-600'}`}
-                    >
-                      <Filter className="h-3.5 w-3.5" />
-                      <select
-                        value={taskDepartmentFilter}
-                        onChange={(e) => setTaskDepartmentFilter(e.target.value)}
-                        className="bg-transparent outline-none"
-                      >
-                        <option value="all">Tất cả phòng ban</option>
-                        {departments.map((department) => (
-                          <option key={department._id} value={String(department._id)}>
-                            {displayDepartmentName(department.name, locale)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {canCreateWorkspaceTask ? (
-
-                      <button
-                        type="button"
-                        onClickCapture={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          event.nativeEvent?.stopImmediatePropagation?.();
-                          openTaskCreateModal();
-                        }}
-                        onClick={() => openTaskCreateModal()}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#5865F2] px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Tạo task mới
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-                {loadingWorkspaceTasks ? (
-                  <div
-                    className={`rounded-xl p-4 text-sm ${isDarkMode ? 'bg-white/5 text-gray-300' : 'bg-white/80 text-slate-600 shadow-sm'}`}
-                  >
-                    Loading tasks...
-                  </div>
-                ) : taskSummary.total === 0 ? (
-                  <div
-                    className={`rounded-xl border border-dashed p-6 text-sm ${isDarkMode ? 'border-white/10 bg-white/[0.03] text-[#9aa0ae]' : 'border-slate-300 bg-slate-50 text-slate-600'}`}
-                  >
-                    Chưa có task nào trong workspace này.
-                  </div>
-                ) : (
-                  <TasksKanbanDnd
-                    columns={taskColumns}
-                    getAssigneeLabel={(task) => taskAssigneeLabel(task)}
-                    onCardClick={() => {}}
-                    onDropOnColumn={(task, _fromCol, toCol) =>
-                      onMoveWorkspaceTask?.(task, mapDropColumnToStatus(toCol))
-                    }
-                    renderCardInner={(task) => (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className={`text-[10px] font-semibold uppercase tracking-wide ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}
-                          >
-                            {String(task?.departmentName || task?.department || 'General')}
-                          </div>
-                          <span
-                            className={`h-2 w-2 rounded-full ${String(task?.status || 'todo') === 'done' ? 'bg-emerald-400' : String(task?.status || 'todo') === 'review' ? 'bg-orange-400' : String(task?.status || 'todo') === 'in_progress' ? 'bg-cyan-400' : 'bg-slate-400'}`}
-                          />
-                        </div>
-                        <div
-                          className={`text-sm font-semibold leading-snug line-clamp-2 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
-                        >
-                          {task?.title || 'Untitled task'}
-                        </div>
-                        <div className={`text-xs line-clamp-3 ${isDarkMode ? 'text-[#9aa0ae]' : 'text-slate-600'}`}>
-                          {task?.description || ''}
-                        </div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className={`space-y-0.5 text-[10px] ${isDarkMode ? 'text-[#9aa0ae]' : 'text-slate-600'}`}>
-                            <div>
-                              <span className={isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}>Giao: </span>
-                              <span className={isDarkMode ? 'text-violet-300' : 'text-violet-700'}>
-                                {taskAssignerLabel(task)}
-                              </span>
-                            </div>
-                            <div>
-                              <span className={isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}>Làm: </span>
-                              <span className={isDarkMode ? 'text-cyan-300' : 'text-cyan-700'}>
-                                {taskAssigneeLabel(task)}
-                              </span>
-                            </div>
-                          </div>
-                          <div className={`text-right text-[10px] ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}>
-                            {task?.dueDate
-                              ? new Date(task.dueDate).toLocaleDateString(locale === 'en' ? 'en-US' : 'vi-VN')
-                              : ''}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  />
-                )}
-              </div>
+            {workspaceTab === 'documents' ? (
+              <OrganizationDocumentsWorkspacePanel
+                files={workspaceDocFiles}
+                loading={loadingWorkspaceDocuments}
+                error={workspaceDocumentsError}
+                onReload={onWorkspaceDocumentsReload}
+                isDarkMode={isDarkMode}
+                onOpenInWorkspace={onOpenDocumentInWorkspace}
+                organizationId={organizationId ? String(organizationId) : ''}
+                departmentId={deptWorkspaceContext || selectedTeamId ? resolvedDepartmentId : ''}
+                teamId={selectedTeamId ? String(selectedTeamId) : ''}
+                departmentChannelIds={
+                  deptWorkspaceContext && !selectedTeamId
+                    ? scopedChannels.map((ch) => String(ch._id || ch.id || '')).filter(Boolean)
+                    : null
+                }
+                teamChannelIds={
+                  selectedTeamId
+                    ? scopedChannels.map((ch) => String(ch._id || ch.id || '')).filter(Boolean)
+                    : null
+                }
+                memberDepartmentIds={memberDepartmentIds}
+                memberChannelIds={memberDepartmentChannelIds}
+                initialCategory="all"
+              />
+            ) : workspaceTab === 'members' ? (
+              <DepartmentMembersPanel
+                department={selectedDepartment}
+                orgMembers={orgMembers}
+                isDarkMode={isDarkMode}
+              />
+            ) : workspaceTab === 'calendar' || workspaceTab === 'meetings' ? (
+              <DepartmentMeetingsPanel
+                organizationId={organizationId ? String(organizationId) : ''}
+                departmentId={resolvedDepartmentId}
+                departmentName={deptName !== '—' ? deptName : ''}
+                mode={workspaceTab === 'calendar' ? 'calendar' : 'meetings'}
+                canManage={canManageDeptMeetings}
+                isDarkMode={isDarkMode}
+                onAnnounceMeetingJoin={onAnnounceMeetingJoin}
+              />
+            ) : workspaceTab === 'notifications' ? (
+              <OrganizationNotificationsWorkspacePanel
+                organizationId={organizationId ? String(organizationId) : ''}
+                organizationSlug={String(selectedOrganization?.slug || '').trim()}
+                isDarkMode={isDarkMode}
+                fetchEnabled={notificationsFetchEnabled}
+              />
             ) : isVoiceChannel ? (
                 selectedChannelId && (
                   <OrganizationVoiceChannelView
@@ -1199,8 +2717,11 @@ const OrganizationMainPanel = ({
                     organizationId={organizationId ? String(organizationId) : ''}
                     channelLabel={selectedChannel?.name || ''}
                     isDarkMode={isDarkMode}
+                    compactSuite={suiteLayout}
                     canVoice={canVoiceChannel}
-                    landingDemo={landingDemo}
+                    micDeviceId={orgMicId}
+                    speakerDeviceId={orgSpeakerId}
+                    speakerVolume={orgSpeakerVolume}
                     onConnectionStateChange={setVoiceConnectionState}
                     onAudioStateChange={setVoiceAudioState}
                     onRoomSessionEnd={onVoiceRoomSessionEnd}
@@ -1215,9 +2736,38 @@ const OrganizationMainPanel = ({
                   />
                 )
               ) : (
-              <div className="flex min-h-full flex-col px-4 py-3">
-              <div className="mt-auto flex flex-col gap-3">
+              <OrganizationChatView
+                scrollRef={chatScrollRef}
+                onScroll={handleChatScroll}
+                className={useFigmaOrgChatChrome ? undefined : 'contents'}
+              >
+              <div
+                className={
+                  useFigmaOrgChatChrome
+                    ? 'mr-auto flex w-full max-w-[920px] flex-col gap-3 px-5 py-5'
+                    : 'flex min-h-full flex-col px-4 py-3'
+                }
+              >
+              <div className={useFigmaOrgChatChrome ? 'flex flex-col gap-3' : 'mt-auto flex flex-col gap-3'}>
               <>
+              {hasMoreOlderMessages && onLoadOlderMessages && (
+                <div className="flex justify-center pb-1">
+                  <button
+                    type="button"
+                    disabled={loadingOlderMessages}
+                    onClick={onLoadOlderMessages}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      isDarkMode
+                        ? 'border border-white/10 bg-white/5 text-gray-300 hover:bg-white/10 disabled:opacity-50'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50'
+                    }`}
+                  >
+                    {loadingOlderMessages
+                      ? t('friendChat.loadingOlder')
+                      : t('friendChat.loadOlder')}
+                  </button>
+                </div>
+              )}
               {loadingMessages && (
                 <div
                   className={`rounded-xl p-4 text-sm ${
@@ -1234,7 +2784,7 @@ const OrganizationMainPanel = ({
                     isDarkMode ? 'bg-white/5 text-gray-300' : 'bg-white/80 text-slate-600 shadow-sm'
                   }`}
                 >
-                  {t('orgPanel.emptyChannelMsgs')}
+                  {lineChatEmptyCopy}
                 </div>
               )}
 
@@ -1316,6 +2866,23 @@ const OrganizationMainPanel = ({
                                 : '-top-1 -translate-y-full'
                             }`}
                           >
+                            {useFigmaChannelHeader ? (
+                              <OrgMessageHoverActions
+                                visible
+                                onEmojiPick={(emoji) => onQuickReactMessage?.(message, emoji)}
+                                onReply={() => onReplyToMessage?.(message)}
+                                onMenu={(e) => {
+                                  const r = e?.currentTarget?.getBoundingClientRect?.();
+                                  if (r) {
+                                    setMoreMenu({
+                                      open: true,
+                                      anchorRect: r,
+                                      message,
+                                    });
+                                  }
+                                }}
+                              />
+                            ) : (
                             <ChannelMessageToolbar
                               compact
                               isMine={isMine}
@@ -1342,27 +2909,27 @@ const OrganizationMainPanel = ({
                                 }
                               }}
                             />
+                            )}
                           </div>
                         )}
-                        <div className="flex w-full items-start justify-start gap-3">
-                        <div
-                          className="mt-0.5 flex h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-gradient-to-br from-slate-600 to-slate-800 text-xs font-bold text-white shadow-inner"
-                          title={displayName}
-                        >
-                          {avatarUrl && String(avatarUrl).startsWith('http') ? (
-                            <img src={avatarUrl} alt="" className="h-full w-full object-cover" />
-                          ) : (
-                            <span className="flex h-full w-full items-center justify-center">
-                              {avatarInitials}
-                            </span>
-                          )}
+                        <div className="flex w-full items-start justify-start gap-3.5">
+                        {/* Slot cố định — tránh khung/tai avatar đụng sát tên & nội dung */}
+                        <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl">
+                          <UserAvatar
+                            avatar={avatarUrl}
+                            userId={senderUserId(message, isMine, currentUser)}
+                            name={displayName}
+                            size="md"
+                            title={displayName}
+                            ringClassName="shadow-inner"
+                          />
                         </div>
                         <div className="min-w-0 max-w-[min(100%,42rem)] flex-1">
                           <div
-                            className="mb-1 flex flex-wrap items-center gap-2 justify-start"
+                            className="mb-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
                           >
                             <span
-                              className={`text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
+                              className={`text-sm font-bold leading-snug ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
                             >
                               {displayName}
                             </span>
@@ -1381,7 +2948,7 @@ const OrganizationMainPanel = ({
                             </span>
                             ) : null}
                             <span
-                              className={`text-[11px] tabular-nums ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
+                              className={`text-[11px] tabular-nums leading-snug ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
                             >
                               {formatTime(message.createdAt)}
                             </span>
@@ -1420,11 +2987,26 @@ const OrganizationMainPanel = ({
                                 saveLabel={t('orgPanel.editSaveShort')}
                               />
                             ) : (
-                              <ChatMessageAttachmentBody
-                                message={message}
-                                mentionVariant="org"
-                                mentionLabels={mentionLabelsForChat}
-                              />
+                              <>
+                                {isContextCallMessage(message) || normalizeMessageRefs(message).length ? (
+                                  <MessageContextChips
+                                    message={message}
+                                    isDarkMode={isDarkMode}
+                                    t={t}
+                                    onOpen={setContextPreviewTarget}
+                                  />
+                                ) : null}
+                                {!isContextCallMessage(message) ||
+                                String(message.content || '').trim() !==
+                                  String(message.visibility?.projectName || '').trim() ? (
+                                  <ChatMessageAttachmentBody
+                                    message={message}
+                                    mentionVariant="org"
+                                    mentionLabels={mentionLabelsForChat}
+                                    mentionContacts={normalizedContacts}
+                                  />
+                                ) : null}
+                              </>
                             )}
                           </div>
                         </div>
@@ -1437,13 +3019,14 @@ const OrganizationMainPanel = ({
               <div ref={messagesEndRef} className="h-px w-full shrink-0" aria-hidden />
               </div>
               </div>
+              </OrganizationChatView>
               )}
 
           </div>
 
           {showJumpToLatest &&
             sortedWorkspaceMessages.length > 0 &&
-            workspaceTab !== 'tasks' &&
+            isChatLikeTab &&
             !isVoiceChannel &&
             !loadingMessages && (
             <button
@@ -1464,8 +3047,8 @@ const OrganizationMainPanel = ({
           {isVoiceChannel && (
             <button
               type="button"
-              title="Mở chat kênh voice"
-              aria-label="Mở chat kênh voice"
+              title={t('taskBoard.openVoiceChat')}
+              aria-label={t('taskBoard.openVoiceChat')}
               onClick={() => onOpenVoiceChatSidebar?.()}
               className={`pointer-events-auto absolute bottom-4 right-4 z-20 inline-flex h-10 items-center gap-2 rounded-full border px-3 text-sm font-semibold shadow-lg transition hover:scale-[1.02] active:scale-[0.98] ${
                 voiceChatSidebarOpen
@@ -1484,7 +3067,7 @@ const OrganizationMainPanel = ({
 
           </div>
 
-          {workspaceTab !== 'tasks' && !isVoiceChannel && (
+          {isChatLikeTab && !isVoiceChannel && (
             <div className={workspace.composerBar}>
               {channelReadOnly ? (
                 <p
@@ -1496,6 +3079,59 @@ const OrganizationMainPanel = ({
                 >
                   {t('orgPanel.composerReadOnly')}
                 </p>
+              ) : null}
+              {canWriteInChannel && selectedChannelId ? (
+                <div className="relative mb-2">
+                  {contextProject || contextRef ? (
+                    <div
+                      className={`mb-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
+                        isDarkMode
+                          ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-100'
+                          : 'border-indigo-200 bg-indigo-50 text-indigo-900'
+                      }`}
+                    >
+                      <span className="min-w-0 truncate font-medium">
+                        {t('orgPanel.contextCallAttached', {
+                          name:
+                            contextRef?.label ||
+                            contextRef?.title ||
+                            contextProject?.name ||
+                            contextProject?.title ||
+                            '',
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        className="shrink-0 rounded p-0.5 hover:bg-black/10"
+                        aria-label={t('orgPanel.contextCallClear')}
+                        onClick={() => {
+                          setContextProject(null);
+                          setContextRef(null);
+                        }}
+                      >
+                        <X size={14} aria-hidden />
+                      </button>
+                    </div>
+                  ) : null}
+                  <ChatContextPicker
+                    open={contextPickerOpen}
+                    isDarkMode={isDarkMode}
+                    t={t}
+                    projects={contextProjects}
+                    loadingProjects={contextProjectsLoading}
+                    apiCtx={taskBoardApiCtx}
+                    onSelectProject={(row) => {
+                      setContextProject(row);
+                      setContextRef(null);
+                      setContextPickerOpen(false);
+                    }}
+                    onSelectRef={(item) => {
+                      setContextRef(item);
+                      setContextProject(null);
+                      setContextPickerOpen(false);
+                    }}
+                  />
+                </div>
               ) : null}
               <ChatUploadProgressBar
                 percent={channelUploadProgress}
@@ -1514,13 +3150,47 @@ const OrganizationMainPanel = ({
                 className="hidden"
                 onChange={(event) => handleFileSelected(event, 'image')}
               />
-              <UnifiedChatComposer
+              {useFigmaOrgChatChrome ? (
+                <FigmaOrgChatComposer
+                  canWriteInChannel={canWriteInChannel}
+                  channelReadOnly={channelReadOnly}
+                  chSlug={chSlug}
+                  placeholder={lineChatComposerPlaceholder}
+                  fileInputRef={fileInputRef}
+                  imageInputRef={imageInputRef}
+                  messageInput={messageInput}
+                  mentionItems={normalizedContacts.slice(0, 40).map((contact) => ({
+                    value: contact.id,
+                    label: contact.name,
+                    username: contact.username || '',
+                    avatar: contact.avatar,
+                  }))}
+                  onChangeMessageInput={onChangeMessageInput}
+                  onClearReply={onClearReply}
+                  onCreateContactCard={handleCreateContactCard}
+                  onCreatePoll={handleCreatePoll}
+                  onOpenContextPicker={openContextPicker}
+                  onOpenEmoji={() => {
+                    setEmojiPickerTab('emoji');
+                    setShowEmojiPicker((prev) => !prev);
+                  }}
+                  onSendMessage={handleComposerSend}
+                  hasContextCall={Boolean(contextCallProjectId(contextProject) || contextRef?.id)}
+                  replyingToMessage={replyingToMessage}
+                  replyToLabel={replyToLabel}
+                  selectedChannelId={selectedChannelId}
+                  sendingMessage={sendingMessage}
+                  t={t}
+                />
+              ) : (
+                <UnifiedChatComposer
                 richToolbar
                 flatInner
                 showSendButton={false}
                 mentionItems={normalizedContacts.slice(0, 30).map((contact) => ({
                   value: contact.id,
                   label: contact.name,
+                  username: contact.username || '',
                   avatar: contact.avatar,
                 }))}
                 wrapperClassName={workspace.composerWrap}
@@ -1529,7 +3199,7 @@ const OrganizationMainPanel = ({
                     <div
                       className={`mb-2 flex items-center justify-between gap-2 rounded-t-xl border px-3 py-2 text-sm ${
                         isDarkMode
-                          ? 'border-slate-700/80 bg-[#1a1d21]'
+                          ? 'border-border/80 bg-[#1a1d21]'
                           : 'border-slate-200 bg-slate-50'
                       }`}
                     >
@@ -1548,7 +3218,7 @@ const OrganizationMainPanel = ({
                         onClick={() => onClearReply?.()}
                         className={`rounded-full p-1.5 transition ${
                           isDarkMode
-                            ? 'text-gray-400 hover:bg-white/10 hover:text-white'
+                            ? 'text-muted-foreground hover:bg-white/10 hover:text-white'
                             : 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
                         }`}
                         aria-label={t('orgPanel.cancelReplyAria')}
@@ -1560,21 +3230,24 @@ const OrganizationMainPanel = ({
                 }
                 value={messageInput}
                 onChange={onChangeMessageInput}
-                onSend={onSendMessage}
-                placeholder={
-                  channelReadOnly
-                    ? t('orgPanel.composerReadOnlyHint')
-                    : selectedChannelId
-                      ? t('orgPanel.composerHint', {
-                          ch: chSlug || t('organizations.channelNameFallback'),
-                        })
-                      : t('orgPanel.composerPlaceholder')
-                }
+                onSend={handleComposerSend}
+                placeholder={lineChatComposerPlaceholder}
                 disabled={!selectedChannelId || sendingMessage || channelReadOnly}
-                sendDisabled={!messageInput.trim() || channelReadOnly}
+                sendDisabled={
+                  (!messageInput.trim() &&
+                    !contextCallProjectId(contextProject) &&
+                    !contextRef?.id) ||
+                  channelReadOnly
+                }
                 plusItems={
                   canWriteInChannel
                     ? [
+                        {
+                          key: 'context-call',
+                          icon: '📋',
+                          label: t('orgPanel.menuContextCall'),
+                          onClick: openContextPicker,
+                        },
                         {
                           key: 'upload-file',
                           icon: '📁',
@@ -1620,7 +3293,8 @@ const OrganizationMainPanel = ({
                     },
                   },
                 ]}
-              />
+                />
+              )}
 
             </div>
             )}
@@ -1628,80 +3302,17 @@ const OrganizationMainPanel = ({
         </div>
       </div>
 
-      {workspaceTab !== 'tasks' && showEmojiPicker && (
-        <>
-          <button
-            type="button"
-            aria-label={t('orgPanel.closeEmoji')}
-            onClick={() => setShowEmojiPicker(false)}
-            className="fixed inset-0 z-40 cursor-default bg-black/30"
-          />
-          <div className="fixed bottom-24 right-8 z-50 h-[420px] w-[520px] overflow-hidden rounded-2xl border border-slate-700 bg-[#0b1220] shadow-2xl">
-            <div className="flex items-center gap-2 border-b border-slate-700 px-4 py-3">
-              {[
-                { id: 'gif', label: t('orgPanel.gifTab') },
-                { id: 'sticker', label: t('orgPanel.stickerTab') },
-                { id: 'emoji', label: t('orgPanel.emojiTab') },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setEmojiPickerTab(tab.id)}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
-                    emojiPickerTab === tab.id
-                      ? 'bg-slate-700 text-white'
-                      : 'text-gray-300 hover:bg-slate-800/70'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <div className="border-b border-slate-700 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <input
-                  value={emojiSearch}
-                  onChange={(event) => setEmojiSearch(event.target.value)}
-                  placeholder={t('orgPanel.emojiSearchPh')}
-                  className="h-11 flex-1 rounded-xl border border-blue-500/70 bg-[#0d1525] px-3 text-sm text-white outline-none placeholder:text-gray-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => onSendChatOption?.({ kind: 'add-emoji-beta' })}
-                  className="h-11 rounded-xl bg-slate-700 px-4 text-sm font-semibold text-white transition hover:bg-slate-600"
-                >
-                  {t('orgPanel.addEmojiBtn')}
-                </button>
-              </div>
-            </div>
-            <div className="h-[calc(100%-126px)] overflow-y-auto p-3 scrollbar-overlay">
-              {emojiPickerTab !== 'emoji' ? (
-                <div className="flex h-full items-center justify-center text-sm text-gray-400">
-                  {t('orgPanel.emojiBetaMsg')}
-                </div>
-              ) : (
-                <div className="grid grid-cols-9 gap-2">
-                  {filteredComposerEmojis.map((emoji, idx) => (
-                    <button
-                      key={`${emoji}-${idx}`}
-                      type="button"
-                      onClick={() => appendEmoji(emoji)}
-                      className="h-11 rounded-lg bg-[#111a2c] text-2xl transition hover:bg-slate-700/80"
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                  {filteredComposerEmojis.length === 0 && (
-                    <div className="col-span-9 rounded-lg border border-dashed border-slate-700 px-3 py-6 text-center text-sm text-gray-400">
-                      {t('orgPanel.emojiNoMatch')}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </>
-      )}
+      <ComposerEmojiPicker
+        open={isChatLikeTab && showEmojiPicker}
+        onClose={() => setShowEmojiPicker(false)}
+        onPick={appendEmoji}
+        onPickMedia={handlePickChatMedia}
+        mediaLoading={mediaPickerSending || sendingMessage}
+        activeTab={emojiPickerTab}
+        onTabChange={setEmojiPickerTab}
+        search={emojiSearch}
+        onSearchChange={setEmojiSearch}
+      />
 
       <ChannelMessageMoreMenu
         open={moreMenu.open}
@@ -1729,39 +3340,6 @@ const OrganizationMainPanel = ({
           const m = moreMenu.message;
           if (m) onDeleteMessage?.(m._id || m.id);
         }}
-        onCreateTask={() => {
-          const m = moreMenu.message;
-          if (!m) return;
-          const content = plainTextForMessage(m);
-          setCreateTaskMentions(parseMessageMentions(content, normalizedContacts));
-          setCreateTaskSourceMessage(m);
-          setCreateTaskModalOpen(true);
-        }}
-        createTaskDisabled={!menuCreateTaskCheck.ok}
-        createTaskHoverTitle={
-          menuCreateTaskCheck.ok ? AI_TASK_TOOLTIP_SHORT : menuCreateTaskCheck.reason
-        }
-      />
-
-      <CreateTaskFromAiModal
-        isOpen={createTaskModalOpen}
-        onClose={() => {
-          setCreateTaskModalOpen(false);
-          setCreateTaskSourceMessage(null);
-          setCreateTaskMentions([]);
-        }}
-        messageId={createTaskSourceMessage?._id || createTaskSourceMessage?.id}
-        organizationId={orgIdForTask ? String(orgIdForTask) : null}
-        currentUserId={currentUserId}
-        mentions={createTaskMentions}
-        channelId={selectedChannelId ? String(selectedChannelId) : null}
-        messagePreview={
-          createTaskSourceMessage ? plainTextForMessage(createTaskSourceMessage).slice(0, 500) : ''
-        }
-        onConfirmed={() => {
-          toast.success(t('orgPanel.taskFromAiOk'));
-          onWorkspaceTasksRefresh?.();
-        }}
       />
 
       <Modal
@@ -1770,7 +3348,7 @@ const OrganizationMainPanel = ({
         title={t('voiceRoom.voiceSettingsTitle')}
         size="md"
       >
-        <p className={`mb-4 text-sm ${isDarkMode ? 'text-gray-400' : 'text-slate-600'}`}>
+        <p className={`mb-4 text-sm ${isDarkMode ? 'text-muted-foreground' : 'text-slate-600'}`}>
           {t('voiceRoom.voiceSettingsDesc')}
         </p>
         <VoiceAudioSettingsPanel
@@ -1785,39 +3363,40 @@ const OrganizationMainPanel = ({
           onMicVolumeChange={setOrgMicVolume}
           onSpeakerVolumeChange={setOrgSpeakerVolume}
           active={orgVoiceSettingsOpen}
+          voiceSessionActive={voiceConnConnected}
         />
       </Modal>
 
       <Modal
         isOpen={taskCreateOpen}
         onClose={() => setTaskCreateOpen(false)}
-        title="Tạo task mới"
+        title={t('taskBoard.createTaskTitle')}
         size="md"
       >
         <div className="space-y-4">
           <div>
-            <div className="mb-1 text-sm font-semibold text-white">Tên task</div>
+            <div className="mb-1 text-sm font-semibold text-white">{t('taskBoard.taskName')}</div>
             <input
               value={taskForm.title}
               maxLength={180}
               onChange={(event) => setTaskForm((prev) => ({ ...prev, title: event.target.value }))}
-              placeholder="Nhập tên task"
+              placeholder={t('taskBoard.taskNamePh')}
               className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
             />
           </div>
           <div>
-            <div className="mb-1 text-sm font-semibold text-white">Mô tả</div>
+            <div className="mb-1 text-sm font-semibold text-white">{t('taskBoard.taskDesc')}</div>
             <textarea
               value={taskForm.description}
               rows={3}
               onChange={(event) => setTaskForm((prev) => ({ ...prev, description: event.target.value }))}
-              placeholder="Nội dung công việc"
+              placeholder={t('taskBoard.taskDescPh')}
               className="w-full resize-none rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
             />
           </div>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="block">
-              <span className="mb-1 block text-sm font-semibold text-white">Hạn xử lý</span>
+              <span className="mb-1 block text-sm font-semibold text-white">{t('taskBoard.dueDate')}</span>
               <input
                 type="date"
                 value={taskForm.dueDate}
@@ -1826,26 +3405,26 @@ const OrganizationMainPanel = ({
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-sm font-semibold text-white">Ưu tiên</span>
+              <span className="mb-1 block text-sm font-semibold text-white">{t('taskBoard.priority')}</span>
               <select
                 value={taskForm.priority}
                 onChange={(event) => setTaskForm((prev) => ({ ...prev, priority: event.target.value }))}
                 className="w-full rounded-xl border border-white/15 bg-slate-900 px-3 py-2.5 text-sm text-white outline-none"
               >
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="urgent">Urgent</option>
+                <option value="low">{t('tasks.priorityLow')}</option>
+                <option value="medium">{t('tasks.priorityMedium')}</option>
+                <option value="high">{t('tasks.priorityHigh')}</option>
+                <option value="urgent">{t('tasks.priorityUrgent')}</option>
               </select>
             </label>
             <label className="block">
-              <span className="mb-1 block text-sm font-semibold text-white">Phòng ban</span>
+              <span className="mb-1 block text-sm font-semibold text-white">{t('taskBoard.department')}</span>
               <select
                 value={taskForm.departmentId}
                 onChange={(event) => setTaskForm((prev) => ({ ...prev, departmentId: event.target.value }))}
                 className="w-full rounded-xl border border-white/15 bg-slate-900 px-3 py-2.5 text-sm text-white outline-none"
               >
-                <option value="">General</option>
+                <option value="">{t('taskBoard.deptGeneral')}</option>
                 {departments.map((department) => (
                   <option key={department._id} value={String(department._id)}>
                     {displayDepartmentName(department.name, locale)}
@@ -1854,13 +3433,13 @@ const OrganizationMainPanel = ({
               </select>
             </label>
             <label className="block">
-              <span className="mb-1 block text-sm font-semibold text-white">Gán cho</span>
+              <span className="mb-1 block text-sm font-semibold text-white">{t('taskBoard.assignTo')}</span>
               <select
                 value={taskForm.assigneeId}
                 onChange={(event) => setTaskForm((prev) => ({ ...prev, assigneeId: event.target.value }))}
                 className="w-full rounded-xl border border-white/15 bg-slate-900 px-3 py-2.5 text-sm text-white outline-none"
               >
-                <option value="">Chưa gán</option>
+                <option value="">{t('taskBoard.unassigned')}</option>
                 {assignableContactOptions.map((contact) => (
                   <option key={contact.id} value={String(contact.id)}>
                     {contact.name}
@@ -1883,7 +3462,7 @@ const OrganizationMainPanel = ({
               disabled={!taskForm.title.trim() || creatingTask}
               className="rounded-xl bg-[#5865F2] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
             >
-              {creatingTask ? 'Đang tạo...' : 'Tạo task'}
+              {creatingTask ? t('taskBoard.creatingTask') : t('taskBoard.createTask')}
             </button>
           </div>
         </div>
@@ -1905,7 +3484,7 @@ const OrganizationMainPanel = ({
               placeholder={t('orgPanel.pollQuestionPh')}
               className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none placeholder:text-gray-500"
             />
-            <div className="mt-1 text-right text-xs text-gray-400">{pollQuestion.length} / 300</div>
+            <div className="mt-1 text-right text-xs text-muted-foreground">{pollQuestion.length} / 300</div>
           </div>
 
           <div>
@@ -2060,7 +3639,7 @@ const OrganizationMainPanel = ({
                   <div className="rounded-lg bg-white/5 px-3 py-2 text-sm text-gray-300">{t('orgPanel.loadingContacts')}</div>
                 )}
                 {!loadingChatContacts && filteredContacts.length === 0 && (
-                  <div className="rounded-lg border border-dashed border-white/15 px-3 py-2 text-sm text-gray-400">
+                  <div className="rounded-lg border border-dashed border-white/15 px-3 py-2 text-sm text-muted-foreground">
                     {t('orgPanel.contactNoMatch')}
                   </div>
                 )}
@@ -2077,12 +3656,10 @@ const OrganizationMainPanel = ({
                         onChange={() => setSelectedContactId(contact.id)}
                         className="h-4 w-4"
                       />
-                      <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-cyan-500/60 to-violet-500/60 text-xs font-bold text-white">
-                        {(contact.name || 'U').charAt(0)}
-                      </div>
+                      <UserAvatar name={contact.name || 'U'} size="sm" />
                       <div className="min-w-0">
                         <div className="truncate text-sm font-semibold text-white">{contact.name}</div>
-                        <div className="truncate text-xs text-gray-400">{contact.phone || contact.email || '-'}</div>
+                        <div className="truncate text-xs text-muted-foreground">{contact.phone || contact.email || '-'}</div>
                       </div>
                     </label>
                   ))}
@@ -2091,32 +3668,32 @@ const OrganizationMainPanel = ({
           ) : (
             <div className="space-y-2">
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1">Tên *</label>
+                <label className="block text-xs font-semibold text-gray-300 mb-1">{t('taskBoard.contactName')}</label>
                 <input
                   type="text"
                   value={manualContactFullName}
                   onChange={(e) => setManualContactFullName(e.target.value)}
-                  placeholder="Ví dụ: danh cong do"
+                  placeholder={t('taskBoard.contactNamePh')}
                   className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-white outline-none placeholder:text-gray-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1">Số điện thoại</label>
+                <label className="block text-xs font-semibold text-gray-300 mb-1">{t('taskBoard.contactPhone')}</label>
                 <input
                   type="text"
                   value={manualContactPhone}
                   onChange={(e) => setManualContactPhone(e.target.value)}
-                  placeholder="Ví dụ: 0123456789 hoặc -"
+                  placeholder={t('taskBoard.contactPhonePh')}
                   className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-white outline-none placeholder:text-gray-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1">Email</label>
+                <label className="block text-xs font-semibold text-gray-300 mb-1">{t('taskBoard.contactEmail')}</label>
                 <input
                   type="text"
                   value={manualContactEmail}
                   onChange={(e) => setManualContactEmail(e.target.value)}
-                  placeholder="Ví dụ: user@example.com hoặc -"
+                  placeholder={t('taskBoard.contactEmailPh')}
                   className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-white outline-none placeholder:text-gray-500"
                 />
               </div>
@@ -2142,7 +3719,40 @@ const OrganizationMainPanel = ({
           </div>
         </div>
       </Modal>
-
+      <ChatContextPreview
+        target={contextPreviewTarget}
+        t={t}
+        onClose={() => setContextPreviewTarget(null)}
+        onOpenWork={(payload, target) => {
+          void openChatContextDetail(payload, target, 'detail');
+        }}
+        onOpenDiscussion={(payload, target) => {
+          void openChatContextDetail(payload, target, 'activity');
+        }}
+      />
+      {chatWorkDetail?.workItem ? (
+        <WorkItemDetail
+          open
+          chrome="modal"
+          workItem={chatWorkDetail.workItem}
+          projectId={chatWorkDetail.projectId}
+          projectCode={chatWorkDetail.projectCode}
+          boardId={chatWorkDetail.boardId}
+          apiCtx={taskBoardApiCtx}
+          isDarkMode={isDarkMode}
+          locale={locale}
+          initialPanel={chatWorkDetail.initialPanel || 'detail'}
+          onClose={() => setChatWorkDetail(null)}
+        />
+      ) : null}
+      <ProjectHubChangeRequestDetailDrawer
+        open={Boolean(chatCrDetail?.crId)}
+        projectId={chatCrDetail?.projectId || ''}
+        crId={chatCrDetail?.crId || ''}
+        locale={locale}
+        initialTab={chatCrDetail?.initialTab || 'overview'}
+        onClose={() => setChatCrDetail(null)}
+      />
     </>
   );
 };

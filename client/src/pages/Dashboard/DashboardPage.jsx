@@ -1,57 +1,109 @@
-import { Bell } from 'lucide-react';
+import {
+  Bell,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  FileText,
+  MessageCircle,
+  Mic,
+  Settings,
+  Timer,
+  TrendingUp,
+  Zap,
+} from 'lucide-react';
 import { AppSearchField } from '../../features/search';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import AddFriendModal from '../../components/Friends/AddFriendModal';
 import NavigationSidebar from '../../components/Layout/NavigationSidebar';
 import ShellWaveBackdrop from '../../components/Layout/ShellWaveBackdrop';
-import { GlassCard, GradientButton, Modal, StatusIndicator } from '../../components/Shared';
+import { GlassCard, GradientButton, Modal } from '../../components/Shared';
+import CommunicateOverviewView from '../../components/Dashboard/CommunicateOverviewView';
+import DashboardFigmaView from '../../components/Dashboard/DashboardFigmaView';
+import PersonalOverviewView from '../../components/Dashboard/PersonalOverviewView';
+import {
+  buildProductivity30D,
+  buildProductivityTrends,
+  getInitials,
+  hashColorForSeed,
+  METRIC_COLOR_MAP,
+  METRIC_ICON_MAP,
+} from '../../components/Dashboard/dashboardUiUtils';
 import { useAuth } from '../../context/AuthContext';
+import useUiRole from '../../hooks/useUiRole';
 import { useSocket } from '../../context/SocketContext';
 import { useTheme } from '../../context/ThemeContext';
 import api from '../../services/api';
 import { meetingAPI } from '../../services/api/meetingAPI';
-import { organizationAPI } from '../../services/api/organizationAPI';
-import { taskAPI } from '../../services/api/taskAPI';
-import friendService from '../../services/friendService';
+import {
+  useDashboardSummary,
+  useNotificationsPreview,
+  useOrganizationsMy,
+} from '../../hooks/queries';
+import { queryKeys } from '../../lib/queryKeys';
+import { STALE_TIME_DASHBOARD_MS } from '../../lib/queryClient';
 import { appShellBg } from '../../theme/shellTheme';
-import { useLandingSafeNavigate } from '../../hooks/useLandingSafeNavigate';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAppStrings } from '../../locales/appStrings';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
 import { useLocale } from '../../context/LocaleContext';
+import {
+  buildCollaborateProjectHubPath,
+  buildCollaborateTasksPath,
+  buildCommunicateChannelsPath,
+  buildCompanyDocumentsPath,
+  buildCompanyWorkspacePath,
+  buildProjectsPickerPath,
+} from '../../utils/suitePathUtils';
+import useOrgProjectsList from '../../hooks/useOrgProjectsList';
+import useBoardHealthEnrichment from '../../hooks/useBoardHealthEnrichment';
+import { enrichOverdueItems } from '../../utils/mapBoardHealthToProject';
 import DashboardGlobalSearchModal from '../../components/Dashboard/DashboardGlobalSearchModal';
-
-function initialsFromName(name) {
-  if (!name || typeof name !== 'string') return '?';
-  const p = name.trim().split(/\s+/).filter(Boolean);
-  if (p.length >= 2) return `${p[0][0]}${p[p.length - 1][0]}`.toUpperCase();
-  return name.slice(0, 2).toUpperCase();
-}
-
-/** Mini sparkline — thanh nhỏ cho thẻ metric */
-function MiniSparkline({ up = true, className = '' }) {
-  const heights = up ? [38, 52, 45, 58, 50, 65, 72] : [72, 58, 62, 48, 55, 42, 38];
-  return (
-    <div className={`flex h-7 items-end gap-[3px] ${className}`}>
-      {heights.map((h, i) => (
-        <div
-          key={i}
-          className="w-[3px] min-h-[4px] rounded-full bg-current opacity-90 transition-all"
-          style={{ height: `${h}%` }}
-        />
-      ))}
-    </div>
-  );
-}
-
-function truncateText(value, maxLength = 56) {
-  const text = String(value || '').trim();
-  if (!text) return '';
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
-}
+import { NOTIFICATIONS_REFRESH_EVENT } from '../../services/notificationSync';
+import { LOCAL_CUSTOM_KEY } from '../../utils/dmCalendarReminders';
+import { formatMessagePreview } from '../../features/search/formatMessagePreview';
+import { parseMessageListPage } from '../../lib/parseMessageListPage';
+import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
+import { useWorkspace } from '../../context/WorkspaceContext';
+import { dashPersonaShowsOrgHealth, resolveDashPersona } from '../../utils/dashboardPersona';
+import { extractOrganizationRoleKeys } from '../../utils/organizationRoleKeys';
 
 function isValidObjectId(value) {
   return /^[a-f\d]{24}$/i.test(String(value || '').trim());
+}
+
+function loadLocalCalendarEventsForRange({ start, end }) {
+  try {
+    const raw = localStorage.getItem(LOCAL_CUSTOM_KEY) || localStorage.getItem('calendar:events');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const startTs = start.getTime();
+    const endTs = end.getTime();
+    return parsed
+      .map((item) => {
+        const dateKey = String(item?.date || '').trim();
+        const title = String(item?.title || '').trim();
+        if (!dateKey || !title) return null;
+        const d = new Date(`${dateKey}T12:00:00`);
+        if (Number.isNaN(d.getTime())) return null;
+        const ts = d.getTime();
+        if (ts < startTs || ts > endTs) return null;
+        return {
+          id: item?.id || `local-${dateKey}-${title}`,
+          title,
+          time: String(item?.time || '').trim() || '—',
+          attendees: Number(item?.attendees) || 1,
+          startTime: item?.startAt || `${dateKey}T09:00:00`,
+          source: 'local',
+          type: item?.type || 'reminder',
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
+  } catch {
+    return [];
+  }
 }
 
 /** Chuẩn hóa yyyy-mm-dd theo giờ local */
@@ -61,53 +113,20 @@ function dayKeyFromDate(value) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** Tổng task done trong org — đã dùng ở thẻ chỉ số (từng org gọi GET /statistics). */
-async function sumTaskDoneAcrossOrgs(orgIds) {
-  if (!Array.isArray(orgIds) || orgIds.length === 0) {
-    return { total: 0, allFailed: false };
-  }
-  let total = 0;
-  let failures = 0;
-  await Promise.all(
-    orgIds.map(async (oid) => {
-      const raw = await taskAPI.getStatistics(oid).catch(() => null);
-      if (!raw) {
-        failures += 1;
-        return;
-      }
-      const stats = raw?.data?.data ?? raw?.data ?? raw;
-      const done = Number(stats?.done);
-      if (!Number.isFinite(done)) failures += 1;
-      else total += done;
-    })
-  );
-  return { total, allFailed: failures === orgIds.length };
-}
-
-async function fetchMessagesForDashboardPaged(api, { maxPages = 40, limit = 100 } = {}) {
+async function fetchMessagesForDashboardPaged(api, { maxPages = 1, limit = 30 } = {}) {
   const rows = [];
-  for (let page = 1; page <= maxPages; page += 1) {
-    const msgRes = await api.get('/messages', { params: { limit, page }, skipGlobalErrorHandling: true }).catch(() => null);
+  let pageToken;
+  for (let i = 0; i < maxPages; i += 1) {
+    const params = { limit, fields: 'summary' };
+    if (pageToken) params.pageToken = pageToken;
+    const msgRes = await api.get('/messages', { params, skipGlobalErrorHandling: true }).catch(() => null);
     if (!msgRes) break;
-    const msgBody = msgRes?.data?.data ?? msgRes?.data ?? msgRes;
-    const batch = Array.isArray(msgBody?.messages) ? msgBody.messages : [];
+    const page = parseMessageListPage(msgRes);
+    const batch = page.messages || [];
     if (!batch.length) break;
     rows.push(...batch);
-    if (batch.length < limit) break;
-  }
-  return rows;
-}
-
-async function fetchTasksForDashboardPaged({ maxPages = 25, limit = 100 } = {}) {
-  const rows = [];
-  for (let page = 1; page <= maxPages; page += 1) {
-    const res = await taskAPI.getTasks({ limit, page }).catch(() => null);
-    if (!res) break;
-    const body = res?.data?.data ?? res?.data ?? res;
-    const batch = Array.isArray(body?.tasks) ? body.tasks : [];
-    if (!batch.length) break;
-    rows.push(...batch);
-    if (batch.length < limit) break;
+    if (!page.hasMore || !page.nextPageToken) break;
+    pageToken = page.nextPageToken;
   }
   return rows;
 }
@@ -117,6 +136,7 @@ async function fetchTasksForDashboardPaged({ maxPages = 25, limit = 100 } = {}) 
  * Ngày ngoài năm chọn được render trong lưới nhưng inYear=false (ô trong suốt).
  */
 function buildGithubYearGrid(year, dailyMap, locale) {
+  const localeTag = String(locale || '').toLowerCase() === 'en' ? 'en-US' : 'vi-VN';
   const yearStart = new Date(year, 0, 1);
   yearStart.setHours(0, 0, 0, 0);
   const yearEnd = new Date(year, 11, 31);
@@ -166,7 +186,7 @@ function buildGithubYearGrid(year, dailyMap, locale) {
     weeks.push(col);
   }
 
-  const monthLocale = locale === 'en' ? 'en-US' : 'vi-VN';
+  const monthLocale = localeTag;
   const monthLabels = [];
   let lastMonth = -1;
   for (let w = 0; w < numWeeks; w += 1) {
@@ -204,47 +224,187 @@ function githubContributionCellClass(total, isDarkMode) {
   return 'bg-emerald-500 border border-emerald-600/80';
 }
 
-
-
-function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
+function DashboardPage({
+  suiteLayout = false,
+  suiteScope = 'me',
+} = {}) {
   const [activeFilter, setActiveFilter] = useState(() =>
-    landingDemo && demoVariant === 'tasks' ? 'tasks' : 'all',
+    'all',
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStatKey, setSelectedStatKey] = useState(null);
   const [showActivityDetail, setShowActivityDetail] = useState(null);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
-  const [showAddFriendModal, setShowAddFriendModal] = useState(false);
   const [quickNavOpen, setQuickNavOpen] = useState(false);
   /** Tăng khi đổi danh sách bạn / lời mời để refetch metrics */
   const [metricsTick, setMetricsTick] = useState(0);
   const [metrics, setMetrics] = useState({
-    loading: !landingDemo,
-    orgCount: landingDemo ? 2 : null,
-    friendsTotal: landingDemo ? 8 : null,
-    pendingCount: landingDemo ? 2 : 0,
-    unread: landingDemo ? 4 : 0,
-    taskDone: landingDemo ? 14 : null,
+    loading: true,
+    orgCount: null,
+    friendsTotal: null,
+    pendingCount: 0,
+    unread: 0,
+    taskDone: null,
+    activeVoiceMeetings: null,
+    pendingApprovals: null,
+    communicationCount: null,
+    totalMembers: null,
+    onTimeRate: null,
+    avgResponseMinutes: null,
+    overdue: null,
+    dueThisWeek: null,
+    myOpen: null,
+    myOverdue: null,
+    myDueThisWeek: null,
+    openCount: null,
+    boards: [],
+    membershipRole: null,
+    structureRole: null,
+    organizationRoleKeys: [],
+    overdueItems: [],
   });
-  /** Bạn bè cho khung Trạng thái nhóm (từ GET /api/friends) */
-  const [presenceFriends, setPresenceFriends] = useState([]);
   /** Cuộc họp sắp tới (từ GET /api/meetings + startFrom/startTo) */
   const [upcomingMeetings, setUpcomingMeetings] = useState([]);
   const [workspaceEntries, setWorkspaceEntries] = useState([]);
   /** Map yyyy-mm-dd -> { tasks, messages } để heatmap đóng góp theo năm */
   const [activityDailyMap, setActivityDailyMap] = useState({});
   const [activityYear, setActivityYear] = useState(() => new Date().getFullYear());
-  const [weeklyActivityDays, setWeeklyActivityDays] = useState([]);
-  const [weeklyActivityNotes, setWeeklyActivityNotes] = useState([]);
+  const [weeklyDayModal, setWeeklyDayModal] = useState(null);
   const [recentDmContacts, setRecentDmContacts] = useState([]);
   const [recentNotifications, setRecentNotifications] = useState([]);
   const { user } = useAuth();
-  const { onlineUsers, connected: socketConnected } = useSocket();
-  const navigate = useLandingSafeNavigate(landingDemo);
+  const { role, isGuest, isPersonal, isManagerOrAbove, meta } = useUiRole();
+  const { singleOrgMode, company } = useWorkspace();
+  const isSingleCompany = singleOrgMode || readSingleOrgModeFlag();
+  const { on, off } = useSocket();
+  const navigate = useNavigate();
+  const location = useLocation();
   const { t } = useAppStrings();
   const { locale } = useLocale();
   const currentUserKey = String(user?.userId || user?._id || user?.id || '').trim();
+  const isMeScope = suiteLayout && String(suiteScope || '').toLowerCase() === 'me';
+  const isCommunicateScope =
+    suiteLayout && String(suiteScope || '').toLowerCase() === 'communicate';
+  const communicateEnabled = !isMeScope;
+  const isSuiteOverview =
+    suiteLayout &&
+    ['communicate', 'collaborate'].includes(String(suiteScope || '').toLowerCase());
+  const showEnterpriseSections = isSuiteOverview ? !isGuest && !isPersonal : isManagerOrAbove;
+
+  const queryClient = useQueryClient();
+  const orgsQuery = useOrganizationsMy({ enabled: communicateEnabled });
+  const summaryQuery = useDashboardSummary({ enabled: communicateEnabled });
+  const notificationsQuery = useNotificationsPreview({
+    limit: 8,
+    enabled: communicateEnabled,
+  });
+  /**
+   * Không chờ GET /friends trên Overview — friendsTotal lấy từ dashboard summary;
+   * roster bạn bè chỉ fetch on-demand ở tab Chat/Friends / call host.
+   */
+  const dashboardSourcesReady =
+    communicateEnabled &&
+    orgsQuery.isFetched &&
+    summaryQuery.isFetched &&
+    notificationsQuery.isFetched;
+  /** Trì hoãn messages — không cạnh tranh TTFB với dashboard/me; heatmap/DM phụ. */
+  const [messagesFetchEnabled, setMessagesFetchEnabled] = useState(false);
+  useEffect(() => {
+    if (!dashboardSourcesReady) {
+      setMessagesFetchEnabled(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setMessagesFetchEnabled(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [dashboardSourcesReady]);
+  const messagesSummaryQuery = useQuery({
+    queryKey: queryKeys.dashboard.messagesSummary(),
+    queryFn: () => fetchMessagesForDashboardPaged(api, { maxPages: 1, limit: 30 }),
+    enabled: messagesFetchEnabled,
+    staleTime: STALE_TIME_DASHBOARD_MS,
+    refetchOnWindowFocus: false,
+  });
+  const refetchSummary = summaryQuery.refetch;
+  const refetchNotifications = notificationsQuery.refetch;
+
+  const dashboardQueryErrorNotifiedRef = useRef(false);
+  useEffect(() => {
+    if (isMeScope) return;
+    // Suite overview hiển thị lỗi summary inline (có retry) — không toast trùng.
+    const summaryFailed = !suiteLayout && summaryQuery.isError && summaryQuery.error;
+    const failedQuery =
+      summaryFailed || (orgsQuery.isError && orgsQuery.error);
+    if (!failedQuery) {
+      dashboardQueryErrorNotifiedRef.current = false;
+      return;
+    }
+    if (dashboardQueryErrorNotifiedRef.current) return;
+    dashboardQueryErrorNotifiedRef.current = true;
+    toast.error(resolveApiErrorMessage(failedQuery, { t, fallback: t('errors.generic') }));
+  }, [
+    isMeScope,
+    suiteLayout,
+    summaryQuery.isError,
+    summaryQuery.error,
+    orgsQuery.isError,
+    orgsQuery.error,
+    t,
+  ]);
+
+  useEffect(() => {
+    if (!suiteLayout || isMeScope) return;
+    const overviewPaths = new Set([
+      '/communicate/overview',
+      '/company/overview',
+    ]);
+    if (!overviewPaths.has(location.pathname)) return;
+    const root = document.querySelector(`[aria-label="${t('dashboard.ariaOverview')}"]`);
+    if (root) {
+      root.scrollIntoView({ block: 'start', behavior: 'instant' in window ? 'instant' : 'auto' });
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }, [location.pathname, suiteLayout, isMeScope, t]);
+
+  useEffect(() => {
+    if (isMeScope) return undefined;
+
+    /** Chỉ refresh list thông báo / messages — không refetch dashboard/me (tránh double TTFB). */
+    const softRefreshNotifySurfaces = () => {
+      refetchNotifications?.();
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.messagesSummary() });
+      setMetricsTick((v) => v + 1);
+    };
+
+    const handleUnreadUpdated = (payload = {}) => {
+      const scope = String(payload.scope || 'personal').toLowerCase();
+      const next = Number(payload.count);
+      if (scope === 'personal' && Number.isFinite(next)) {
+        setMetrics((prev) => ({ ...prev, unread: Math.max(0, next) }));
+      }
+      softRefreshNotifySurfaces();
+    };
+
+    const notificationEvents = [
+      'notification:new',
+      'notification:bulk_new',
+      'notification:read',
+      'notification:read_many',
+      'notification:read_all',
+      'notification:deleted',
+      'notification:deleted_read_all',
+    ];
+    notificationEvents.forEach((ev) => on(ev, softRefreshNotifySurfaces));
+    on('notification:unread_updated', handleUnreadUpdated);
+    window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, softRefreshNotifySurfaces);
+
+    return () => {
+      notificationEvents.forEach((ev) => off(ev, softRefreshNotifySurfaces));
+      off('notification:unread_updated', handleUnreadUpdated);
+      window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, softRefreshNotifySurfaces);
+    };
+  }, [isMeScope, on, off, queryClient, refetchNotifications]);
 
   const displayName =
     user?.fullName ||
@@ -265,252 +425,221 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
   };
 
   useEffect(() => {
-    if (landingDemo) return;
     // Chỉ hiển thị modal chào khi vừa đăng nhập / lần đầu vào web trong phiên này
     const seen = localStorage.getItem('vh_seen_welcome');
     if (!seen) {
       setShowWelcome(true);
       localStorage.setItem('vh_seen_welcome', '1');
     }
-  }, [landingDemo]);
+  }, []);
 
   useEffect(() => {
-    if (landingDemo && demoVariant === 'tasks') {
-      setActiveFilter('tasks');
-    }
-  }, [landingDemo, demoVariant]);
-
-  useEffect(() => {
-    if (landingDemo) {
-      setMetrics({
-        loading: false,
-        orgCount: 2,
-        friendsTotal: 8,
-        pendingCount: 2,
-        unread: 4,
-        taskDone: 14,
-      });
-      setPresenceFriends([
-        { id: 'u1', name: 'Lan Anh', avatar: null, status: 'online' },
-        { id: 'u2', name: 'Minh Tuấn', avatar: null, status: 'away' },
-      ]);
-      setUpcomingMeetings([
-        {
-          id: 'm-demo',
-          title: 'Họp nhóm VoiceHub',
-          time: '10:00',
-          attendees: 5,
-          startTime: new Date().toISOString(),
-        },
-      ]);
-      setWorkspaceEntries([
-        { id: 'demo-org-1', name: 'Alpha Corp', slug: 'alpha-corp', myRole: 'admin' },
-        { id: 'demo-org-2', name: 'BetaLabs', slug: 'betalabs', myRole: 'member' },
-      ]);
-      const demoY = new Date().getFullYear();
-      const demoDaily = {};
-      for (let mi = 0; mi < 12; mi += 1) {
-        const dim = new Date(demoY, mi + 1, 0).getDate();
-        for (let dom = 1; dom <= dim; dom += 1) {
-          if (Math.random() > 0.72) continue;
-          const k = `${demoY}-${String(mi + 1).padStart(2, '0')}-${String(dom).padStart(2, '0')}`;
-          demoDaily[k] = {
-            tasks: Math.random() > 0.76 ? 1 : 0,
-            messages: Math.floor(Math.random() * 6),
-          };
-        }
-      }
-      setActivityDailyMap(demoDaily);
-      setActivityYear(demoY);
-      const demoWeekLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-      setWeeklyActivityDays(
-        demoWeekLabels.map((label, index) => ({
-          key: `demo-week-${index}`,
-          dayLabel: label,
-          tasks: index % 3 === 0 ? 1 : 0,
-          messages: index % 2 === 0 ? 2 : 1,
-          total: index % 3 === 0 ? 3 : index % 2 === 0 ? 2 : 1,
-          note:
-            index % 3 === 0
-              ? 'Hoàn thành task UI'
-              : index % 2 === 0
-                ? 'Trao đổi với team'
-                : 'Cập nhật trạng thái công việc',
-        }))
-      );
-      setWeeklyActivityNotes([
-        { icon: '✅', title: 'Hoàn thành task UI', detail: '2 task đã hoàn tất trong tuần này', path: '/tasks' },
-        { icon: '💬', title: 'Tin nhắn công việc', detail: '3 đoạn trao đổi quan trọng được gửi', path: '/chat/friends' },
-        { icon: '📝', title: 'Cập nhật tiến độ', detail: '1 task được cập nhật trạng thái', path: '/tasks' },
-      ]);
-      setRecentDmContacts([
-        { id: 'dm-demo-1', name: 'Lan Anh', preview: 'Cập nhật mockup mới rồi nhé', time: '2 phút trước' },
-        { id: 'dm-demo-2', name: 'Minh Tuấn', preview: 'Chiều họp nhanh 15p được không?', time: '12 phút trước' },
-        { id: 'dm-demo-3', name: 'Hải Nam', preview: 'Mình đã gửi tài liệu qua file', time: '1 giờ trước' },
-      ]);
-      setRecentNotifications([
-        { id: 'nt-demo-1', title: 'Nhắc hạn task', preview: 'Task UI Dashboard sắp đến hạn', time: '5 phút trước' },
-        { id: 'nt-demo-2', title: 'Lời mời kết bạn', preview: 'Bạn có 1 lời mời kết bạn mới', time: '20 phút trước' },
-        { id: 'nt-demo-3', title: 'Tin nhắn mới', preview: 'Bạn được nhắc trong một cuộc trò chuyện', time: '1 giờ trước' },
-      ]);
-      return;
-    }
+    if (isMeScope) return;
+    // KPI từ summary/orgs/notif — không chờ messages (heatmap/DM hydrate sau).
+    if (!dashboardSourcesReady) return;
     let cancelled = false;
     (async () => {
       try {
-        const orgPayload = await organizationAPI.getOrganizations().catch(() => null);
-        let orgList = [];
-        if (orgPayload && Array.isArray(orgPayload.data)) {
-          orgList = orgPayload.data;
-        } else if (Array.isArray(orgPayload)) {
-          orgList = orgPayload;
-        }
+        const orgList = Array.isArray(orgsQuery.data) ? orgsQuery.data : [];
         setWorkspaceEntries(
-          orgList.slice(0, 6).map((org) => ({
-            id: org?._id || org?.id,
-            name: org?.name || t('dashboard.orgFallback'),
-            slug: org?.slug || '',
-            myRole: org?.myRole || org?.role || 'member',
-          }))
+          orgList.slice(0, 6).map((org) => {
+            const memberCount = Number(
+              org?.memberCount ?? org?.membersCount ?? org?.totalMembers ?? org?.stats?.memberCount
+            );
+            return {
+              id: org?._id || org?.id,
+              name: org?.name || t('dashboard.orgFallback'),
+              slug: org?.slug || '',
+              myRole: org?.myRole || org?.role || 'member',
+              myStructureRole: org?.myStructureRole || org?.structureRole || null,
+              myOrganizationRoles: Array.isArray(org?.myOrganizationRoles)
+                ? org.myOrganizationRoles
+                : [],
+              memberCount: Number.isFinite(memberCount) ? memberCount : Array.isArray(org?.members) ? org.members.length : null,
+            };
+          })
         );
         const orgSlugById = new Map(
           orgList.map((org) => [String(org?._id || org?.id || ''), String(org?.slug || '')])
         );
-        const orgCount = orgList.length;
+        const summary = summaryQuery.data;
+        const orgCount = summary?.orgCount ?? orgList.length;
         const orgIds = orgList
           .map((org) => String(org?._id || org?.id || '').trim())
           .filter(isValidObjectId);
 
-        let taskDone = null;
-        if (orgIds.length === 0) {
-          taskDone = 0;
-        } else {
-          const taskStats = await sumTaskDoneAcrossOrgs(orgIds);
-          taskDone = taskStats.allFailed ? null : taskStats.total;
+        const taskDone = summary?.taskDone ?? (orgIds.length === 0 ? 0 : null);
+        const overdue = Number.isFinite(Number(summary?.overdue)) ? Number(summary.overdue) : null;
+        const dueThisWeek = Number.isFinite(Number(summary?.dueThisWeek))
+          ? Number(summary.dueThisWeek)
+          : null;
+        const myOpen = Number.isFinite(Number(summary?.myOpen)) ? Number(summary.myOpen) : null;
+        const myOverdue = Number.isFinite(Number(summary?.myOverdue)) ? Number(summary.myOverdue) : null;
+        const myDueThisWeek = Number.isFinite(Number(summary?.myDueThisWeek))
+          ? Number(summary.myDueThisWeek)
+          : null;
+        const openCount = Number.isFinite(Number(summary?.openCount)) ? Number(summary.openCount) : null;
+        const boards = Array.isArray(summary?.boards) ? summary.boards : [];
+        const overdueItems = Array.isArray(summary?.overdueItems) ? summary.overdueItems : [];
+        const membershipRole = summary?.membershipRole || orgList[0]?.myRole || orgList[0]?.role || null;
+        const structureRole =
+          summary?.structureRole || orgList[0]?.myStructureRole || orgList[0]?.structureRole || null;
+        const organizationRoleKeys = extractOrganizationRoleKeys(
+          summary?.organizationRoleKeys,
+          orgList[0],
+          company
+        );
+
+        // Prefer BFF/summary count — avoid blocking Overview on GET /friends roster.
+        const friendsTotal = Number.isFinite(Number(summary?.friendsTotal))
+          ? Number(summary.friendsTotal)
+          : null;
+        const totalMembersFromOrgs = orgList.reduce((sum, org) => {
+          const direct =
+            org?.memberCount ??
+            org?.membersCount ??
+            org?.totalMembers ??
+            org?.stats?.memberCount ??
+            org?.stats?.members;
+          if (Number.isFinite(Number(direct))) return sum + Number(direct);
+          if (Array.isArray(org?.members)) return sum + org.members.length;
+          return sum;
+        }, 0);
+        const totalMembers =
+          summary?.totalMembers ??
+          summary?.membersTotal ??
+          summary?.activeMembersTotal ??
+          (orgIds.length ? totalMembersFromOrgs : null);
+
+        let activeVoiceMeetings = summary?.activeVoiceMeetings ?? null;
+        if (activeVoiceMeetings == null && summary?.upcomingMeetings == null) {
+          const activeMeetingRes = await meetingAPI
+            .getMeetings({ status: 'active', limit: 50 })
+            .catch(() => null);
+          const activeBody = activeMeetingRes?.data ?? activeMeetingRes;
+          const activeInner = activeBody?.data ?? activeBody;
+          const activeRows = activeInner?.meetings ?? activeInner?.data?.meetings ?? activeInner?.items;
+          activeVoiceMeetings = Array.isArray(activeRows) ? activeRows.length : 0;
+        } else if (activeVoiceMeetings == null) {
+          activeVoiceMeetings = 0;
         }
 
-        const fr = await friendService.getFriends().catch(() => null);
-        let friendsTotal = null;
-        let friendsRaw = [];
-        if (fr) {
-          const inner = fr.data ?? fr;
-          const list = inner?.friends ?? inner?.data?.friends;
-          if (Array.isArray(list)) {
-            friendsRaw = list;
-            friendsTotal = list.length;
-          }
-        }
-
-        const presence = friendsRaw.slice(0, 12).map((row) => {
-          const u = row.friendId && typeof row.friendId === 'object' ? row.friendId : null;
-          const name =
-            u?.displayName || u?.username || (u?.email ? String(u.email).split('@')[0] : null) ||
-            t('dashboard.quickNavFriends');
-          const st = String(u?.status || 'offline').toLowerCase();
-          return {
-            id: u?._id || u?.userId || row.friendId,
-            name,
-            avatarUrl: u?.avatar || null,
-            status: ['online', 'away', 'busy', 'offline'].includes(st) ? st : 'offline',
-          };
-        });
-        setPresenceFriends(presence);
-
-        const startFrom = new Date();
-        const startTo = new Date(startFrom.getTime() + 7 * 24 * 60 * 60 * 1000);
-        const meetingRes = await meetingAPI
-          .getMeetings({
-            startFrom: startFrom.toISOString(),
-            startTo: startTo.toISOString(),
-            limit: 8,
-          })
-          .catch(() => null);
         let meetingsUi = [];
-        if (meetingRes) {
-          const body = meetingRes?.data ?? meetingRes;
-          const inner = body?.data ?? body;
-          const meetings = inner?.meetings ?? inner?.data?.meetings;
-          if (Array.isArray(meetings)) {
-            meetingsUi = meetings.slice(0, 5).map((m) => {
-              const startDt = m.startTime ? new Date(m.startTime) : null;
-              const timeStr =
-                startDt && !Number.isNaN(startDt.getTime())
-                  ? startDt.toLocaleTimeString(locale === 'en' ? 'en-US' : 'vi-VN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })
-                  : '—';
-              const parts = Array.isArray(m.participants) ? m.participants.length : 0;
-              return {
-                id: m._id,
-                title: m.title || t('dashboard.meetingFallback'),
-                time: timeStr,
-                attendees: parts || 1,
-                startTime: m.startTime,
-              };
-            });
+        // BFF luôn trả upcomingMeetings (có thể []); không fallback GET /meetings khi đã có mảng
+        const summaryHasMeetingsField = Array.isArray(summary?.upcomingMeetings);
+        const summaryMeetings = summaryHasMeetingsField ? summary.upcomingMeetings : [];
+        if (summaryHasMeetingsField) {
+          meetingsUi = summaryMeetings.map((m) => {
+            const startDt = m.startTime ? new Date(m.startTime) : null;
+            const timeStr =
+              startDt && !Number.isNaN(startDt.getTime())
+                ? startDt.toLocaleTimeString(locale === 'en' ? 'en-US' : 'vi-VN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '—';
+            return {
+              id: m.id || m._id,
+              title: m.title || t('dashboard.meetingFallback'),
+              time: timeStr,
+              attendees: Number(m.participants) || 1,
+              startTime: m.startTime,
+            };
+          });
+        } else {
+          const startFrom = new Date();
+          const startTo = new Date(startFrom.getTime() + 7 * 24 * 60 * 60 * 1000);
+          const meetingRes = await meetingAPI
+            .getMeetings({
+              startFrom: startFrom.toISOString(),
+              startTo: startTo.toISOString(),
+              limit: 8,
+            })
+            .catch(() => null);
+          if (meetingRes) {
+            const body = meetingRes?.data ?? meetingRes;
+            const inner = body?.data ?? body;
+            const meetings = inner?.meetings ?? inner?.data?.meetings;
+            if (Array.isArray(meetings)) {
+              meetingsUi = meetings.slice(0, 5).map((m) => {
+                const startDt = m.startTime ? new Date(m.startTime) : null;
+                const timeStr =
+                  startDt && !Number.isNaN(startDt.getTime())
+                    ? startDt.toLocaleTimeString(locale === 'en' ? 'en-US' : 'vi-VN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : '—';
+                const parts = Array.isArray(m.participants) ? m.participants.length : 0;
+                return {
+                  id: m._id,
+                  title: m.title || t('dashboard.meetingFallback'),
+                  time: timeStr,
+                  attendees: parts || 1,
+                  startTime: m.startTime,
+                };
+              });
+            }
           }
         }
-        setUpcomingMeetings(meetingsUi);
+        const startFrom = new Date();
+        startFrom.setHours(0, 0, 0, 0);
+        const startTo = new Date(startFrom.getTime() + 7 * 24 * 60 * 60 * 1000);
+        const localUpcoming = loadLocalCalendarEventsForRange({ start: startFrom, end: startTo });
+        const mergedUpcoming = [...meetingsUi, ...localUpcoming]
+          .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime())
+          .slice(0, 8);
+        setUpcomingMeetings(mergedUpcoming);
 
-        const pend = await friendService
-          .getPendingRequests({ skipGlobalErrorHandling: true })
-          .catch(() => null);
-        let pendingCount = 0;
-        if (pend) {
-          const raw = pend.data ?? pend;
-          const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
-          pendingCount = arr.length;
-        }
-
-        const notif = await api
-          .get('/notifications', { params: { limit: 8 }, skipGlobalErrorHandling: true })
-          .catch(() => null);
-        let unread = 0;
-        let dashboardRecentNotifications = [];
-        if (notif) {
-          const nd = notif.data?.data ?? notif.data ?? notif;
-          unread = Number(nd?.unreadCount) || 0;
-          const rows = Array.isArray(nd?.notifications) ? nd.notifications : [];
-          const nowTs = Date.now();
-          const relTime = (value) => {
-            const ts = value ? new Date(value).getTime() : NaN;
-            if (!Number.isFinite(ts)) return 'Vừa xong';
-            const diffMin = Math.max(1, Math.floor((nowTs - ts) / 60000));
-            if (diffMin < 60) return `${diffMin} phút trước`;
-            const diffHours = Math.floor(diffMin / 60);
-            if (diffHours < 24) return `${diffHours} giờ trước`;
-            const diffDays = Math.floor(diffHours / 24);
-            return `${diffDays} ngày trước`;
-          };
-          dashboardRecentNotifications = rows.slice(0, 3).map((row, idx) => ({
-            id: row?._id || row?.id || `nt-${idx}`,
-            title: row?.title || 'Thông báo',
-            preview: row?.content || row?.message || '',
-            time: relTime(row?.createdAt),
-          }));
-        }
+        const pendingApprovals = summary?.pendingApprovals ?? 0;
+        const unread =
+          summary?.unread ?? (Number(notificationsQuery.data?.unreadCount) || 0);
+        const notifRows = Array.isArray(notificationsQuery.data?.notifications)
+          ? notificationsQuery.data.notifications
+          : [];
+        const nowTs = Date.now();
+        const relTime = (value) => {
+          const ts = value ? new Date(value).getTime() : NaN;
+          if (!Number.isFinite(ts)) return t('time.justNow');
+          const diffMin = Math.max(1, Math.floor((nowTs - ts) / 60000));
+          if (diffMin < 60) return t('time.minutesAgo', { n: diffMin });
+          const diffHours = Math.floor(diffMin / 60);
+          if (diffHours < 24) return t('time.hoursAgo', { n: diffHours });
+          const diffDays = Math.floor(diffHours / 24);
+          return t('time.daysAgo', { n: diffDays });
+        };
+        const dashboardRecentNotifications = notifRows.slice(0, 3).map((row, idx) => ({
+          id: row?._id || row?.id || `nt-${idx}`,
+          title: row?.title || t('dashboard.notificationFallback'),
+          preview: row?.content || row?.message || '',
+          time: relTime(row?.createdAt),
+        }));
 
         const dayKey = dayKeyFromDate;
         const getRowId = (value) => String(value?._id || value?.id || value || '').trim();
         const resolveWeeklyPath = ({ kind, organizationId }) => {
           const orgId = String(organizationId || '').trim();
-          const orgSlug = orgId ? orgSlugById.get(orgId) : '';
-          if (orgSlug) {
+          if (orgId) {
             return kind === 'task'
-              ? `/w/${encodeURIComponent(orgSlug)}?tab=tasks`
-              : `/w/${encodeURIComponent(orgSlug)}`;
+              ? buildCollaborateTasksPath(orgId)
+              : buildCommunicateChannelsPath();
           }
-          return kind === 'task' ? '/tasks' : '/chat/friends';
+          return kind === 'task' ? buildProjectsPickerPath('') : '/communicate/chat/friends';
         };
-        const weekDayLabels =
-          locale === 'en'
-            ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-            : ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+        const weekDayLabels = [
+          t('dashboard.weekDaySun'),
+          t('dashboard.weekDayMon'),
+          t('dashboard.weekDayTue'),
+          t('dashboard.weekDayWed'),
+          t('dashboard.weekDayThu'),
+          t('dashboard.weekDayFri'),
+          t('dashboard.weekDaySat'),
+        ];
         const daily = {};
-        const taskRows = await fetchTasksForDashboardPaged({ maxPages: 25, limit: 100 }).catch(() => []);
+        const onTimeRate = Number.isFinite(Number(summary?.onTimeRate))
+          ? Number(summary.onTimeRate)
+          : null;
         const weeklyDayMap = new Map();
-        const weeklyNotes = [];
         const weekStart = new Date();
         weekStart.setHours(0, 0, 0, 0);
         weekStart.setDate(weekStart.getDate() - 6);
@@ -527,8 +656,7 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
             tasks: 0,
             messages: 0,
             total: 0,
-            note: '',
-            noteTs: 0,
+            items: [],
           };
           weeklyDayMap.set(key, entry);
           return entry;
@@ -542,101 +670,29 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
           if (kind === 'task') day.tasks += 1;
           else day.messages += 1;
           day.total += 1;
-          if (ts >= day.noteTs) {
-            day.noteTs = ts;
-            day.note = detail;
-            day.icon = icon;
-            day.path = path;
-            day.title = title;
-          }
-          weeklyNotes.push({ key: `${kind}:${ts}:${title}`, ts, icon, title, detail, path, dayKey: key });
+          day.items.push({
+            key: `${kind}:${ts}:${title}`,
+            ts,
+            icon,
+            title,
+            detail,
+            path,
+            kind,
+          });
         };
-        taskRows.forEach((task) => {
-          const taskMatchesUser =
-            !currentUserKey ||
-            [task.createdBy, task.assigneeId, task.completedBy].some((value) => getRowId(value) === currentUserKey);
-          if (!taskMatchesUser) return;
-          const key = dayKey(task.completedAt || task.updatedAt || task.createdAt);
-          if (key) daily[key] = { tasks: (daily[key]?.tasks || 0) + 1, messages: daily[key]?.messages || 0 };
-          const title = truncateText(task.title || task.name || t('dashboard.taskFallback') || 'Task', 40);
-          const status = String(task.status || '').toLowerCase();
-          const note = task.completedAt
-            ? `Đã hoàn thành task: ${title}`
-            : status && status !== 'todo'
-              ? `Đã cập nhật task: ${title}`
-              : `Tạo task: ${title}`;
-          const when = task.completedAt || task.updatedAt || task.createdAt;
-          const taskOrgId = getRowId(task.organizationId);
-          if (when) {
-            registerWeekItem({
-              when,
-              kind: 'task',
-              icon: task.completedAt ? '✅' : '📝',
-              title,
-              detail: note,
-              path: resolveWeeklyPath({ kind: 'task', organizationId: taskOrgId }),
-            });
-          }
-        });
-        const msgRows = await fetchMessagesForDashboardPaged(api, { maxPages: 40, limit: 100 }).catch(() => []);
+        const msgRows = Array.isArray(messagesSummaryQuery.data) ? messagesSummaryQuery.data : [];
         msgRows.forEach((msg) => {
           const senderId = getRowId(msg.senderId);
           if (currentUserKey && senderId !== currentUserKey) return;
           const key = dayKey(msg.createdAt);
           if (key) daily[key] = { tasks: daily[key]?.tasks || 0, messages: (daily[key]?.messages || 0) + 1 };
-          const messageType = String(msg.messageType || 'text');
-          const previewText =
-            messageType === 'file'
-              ? truncateText(msg.fileMeta?.originalName || msg.content || 'Tệp đính kèm', 40)
-              : messageType === 'image'
-                ? 'Hình ảnh'
-                : messageType === 'business_card'
-                  ? 'Danh thiếp'
-                  : truncateText(msg.content || 'Tin nhắn', 48);
-          const detail =
-            messageType === 'file'
-              ? `Đã gửi file: ${previewText}`
-              : messageType === 'image'
-                ? `Đã gửi ảnh: ${previewText}`
-                : messageType === 'business_card'
-                  ? `Đã chia sẻ danh thiếp: ${previewText}`
-                  : `Đã nhắn: ${previewText}`;
-          if (msg.createdAt) {
-            const msgOrgId = getRowId(msg.organizationId);
-            registerWeekItem({
-              when: msg.createdAt,
-              kind: 'message',
-              icon: messageType === 'file' ? '📎' : messageType === 'image' ? '🖼️' : '💬',
-              title: previewText,
-              detail,
-              path: resolveWeeklyPath({ kind: 'message', organizationId: msgOrgId }),
-            });
-          }
         });
-
-        const friendNameById = new Map();
-        friendsRaw.forEach((row) => {
-          const u = row.friendId && typeof row.friendId === 'object' ? row.friendId : null;
-          const fid = String(u?._id || u?.id || u?.userId || row.friendId || '').trim();
-          if (!fid) return;
-          const n =
-            u?.displayName ||
-            u?.name ||
-            u?.username ||
-            (u?.email ? String(u.email).split('@')[0] : '') ||
-            'Bạn bè';
-          friendNameById.set(fid, n);
-        });
+        const avgResponseMinutes = null;
+        const communicationCount = (Number(unread) || 0) + mergedUpcoming.length;
 
         const dmLatestByPeer = new Map();
-        const makePreview = (msg) => {
-          const type = String(msg?.messageType || 'text');
-          if (type === 'file') return msg?.fileMeta?.originalName || msg?.content || 'Đã gửi tệp đính kèm';
-          if (type === 'image') return 'Đã gửi hình ảnh';
-          if (type === 'business_card') return 'Đã chia sẻ danh thiếp';
-          const text = String(msg?.content || '').trim();
-          return text || 'Tin nhắn mới';
-        };
+        const makePreview = (msg) =>
+          formatMessagePreview(msg, t, { currentUserId: currentUserKey }) || t('dashboard.newMessageFallback');
         msgRows.forEach((msg) => {
           if (msg?.roomId) return;
           const senderId = getRowId(msg?.senderId);
@@ -654,11 +710,10 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
             const receiverObj = msg?.receiverId && typeof msg.receiverId === 'object' ? msg.receiverId : null;
             const peerObj = senderId === mySide ? receiverObj : senderObj;
             const peerName =
-              friendNameById.get(peerId) ||
               peerObj?.displayName ||
               peerObj?.name ||
               peerObj?.username ||
-              'Bạn bè';
+              t('dashboard.friendFallback');
             dmLatestByPeer.set(peerId, {
               id: peerId,
               name: peerName,
@@ -670,46 +725,52 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
         const relDmTime = (ts) => {
           const now = Date.now();
           const diffMin = Math.max(1, Math.floor((now - ts) / 60000));
-          if (diffMin < 60) return `${diffMin} phút trước`;
+          if (diffMin < 60) return t('time.minutesAgo', { n: diffMin });
           const diffHours = Math.floor(diffMin / 60);
-          if (diffHours < 24) return `${diffHours} giờ trước`;
+          if (diffHours < 24) return t('time.hoursAgo', { n: diffHours });
           const diffDays = Math.floor(diffHours / 24);
-          return `${diffDays} ngày trước`;
+          return t('time.daysAgo', { n: diffDays });
         };
         const dashboardRecentDms = Array.from(dmLatestByPeer.values())
           .sort((a, b) => b.ts - a.ts)
           .slice(0, 3)
           .map((row) => ({ ...row, time: relDmTime(row.ts) }));
 
-        const weekActivityGrid = Array.from(weeklyDayMap.values()).map((day) => ({
-          ...day,
-          note: day.note || 'Chưa có hoạt động',
-        }));
-        const weekActivityNotes = weeklyNotes.sort((a, b) => b.ts - a.ts).slice(0, 3);
-
         if (!cancelled) {
           setMetrics({
             loading: false,
             orgCount,
             friendsTotal,
-            pendingCount,
+            pendingCount: 0,
             unread,
             taskDone,
+            activeVoiceMeetings,
+            pendingApprovals,
+            communicationCount,
+            totalMembers,
+            onTimeRate,
+            avgResponseMinutes,
+            overdue,
+            dueThisWeek,
+            myOpen,
+            myOverdue,
+            myDueThisWeek,
+            openCount,
+            boards,
+            membershipRole,
+            structureRole,
+            organizationRoleKeys,
+            overdueItems,
           });
           setActivityDailyMap({ ...daily });
           setRecentDmContacts(dashboardRecentDms);
           setRecentNotifications(dashboardRecentNotifications);
-          setWeeklyActivityDays(weekActivityGrid);
-          setWeeklyActivityNotes(weekActivityNotes);
         }
       } catch {
         if (!cancelled) {
           setMetrics((m) => ({ ...m, loading: false }));
-          setPresenceFriends([]);
           setWorkspaceEntries([]);
           setUpcomingMeetings([]);
-          setWeeklyActivityDays([]);
-          setWeeklyActivityNotes([]);
           setActivityDailyMap({});
           setRecentDmContacts([]);
           setRecentNotifications([]);
@@ -719,32 +780,20 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
     return () => {
       cancelled = true;
     };
-  }, [currentUserKey, metricsTick, landingDemo, demoVariant, locale, t]);
-
-  /**
-   * Presence realtime: khi socket đã kết nối, danh sách `onlineUsers` từ socket-service là nguồn đúng
-   * (ai không còn trong danh sách = offline). Không fallback `p.status` từ API khi đã connected — API/DB
-   * có thể vẫn là "online" vài giây sau khi peer đã disconnect.
-   */
-  const displayPresenceFriends = useMemo(() => {
-    const set = new Set((onlineUsers || []).map(String));
-    return presenceFriends.map((p) => {
-      const idStr = String(p?.id ?? '');
-      const inLiveList = set.has(idStr);
-      if (socketConnected) {
-        return { ...p, status: inLiveList ? 'online' : 'offline' };
-      }
-      return {
-        ...p,
-        status: inLiveList ? 'online' : p.status,
-      };
-    });
-  }, [presenceFriends, onlineUsers, socketConnected]);
-
-  const onlineFriendCount = useMemo(
-    () => displayPresenceFriends.filter((p) => p.status === 'online').length,
-    [displayPresenceFriends]
-  );
+  }, [
+    currentUserKey,
+    metricsTick,
+    isMeScope,
+    locale,
+    t,
+    dashboardSourcesReady,
+    messagesSummaryQuery.isFetched,
+    orgsQuery.data,
+    summaryQuery.data,
+    notificationsQuery.data,
+    messagesSummaryQuery.data,
+    company,
+  ]);
 
   const { isDarkMode } = useTheme();
 
@@ -769,13 +818,18 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
     return sum;
   }, [activityDailyMap, activityYear]);
 
-  /** Nhãn cột ngày bên trái (sparse): T2/T4/T6 ↔ Mon/Wed/Fri */
-  const contributionLeftDayMarkers = useMemo(() => {
-    if (locale === 'en') {
-      return ['', 'Mon', '', 'Wed', '', 'Fri', ''];
-    }
-    return ['', 'T2', '', 'T4', '', 'T6', ''];
-  }, [locale]);
+  const contributionLeftDayMarkers = useMemo(
+    () => [
+      '',
+      t('dashboard.contribMarkerMon'),
+      '',
+      t('dashboard.contribMarkerWed'),
+      '',
+      t('dashboard.contribMarkerFri'),
+      '',
+    ],
+    [t]
+  );
 
   const shellBg = appShellBg(isDarkMode);
   const dashHeader = isDarkMode
@@ -819,22 +873,64 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
     ? 'rounded-lg border border-slate-800 bg-[#040f2a] px-3 py-2 text-sm text-white transition-all hover:bg-slate-800/70'
     : 'rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm transition-all hover:bg-slate-50';
 
-  const activityCellClass = (value) => {
-    const total = Number(value) || 0;
-    if (total <= 0) {
-      return isDarkMode ? 'bg-white/[0.03]' : 'bg-slate-100';
-    }
-    if (total === 1) {
-      return isDarkMode ? 'bg-cyan-500/[0.12]' : 'bg-cyan-100';
-    }
-    if (total === 2) {
-      return isDarkMode ? 'bg-cyan-400/[0.22]' : 'bg-cyan-200';
-    }
-    if (total === 3) {
-      return isDarkMode ? 'bg-cyan-400/[0.34]' : 'bg-cyan-300';
-    }
-    return isDarkMode ? 'bg-cyan-300/[0.46]' : 'bg-cyan-400';
-  };
+  const formatWeeklyDayTitle = useCallback(
+    (day) => {
+      if (!day?.date) return day?.dayLabel || '';
+      const dateLocale = String(locale || '').toLowerCase() === 'en' ? 'en-US' : 'vi-VN';
+      const long = day.date.toLocaleDateString(dateLocale, {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+      });
+      return `${day.dayLabel} · ${long}`;
+    },
+    [locale]
+  );
+
+  const dashPersona = useMemo(
+    () =>
+      resolveDashPersona({
+        uiRole: role,
+        membershipRole: metrics.membershipRole || workspaceEntries[0]?.myRole,
+        structureRole: metrics.structureRole || workspaceEntries[0]?.myStructureRole,
+        organizationRoleKeys: extractOrganizationRoleKeys(
+          metrics.organizationRoleKeys,
+          workspaceEntries[0],
+          company
+        ),
+        hasOrg: Number(metrics.orgCount || workspaceEntries.length) > 0,
+      }),
+    [
+      role,
+      metrics.membershipRole,
+      metrics.structureRole,
+      metrics.organizationRoleKeys,
+      metrics.orgCount,
+      workspaceEntries,
+      company,
+    ]
+  );
+  const showWorkAnalytics = dashPersona !== 'guest' && dashPersona !== 'personal';
+  const showOrgBoardHealth = dashPersonaShowsOrgHealth(dashPersona);
+  const dashOrgId = useMemo(() => {
+    const fromSummary = String(summaryQuery.data?.primaryOrgId || '').trim();
+    if (fromSummary) return fromSummary;
+    const first = Array.isArray(orgsQuery.data) ? orgsQuery.data[0] : null;
+    return String(first?._id || first?.id || company?.id || company?._id || '').trim();
+  }, [summaryQuery.data?.primaryOrgId, orgsQuery.data, company]);
+  const { projects: dashOrgProjects, loading: dashOrgProjectsLoading } = useOrgProjectsList(dashOrgId, {
+    excludeClosed: true,
+    enabled: (showOrgBoardHealth || showWorkAnalytics) && Boolean(dashOrgId),
+  });
+  const enrichedBoardHealth = useBoardHealthEnrichment(metrics.boards || [], dashOrgProjects, {
+    enabled: showOrgBoardHealth,
+    organizationId: dashOrgId,
+    projectsLoading: dashOrgProjectsLoading,
+  });
+  const enrichedOverdueItems = useMemo(() => {
+    if (!showWorkAnalytics) return [];
+    return enrichOverdueItems(metrics.overdueItems || [], enrichedBoardHealth, dashOrgProjects);
+  }, [showWorkAnalytics, metrics.overdueItems, enrichedBoardHealth, dashOrgProjects]);
 
   const stats = useMemo(() => {
     const fmt = (n) => {
@@ -843,77 +939,106 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
       return String(n);
     };
     const loadingDetail = t('dashboard.loading');
-    return [
-      {
-        key: 'org',
-        icon: '📊',
-        label: t('dashboard.statOrg'),
-        value: fmt(metrics.orgCount),
-        change: '+1',
-        color: 'from-cyan-600 to-teal-600',
-        iconBg: 'from-[#0891b2] to-[#0d9488]',
-        sparkClass: 'text-emerald-400',
-        trend: 'up',
-        detail: metrics.loading ? loadingDetail : t('dashboard.detailOrg'),
-        drilldown: {
-          nguon: t('dashboard.drilldownSourceOrgApi'),
-          soToChuc: metrics.orgCount ?? '—',
-        },
+    const card = (partial) => ({
+      change: '',
+      trend: null,
+      ...partial,
+    });
+    const unreadCard = card({
+      key: 'notify',
+      label: t('dashboard.statNotify'),
+      value: fmt(metrics.unread),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailUnread'),
+      drilldown: {
+        nguon: t('dashboard.drilldownSourceNotifyApi'),
+        chuaDoc: metrics.unread,
       },
-      {
-        key: 'tasks',
-        icon: '✅',
-        label: t('dashboard.statTaskDone'),
-        value: fmt(metrics.taskDone),
-        change: '-4',
-        color: 'from-blue-500 to-cyan-500',
-        iconBg: 'from-[#3B82F6] to-[#06b6d4]',
-        sparkClass: 'text-rose-400',
-        trend: 'down',
-        detail: metrics.loading ? loadingDetail : t('dashboard.detailTask'),
-        drilldown: {
-          nguon: t('dashboard.drilldownSourceTasksApi'),
-          done: metrics.taskDone ?? '—',
-          soToChuc: metrics.orgCount ?? '—',
-        },
+    });
+    const friendsCard = card({
+      key: 'friends',
+      label: t('dashboard.statFriends'),
+      value: fmt(metrics.friendsTotal),
+      detail: metrics.loading ? loadingDetail : t('friendChat.dmSubtitle'),
+      drilldown: {
+        nguon: t('dashboard.drilldownSourceFriendsApi'),
+        soBan: metrics.friendsTotal ?? '—',
       },
-      {
-        key: 'friends',
-        icon: '👥',
-        label: t('dashboard.statFriends'),
-        value: fmt(metrics.friendsTotal),
-        change: '+1',
-        color: 'from-emerald-500 to-teal-500',
-        iconBg: 'from-[#10B981] to-[#14b8a6]',
-        sparkClass: 'text-emerald-400',
-        trend: 'up',
-        detail: metrics.loading
-          ? loadingDetail
-          : t('dashboard.detailFriends', { count: metrics.pendingCount }),
-        drilldown: {
-          nguon: t('dashboard.drilldownSourceFriendsApi'),
-          soBan: metrics.friendsTotal ?? '—',
-          loiMoiCho: metrics.pendingCount,
-        },
+    });
+    const myOpenCard = card({
+      key: 'myOpen',
+      label: t('dashboard.statMyOpen'),
+      value: fmt(metrics.myOpen),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailMyOpen'),
+      drilldown: { nguon: t('dashboard.drilldownSourceTasksApi'), done: metrics.myOpen ?? '—' },
+    });
+    const myOverdueCard = card({
+      key: 'overdue',
+      label: t('dashboard.statMyOverdue'),
+      value: fmt(metrics.myOverdue),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailMyOverdue'),
+      drilldown: { nguon: t('dashboard.drilldownSourceTasksApi'), done: metrics.myOverdue ?? '—' },
+    });
+    const dueWeekCard = card({
+      key: 'dueWeek',
+      label: t('dashboard.statMyDueWeek'),
+      value: fmt(metrics.myDueThisWeek),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailMyDueWeek'),
+      drilldown: { nguon: t('dashboard.drilldownSourceTasksApi'), done: metrics.myDueThisWeek ?? '—' },
+    });
+    const orgOverdueCard = card({
+      key: 'overdue',
+      label: t('dashboard.statOrgOverdue'),
+      value: fmt(metrics.overdue),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailOrgOverdue'),
+      drilldown: { nguon: t('dashboard.drilldownSourceTasksApi'), done: metrics.overdue ?? '—' },
+    });
+    const doneCard = card({
+      key: 'tasks',
+      label: t('dashboard.statTaskDone'),
+      value: fmt(metrics.taskDone),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailTask'),
+      drilldown: {
+        nguon: t('dashboard.drilldownSourceTasksApi'),
+        done: metrics.taskDone ?? '—',
+        soToChuc: metrics.orgCount ?? '—',
       },
-      {
-        key: 'notify',
-        icon: '🔔',
-        label: t('dashboard.statNotify'),
-        value: fmt(metrics.unread),
-        change: '+2',
-        color: 'from-amber-500 to-orange-600',
-        iconBg: 'from-[#F59E0B] to-[#ea580c]',
-        sparkClass: 'text-emerald-400',
-        trend: 'up',
-        detail: metrics.loading ? loadingDetail : t('dashboard.detailUnread'),
-        drilldown: {
-          nguon: t('dashboard.drilldownSourceNotifyApi'),
-          chuaDoc: metrics.unread,
-        },
-      },
-    ];
-  }, [metrics, t]);
+    });
+    const openCard = card({
+      key: 'open',
+      label: t('dashboard.statOpenCount'),
+      value: fmt(metrics.openCount),
+      detail: metrics.loading ? loadingDetail : t('dashboard.detailOpenCount'),
+      drilldown: { nguon: t('dashboard.drilldownSourceTasksApi'), done: metrics.openCount ?? '—' },
+    });
+    const membersCard = card({
+      key: 'personnel',
+      label: t('dashboard.statActivePersonnel'),
+      value: fmt(metrics.totalMembers),
+      detail: metrics.loading
+        ? loadingDetail
+        : t('dashboard.ofTotalPeople', { n: metrics.totalMembers ?? 0 }),
+      drilldown: { nguon: t('dashboard.drilldownSourceOrgApi'), soToChuc: metrics.orgCount ?? '—' },
+    });
+
+    if (dashPersona === 'guest' || dashPersona === 'personal') {
+      return [friendsCard, unreadCard];
+    }
+    if (dashPersona === 'hr') {
+      return [membersCard, orgOverdueCard, unreadCard, friendsCard];
+    }
+    if (dashPersona === 'owner') {
+      return [orgOverdueCard, doneCard, openCard, membersCard];
+    }
+    if (dashPersona === 'admin') {
+      return [orgOverdueCard, membersCard, unreadCard, openCard];
+    }
+    if (dashPersona === 'manager') {
+      return [orgOverdueCard, dueWeekCard, doneCard, unreadCard];
+    }
+    return [myOpenCard, myOverdueCard, dueWeekCard, unreadCard];
+  }, [metrics, t, dashPersona]);
+
+  const enterpriseStats = stats;
 
   const selectedStat = useMemo(() => {
     if (!selectedStatKey) return null;
@@ -936,93 +1061,7 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
     [t]
   );
 
-  const activities = useMemo(() => {
-    if (!landingDemo) return [];
-    const rm = (n) => t('dashboard.relMinutes', { n });
-    const rh = (n) => t('dashboard.relHours', { n });
-    return [
-      {
-        user: 'Sarah Chen',
-        action: t('dashboard.demo1Action'),
-        item: t('dashboard.demo1Item'),
-        time: rm(2),
-        avatar: '👩‍💼',
-        type: 'task',
-        color: 'from-emerald-500 to-teal-600',
-        detailEntries: [
-          { label: t('dashboard.lblProject'), value: t('dashboard.demo1vProject') },
-          { label: t('dashboard.lblDuration'), value: t('dashboard.demo1vDuration') },
-          { label: t('dashboard.lblTags'), value: t('dashboard.demo1vTags') },
-        ],
-      },
-      {
-        user: 'Mike Ross',
-        action: t('dashboard.demo2Action'),
-        item: t('dashboard.demo2Item'),
-        time: rm(15),
-        avatar: '👨‍💻',
-        type: 'file',
-        color: 'from-blue-500 to-sky-600',
-        detailEntries: [
-          { label: t('dashboard.lblSize'), value: t('dashboard.demo2vSize') },
-          { label: t('dashboard.lblFolder'), value: t('dashboard.demo2vFolder') },
-          { label: t('dashboard.lblDownloads'), value: t('dashboard.demo2vDownloads') },
-        ],
-      },
-      {
-        user: 'Emma Wilson',
-        action: t('dashboard.demo3Action'),
-        item: t('dashboard.demo3Item'),
-        time: rh(1),
-        avatar: '👩‍🎨',
-        type: 'message',
-        color: 'from-cyan-600 to-teal-600',
-        detailEntries: [
-          { label: t('dashboard.lblMembers'), value: t('dashboard.demo3vMembers') },
-          { label: t('dashboard.lblCategory'), value: t('dashboard.demo3vCategory') },
-          { label: t('dashboard.lblDescription'), value: t('dashboard.demo3vDesc') },
-        ],
-      },
-      {
-        user: 'David Kim',
-        action: t('dashboard.demo4Action'),
-        item: t('dashboard.demo4Item'),
-        time: rh(2),
-        avatar: '👨‍🔬',
-        type: 'task',
-        color: 'from-amber-500 to-orange-600',
-        detailEntries: [
-          { label: t('dashboard.lblDuration'), value: t('dashboard.demo4vDuration') },
-          { label: t('dashboard.lblParticipants'), value: t('dashboard.demo4vParticipants') },
-          { label: t('dashboard.lblRecording'), value: t('dashboard.lblYes') },
-        ],
-      },
-      {
-        user: 'Lisa Park',
-        action: t('dashboard.demo5Action'),
-        item: t('dashboard.demo5Item'),
-        time: rh(3),
-        avatar: '👩‍💼',
-        type: 'message',
-        color: 'from-sky-500 to-cyan-600',
-        detailEntries: [
-          { label: t('dashboard.lblComments'), value: t('dashboard.demo5vComments') },
-          { label: t('dashboard.lblMentions'), value: t('dashboard.demo5vMentions') },
-          { label: t('dashboard.lblProject'), value: t('dashboard.demo5vProject') },
-        ],
-      },
-      {
-        user: 'Alex Nguyen',
-        action: t('dashboard.demo6Action'),
-        item: t('dashboard.demo6Item'),
-        time: rh(5),
-        avatar: '🧑‍💼',
-        type: 'file',
-        color: 'from-cyan-500 to-blue-600',
-        detailEntries: [{ label: t('dashboard.lblProject'), value: t('dashboard.demo1vProject') }],
-      },
-    ];
-  }, [landingDemo, t]);
+  const activities = useMemo(() => [], []);
 
   const filteredActivities =
     activeFilter === 'all'
@@ -1043,11 +1082,12 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
         .filter((row) => row?.slug)
         .map((row) => ({
           id: String(row.id || row.slug),
+          organizationId: String(row.id || row._id || ''),
           title: String(row.myRole || 'member').toUpperCase(),
           detail: t('dashboard.detailTask'),
           workspaceName: row.name,
           workspaceSlug: row.slug,
-          route: '/workspaces',
+          route: buildCompanyWorkspacePath(),
         })),
     [workspaceEntries, t]
   );
@@ -1061,596 +1101,457 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
           ? t('dashboard.activityTypeMessage')
           : t('dashboard.activityTypeDefault');
 
-  /** Điều hướng từ modal chỉ số — khớp `stats[].key` */
+  const hour = new Date().getHours();
+  const greetingShort =
+    hour < 12
+      ? t('dashboard.greetingShortMorning')
+      : hour < 18
+        ? t('dashboard.greetingShortAfternoon')
+        : t('dashboard.greetingShortEvening');
+
+  const meetingsDailyMap = useMemo(() => {
+    const map = {};
+    upcomingMeetings.forEach((m) => {
+      const key = dayKeyFromDate(m.startTime || m.startAt || m.date);
+      if (!key) return;
+      map[key] = (map[key] || 0) + 1;
+    });
+    return map;
+  }, [upcomingMeetings]);
+
+  const productivity30d = useMemo(
+    () => buildProductivity30D(activityDailyMap, locale, meetingsDailyMap),
+    [activityDailyMap, locale, meetingsDailyMap]
+  );
+
+  const productivityTrends = useMemo(
+    () => buildProductivityTrends(productivity30d),
+    [productivity30d]
+  );
+
+  const performanceStats = useMemo(() => {
+    const open = Math.max(Number(metrics.openCount) || 0, Number(metrics.overdue) || 0, 1);
+    const mineOpen = Math.max(Number(metrics.myOpen) || 0, Number(metrics.myOverdue) || 0, 1);
+    const showOrg = dashPersonaShowsOrgHealth(dashPersona);
+    return [
+      {
+        label: showOrg ? t('dashboard.statOrgOverdue') : t('dashboard.statMyOverdue'),
+        value: showOrg ? Number(metrics.overdue) || 0 : Number(metrics.myOverdue) || 0,
+        target: showOrg ? open : mineOpen,
+        color: '#EF4444',
+        icon: Timer,
+      },
+      {
+        label: t('dashboard.statMyDueWeek'),
+        value: Number(metrics.myDueThisWeek) || 0,
+        target: Math.max(Number(metrics.myOpen) || 0, Number(metrics.myDueThisWeek) || 0, 1),
+        color: '#F59E0B',
+        icon: CheckCircle2,
+      },
+      {
+        label: t('dashboard.perfTasksDone'),
+        value: metrics.taskDone == null ? 0 : Number(metrics.taskDone) || 0,
+        target: Math.max(Number(metrics.taskDone) || 0, 20),
+        unit: '',
+        color: '#06B6D4',
+        icon: TrendingUp,
+      },
+    ];
+  }, [metrics, dashPersona, t]);
+
+  const aiInsights = useMemo(() => {
+    const lines = [];
+    if (metrics.pendingApprovals > 0) {
+      lines.push(t('dashboard.insightPendingApprovals', { n: metrics.pendingApprovals }));
+    }
+    if (metrics.unread > 0) {
+      lines.push(t('dashboard.insightUnread', { n: metrics.unread }));
+    }
+    if (upcomingMeetings.length > 0) {
+      lines.push(t('dashboard.insightUpcomingMeeting', { title: upcomingMeetings[0].title }));
+    }
+    if (metrics.taskDone != null && metrics.taskDone > 0) {
+      lines.push(t('dashboard.insightTasksDone', { n: metrics.taskDone }));
+    }
+    if (!lines.length) {
+      lines.push(t('dashboard.insightNoAlerts'));
+    }
+    return lines;
+  }, [
+    metrics.pendingApprovals,
+    metrics.unread,
+    metrics.taskDone,
+    upcomingMeetings,
+    t,
+  ]);
+
+  const heroStats = useMemo(() => {
+    const fmt = (n) => (metrics.loading ? '…' : n == null ? '—' : String(n));
+    return [
+      {
+        label: t('dashboard.statMyOpen'),
+        shortLabel: t('dashboard.statMyOpenShort'),
+        value: fmt(metrics.myOpen),
+        icon: CheckCircle2,
+        tone: 'success',
+      },
+      {
+        label: t('dashboard.statMyOverdue'),
+        shortLabel: t('dashboard.statMyOverdueShort'),
+        value: fmt(metrics.myOverdue),
+        icon: Timer,
+        tone: 'danger',
+      },
+      {
+        label: t('dashboard.heroMeetingsWeek'),
+        shortLabel: t('dashboard.heroMeetingsWeekShort'),
+        value: fmt(upcomingMeetings.length),
+        icon: Zap,
+        tone: 'primary',
+      },
+    ];
+  }, [metrics.loading, metrics.myOpen, metrics.myOverdue, upcomingMeetings.length, t]);
+
+  const quickNavItems = useMemo(
+    () => [
+      {
+        label: t('dashboard.quickNavCommunicate'),
+        icon: MessageCircle,
+        path: '/communicate/chat/friends',
+        color: '#2563EB',
+        desc: t('dashboard.quickNavDescUnread', { n: metrics.unread || 0 }),
+      },
+      {
+        label: isSingleCompany ? t('nav.companyWorkspaces') : t('dashboard.quickNavOrg'),
+        icon: Building2,
+        path: buildCompanyWorkspacePath(),
+        color: '#06B6D4',
+        desc: isSingleCompany
+          ? t('dashboard.quickNavDescCompany')
+          : t('dashboard.quickNavDescOrgs', { n: metrics.orgCount ?? 0 }),
+      },
+      {
+        label: t('dashboard.quickNavMeetings'),
+        icon: Mic,
+        path: '/communicate/voice',
+        color: '#F59E0B',
+        desc: t('dashboard.quickNavDescLiveRooms', {
+          n: upcomingMeetings.filter((m) => m.soon).length || upcomingMeetings.length,
+        }),
+      },
+      {
+        label: t('dashboard.quickNavCalendar'),
+        icon: Calendar,
+        path: '/me/calendar',
+        color: '#10B981',
+        desc: t('dashboard.quickNavDescMeetingsToday', { n: upcomingMeetings.length }),
+      },
+      {
+        label: t('dashboard.quickNavDocuments'),
+        icon: FileText,
+        path: buildCompanyDocumentsPath(),
+        color: '#8B5CF6',
+        desc: t('dashboard.quickNavDescFiles'),
+      },
+      {
+        label: t('dashboard.quickNavNotifications'),
+        icon: Bell,
+        path: '/communicate/notifications',
+        color: '#EF4444',
+        desc: t('dashboard.quickNavDescPending', { n: metrics.unread || 0 }),
+      },
+      {
+        label: isSingleCompany && meta.canManageMembers ? t('nav.companyAdmin') : t('dashboard.quickNavAdmin'),
+        icon: Settings,
+        path:
+          isSingleCompany && meta.canManageMembers
+            ? '/admin'
+            : '/me/settings',
+        color: '#64748B',
+        desc:
+          isSingleCompany && meta.canManageMembers
+            ? t('companyAdmin.overviewHint')
+            : t('dashboard.quickNavDescSystemSettings'),
+      },
+    ],
+    [t, metrics.unread, metrics.orgCount, upcomingMeetings, isSingleCompany, meta.canManageMembers]
+  );
+
+  const filteredQuickNav = useMemo(() => {
+    if (isGuest) {
+      return quickNavItems.filter((item) =>
+        ['/communicate/chat/friends', '/communicate/notifications', '/me/calendar', '/me/settings'].includes(
+          item.path
+        )
+      );
+    }
+    if (isPersonal) {
+      return quickNavItems.filter((item) =>
+        [
+          '/communicate/chat/friends',
+          '/communicate/notifications',
+          '/me/calendar',
+          buildCompanyDocumentsPath(),
+          '/me/settings',
+        ].includes(item.path)
+      );
+    }
+    return quickNavItems;
+  }, [quickNavItems, isGuest, isPersonal]);
+
+  const quickNavCols = isGuest || isPersonal ? 4 : 7;
+
+  const recentMessagesUi = useMemo(
+    () =>
+      recentDmContacts.map((row) => {
+        const color = hashColorForSeed(row.name);
+        return {
+          id: row.id,
+          name: row.name,
+          avatar: getInitials(row.name),
+          msg: row.preview,
+          time: row.time,
+          unread: 0,
+          color,
+          type: 'dm',
+        };
+      }),
+    [recentDmContacts]
+  );
+
+  const upcomingMeetingsUi = useMemo(() => {
+    const now = Date.now();
+    return upcomingMeetings.slice(0, 3).map((m, idx) => {
+      const startTs = m.startTime ? new Date(m.startTime).getTime() : NaN;
+      const soon = Number.isFinite(startTs) && startTs - now < 2 * 60 * 60 * 1000 && startTs >= now - 15 * 60 * 1000;
+      const palette = ['#2563EB', '#06B6D4', '#10B981'];
+      return {
+        id: m.id,
+        title: m.title,
+        time: m.time,
+        attendees: m.attendees,
+        color: palette[idx % palette.length],
+        soon,
+      };
+    });
+  }, [upcomingMeetings]);
+
+  const metricCardsUi = useMemo(() => {
+    const source = suiteLayout ? enterpriseStats : stats;
+    return source.map((stat) => {
+      const palette = METRIC_COLOR_MAP[stat.key] || METRIC_COLOR_MAP.org;
+      const Icon = METRIC_ICON_MAP[stat.key] || Building2;
+      return {
+        ...stat,
+        icon: Icon,
+        color: stat.color || palette.color,
+        bg: stat.bg || palette.bg,
+        trend: stat.change,
+        trendUp: stat.trend === 'up',
+        sub: stat.detail,
+        preview: false,
+      };
+    });
+  }, [suiteLayout, enterpriseStats, stats]);
+
+  /** Navigation from the stats modal — matches `stats[].key` */
   const getStatDetailRoute = (key) => {
     switch (key) {
       case 'org':
         return { path: '/organizations', cta: t('dashboard.statOpenOrg') };
       case 'tasks':
-        return { path: '/tasks', cta: t('dashboard.statOpenTasks') };
+      case 'myOpen':
+      case 'overdue':
+      case 'dueWeek':
+      case 'open':
+        return { path: buildProjectsPickerPath(''), cta: t('dashboard.statOpenTasks') };
       case 'friends':
-        return { path: '/friends', cta: t('dashboard.statOpenFriends') };
+        return { path: '/communicate/chat/friends', cta: t('dashboard.statOpenFriends') };
       case 'notify':
-        return { path: '/notifications', cta: t('dashboard.statOpenNotify') };
+        return { path: '/communicate/notifications', cta: t('dashboard.statOpenNotify') };
       default:
         return null;
     }
   };
 
   const navigateFromActivityType = (type) => {
-    if (type === 'task') navigate('/tasks');
-    else if (type === 'file') navigate('/documents');
-    else if (type === 'message') navigate('/chat/friends');
-    else navigate('/notifications');
+    if (type === 'task') navigate(buildProjectsPickerPath(''));
+    else if (type === 'file') navigate(buildCompanyDocumentsPath());
+    else if (type === 'message') navigate('/communicate/chat/friends');
+    else navigate('/communicate/notifications');
   };
-  const shellH = landingDemo ? 'min-h-[760px] h-[760px]' : 'h-screen';
+  const performanceMiniStats = useMemo(
+    () => [
+      {
+        label: t('dashboard.miniActiveMembers'),
+        value: String(metrics.totalMembers ?? '—'),
+        color: '#2563EB',
+      },
+      {
+        label: t('dashboard.statMyOpen'),
+        value: String(metrics.myOpen ?? '—'),
+        color: '#10B981',
+      },
+      {
+        label: t('dashboard.statOrgOverdue'),
+        value: String(metrics.overdue ?? '—'),
+        color: '#EF4444',
+      },
+    ],
+    [t, metrics.totalMembers, metrics.myOpen, metrics.overdue]
+  );
+
+  const shellH = 'h-screen';
+
+  const SuiteOverview = isCommunicateScope ? CommunicateOverviewView : DashboardFigmaView;
+
+  const dashboardBody = isMeScope ? (
+    <PersonalOverviewView onNavigate={navigate} />
+  ) : (
+    <SuiteOverview
+      isGuest={isGuest}
+      isPersonal={isPersonal}
+      isManagerOrAbove={showEnterpriseSections}
+      locale={locale}
+      greetingShort={greetingShort}
+      displayName={displayName}
+      aiInsights={aiInsights}
+      priorityDm={recentDmContacts.length}
+      priorityMeetings={Math.min(upcomingMeetings.length, 3)}
+      pendingApprovals={metrics.pendingApprovals || 0}
+      heroStats={heroStats}
+      hideRoleBanner={suiteLayout}
+      loadError={
+        suiteLayout && summaryQuery.isError
+          ? resolveApiErrorMessage(summaryQuery.error, { t, fallback: t('errors.generic') })
+          : ''
+      }
+      onRetry={refetchSummary}
+      retryBusy={summaryQuery.isFetching}
+      roleTitle={t(`dashboard.personaTitle.${dashPersona}`)}
+      roleHint={t(`dashboard.personaHint.${dashPersona}`)}
+      showWorkAnalytics={showWorkAnalytics}
+      boardHealth={showOrgBoardHealth ? enrichedBoardHealth : []}
+      overdueItems={enrichedOverdueItems}
+      onBoardClick={(board) => {
+        const oid = String(board?.organizationId || dashOrgId || '').trim();
+        const boardId = String(board?.id || board?._id || '').trim();
+        const projectId = String(board?.projectId || '').trim();
+        if (projectId) {
+          navigate(
+            buildCollaborateProjectHubPath(projectId, {
+              organizationId: oid,
+              boardId,
+              tab: 'overview',
+            })
+          );
+          return;
+        }
+        toast(t('dashboard.boardHealthOpenFallback'), { icon: 'ℹ️' });
+        navigate(
+          oid
+            ? buildCollaborateTasksPath(oid, { boardId })
+            : buildProjectsPickerPath('')
+        );
+      }}
+      onOverdueClick={(item) => {
+        const oid = String(item?.organizationId || dashOrgId || '').trim();
+        const boardId = String(item?.boardId || '').trim();
+        const projectId = String(
+          item?.projectId ||
+            enrichedBoardHealth.find((b) => String(b.id || b._id) === boardId)?.projectId ||
+            ''
+        ).trim();
+        if (projectId) {
+          navigate(
+            buildCollaborateProjectHubPath(projectId, {
+              organizationId: oid,
+              boardId,
+              tab: 'overview',
+            })
+          );
+          return;
+        }
+        toast(t('dashboard.boardHealthOpenFallback'), { icon: 'ℹ️' });
+        navigate(
+          oid
+            ? buildCollaborateTasksPath(oid, { boardId })
+            : buildProjectsPickerPath('')
+        );
+      }}
+      insightPreview={false}
+      metricCards={metricCardsUi}
+      onMetricCardClick={suiteLayout ? undefined : setSelectedStatKey}
+      productivity30d={productivity30d}
+      productivityTrends={productivityTrends}
+      performanceStats={performanceStats}
+      performanceMiniStats={performanceMiniStats}
+      metricsLoading={metrics.loading}
+      quickNavItems={filteredQuickNav}
+      quickNavCols={quickNavCols}
+      onNavigate={navigate}
+      pendingBannerLabel=""
+      onPendingClick={undefined}
+      recentMessages={recentMessagesUi}
+      upcomingMeetings={upcomingMeetingsUi}
+      meetingsEmptyLabel={t('dashboard.noMeetingsWeek')}
+      onCreateRoom={() => {
+        toast.success(t('dashboard.toastCreatingRoom'));
+        setTimeout(() => navigate('/communicate/voice'), 600);
+      }}
+    />
+  );
 
   return (
     <>
-    <div className={`relative flex ${shellH} overflow-hidden ${shellBg}`}>
-      <ShellWaveBackdrop />
-      <div className="relative z-[1] h-full shrink-0">
-        <NavigationSidebar landingDemo={landingDemo} />
-      </div>
+    <div className={suiteLayout ? 'h-full overflow-hidden' : `relative flex ${shellH} overflow-hidden ${shellBg}`}>
+      {!suiteLayout && <ShellWaveBackdrop />}
+      {!suiteLayout && (
+        <div className="h-full shrink-0">
+          <NavigationSidebar />
+        </div>
+      )}
 
-      <div className="relative z-[1] flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className={`flex shrink-0 flex-wrap items-center gap-3 px-4 py-3 md:gap-4 md:px-6 ${dashHeader}`}>
-          <p className={`max-w-[40%] truncate text-sm font-medium md:max-w-none md:text-[15px] ${isDarkMode ? 'text-white/90' : 'text-slate-800'}`}>
-            {getGreeting()}
-          </p>
-          <div className="min-w-0 flex-1 md:mx-auto md:max-w-xl">
-            <AppSearchField
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder={t('dashboard.searchPlaceholder')}
-              isDarkMode={isDarkMode}
-              id="dashboard-header-search"
-              aria-label={t('dashboard.ariaSearch')}
-              size="lg"
-              onFocus={() => setQuickNavOpen(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  setQuickNavOpen(true);
-                }
-              }}
-            />
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => navigate('/notifications')}
-              className={`relative rounded-xl p-2.5 transition ${isDarkMode ? 'text-[#9ca3af] hover:bg-white/[0.06] hover:text-white' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'}`}
-              aria-label={t('dashboard.ariaNotifications')}
-            >
-              <Bell className="h-5 w-5" strokeWidth={2} />
-              {(metrics.unread > 0 || metrics.pendingCount > 0) && (
-                <span
-                  className={`absolute right-2 top-2 h-2 w-2 rounded-full bg-rose-500 ring-2 ${isDarkMode ? 'ring-[#0D0D0F]' : 'ring-white'}`}
-                />
-              )}
-            </button>
-          </div>
-        </header>
-
-        <div className="flex min-h-0 flex-1">
-          <main className={`min-h-0 flex-1 overflow-y-auto overflow-x-visible px-4 py-5 scrollbar-overlay md:px-6 lg:px-8 ${dashMain}`}>
-            <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className={`mb-1 text-[11px] font-bold uppercase tracking-[0.18em] ${isDarkMode ? 'text-cyan-400' : 'text-cyan-600'}`}>{t('dashboard.kicker')}</p>
-                <h1 className={`text-3xl font-bold tracking-tight md:text-4xl ${textHeading}`}>{t('dashboard.heading')}</h1>
-                <p className={`mt-1 text-base leading-relaxed ${textMuted}`}>{t('dashboard.sub')}</p>
-              </div>
+      <div className={`relative z-[1] flex min-w-0 flex-1 flex-col overflow-hidden ${suiteLayout ? 'h-full' : ''}`}>
+        {!suiteLayout && (
+          <header className={`flex shrink-0 flex-wrap items-center gap-3 px-4 py-3 md:gap-4 md:px-6 ${dashHeader}`}>
+            <p className={`max-w-[40%] truncate text-sm font-medium md:max-w-none md:text-[15px] ${isDarkMode ? 'text-white/90' : 'text-slate-800'}`}>{getGreeting()}</p>
+            <div className="min-w-0 flex-1 md:mx-auto md:max-w-xl">
+              <AppSearchField
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder={t('dashboard.searchPlaceholder')}
+                isDarkMode={isDarkMode}
+                id="dashboard-header-search"
+                aria-label={t('dashboard.ariaSearch')}
+                size="lg"
+                onFocus={() => setQuickNavOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setQuickNavOpen(true);
+                  }
+                }}
+              />
             </div>
-          <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {stats.map((stat, idx) => (
-              <GlassCard
-                key={idx}
-                hover
-                onClick={() => setSelectedStatKey(stat.key)}
-                className={`group relative cursor-pointer overflow-hidden rounded-2xl p-4 transition duration-300 ${cardSurface} ${isDarkMode ? 'shadow-[0_8px_32px_rgba(0,0,0,0.35)] hover:border-white/[0.1] hover:shadow-[0_12px_48px_rgba(0,0,0,0.5)]' : 'shadow-md hover:border-cyan-200/80 hover:shadow-lg'}`}
-                style={{ animationDelay: `${idx * 0.06}s` }}
-              >
-                <div
-                  className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${stat.color} opacity-0 transition-opacity duration-300 group-hover:opacity-[0.07]`}
-                />
-                <div className="relative z-10">
-                  <div className="mb-3 flex items-start justify-between gap-2">
-                    <div
-                      className={`flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br ${stat.iconBg || stat.color} text-lg shadow-[0_4px_20px_rgba(8,145,178,0.25)]`}
-                    >
-                      {stat.icon}
-                    </div>
-                    <div className="text-right">
-                      <div
-                        className={`flex items-center justify-end gap-0.5 text-xs font-bold ${stat.trend === 'up' ? 'text-emerald-400' : 'text-rose-400'}`}
-                      >
-                        <span>{stat.trend === 'up' ? '↗' : '↘'}</span>
-                        <span>{stat.change}</span>
-                      </div>
-                      <div className={`mt-1 flex justify-end ${stat.sparkClass || 'text-emerald-400/90'}`}>
-                        <MiniSparkline up={stat.trend === 'up'} />
-                      </div>
-                    </div>
-                  </div>
-                  <div className={`mb-0.5 text-3xl font-bold tabular-nums tracking-tight ${textHeading}`}>{stat.value}</div>
-                  <div className={`mb-1 text-sm font-medium ${textMuted}`}>{stat.label}</div>
-                  <div className={`text-xs leading-relaxed ${textSub}`}>{stat.detail}</div>
-                  <div className={`mt-3 text-[11px] font-medium opacity-0 transition-opacity duration-300 group-hover:opacity-100 ${accentText}`}>
-                    {t('dashboard.viewDetails')}
-                  </div>
-                </div>
-              </GlassCard>
-            ))}
-          </div>
-
-          <GlassCard className={`mb-8 ${cardSurface} ${isDarkMode ? 'shadow-[0_8px_32px_rgba(0,0,0,0.25)]' : 'shadow-md'}`}>
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <h2 className={`text-base font-bold ${textHeading}`}>{t('dashboard.personalActivityTitle')}</h2>
-                <p className={`mt-1 text-xs ${textMuted}`}>{t('dashboard.personalActivitySub')}</p>
-                <p className={`mt-1 text-[11px] ${textSub}`}>{t('dashboard.personalActivityHint')}</p>
-              </div>
-              <div className={`text-right text-xs tabular-nums ${textSub}`}>
-                <span className={`font-semibold ${accentText}`}>{activityYear}</span>
-                <span className="mx-1 opacity-70">·</span>
-                {t('dashboard.personalActivityCount', { n: activityTotalSelectedYear })}
-              </div>
-            </div>
-            <div className={`flex flex-col gap-4 rounded-xl px-3 py-3 sm:px-4 ${isDarkMode ? 'bg-[#0d1117]/35' : 'bg-slate-50/70'}`}>
-              <div className="flex min-w-0 flex-1 gap-4">
-                <div className={`min-h-0 min-w-0 flex-1 overflow-x-auto scrollbar-overlay ${isDarkMode ? '' : ''}`}>
-                  <div className="flex w-max min-w-full gap-2">
-                    <div className="flex shrink-0 flex-col pt-[15px]">
-                      <div className="flex flex-col gap-[3px]" aria-hidden>
-                        {contributionLeftDayMarkers.map((lab, i) => (
-                          <span
-                            key={`dw-${i}`}
-                            className={`flex h-[10px] items-center justify-end whitespace-nowrap pr-1 text-[9px] ${textMuted}`}
-                          >
-                            {lab || '\u00a0'}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="min-w-0 shrink-0">
-                      <div className="flex gap-[3px]">
-                        {githubGrid.monthLabels.map((lab, wi) => (
-                          <div key={`mh-${wi}`} className="w-[11px] shrink-0 text-left leading-none">
-                            {lab ? <span className={`text-[10px] ${textMuted}`}>{lab}</span> : null}
-                          </div>
-                        ))}
-                      </div>
-                      <div className="mt-[3px] flex gap-[3px]">
-                        {githubGrid.weeks.map((week, wi) => (
-                          <div key={`wk-${wi}`} className="flex shrink-0 flex-col gap-[3px]" role="presentation">
-                            {week.map((cell, di) => (
-                              <div
-                                key={cell.key + String(di)}
-                                title={
-                                  cell.inYear
-                                    ? t('dashboard.personalActivityDayTitle', {
-                                        date: cell.key,
-                                        tasks: cell.tasks,
-                                        messages: cell.messages,
-                                      })
-                                    : ''
-                                }
-                                className={`h-[10px] w-[11px] rounded-[2px] ${
-                                  cell.inYear ? githubContributionCellClass(cell.total, isDarkMode) : 'pointer-events-none border-0 bg-transparent'
-                                }`}
-                              />
-                            ))}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <nav
-                  aria-label={t('dashboard.activityYearNavAria')}
-                  className={`flex shrink-0 flex-col items-end gap-0.5 border-l pl-3 ${isDarkMode ? 'border-white/[0.08]' : 'border-slate-200'}`}
-                >
-                  {contributionYearChoices.map((y) => (
-                    <button
-                      key={y}
-                      type="button"
-                      onClick={() => setActivityYear(y)}
-                      className={`rounded-md px-2 py-0.5 text-sm font-semibold transition ${
-                        y === activityYear
-                          ? isDarkMode
-                            ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-500/40'
-                            : 'bg-cyan-100 text-cyan-800 ring-1 ring-cyan-200'
-                          : isDarkMode
-                            ? `${textMuted} hover:bg-white/[0.06] hover:text-white`
-                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
-                    >
-                      {y}
-                    </button>
-                  ))}
-                </nav>
-              </div>
-              <div className={`flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] ${textMuted}`}>
-                <span>{t('dashboard.personalActivityDataNote')}</span>
-                <div className="flex items-center gap-1">
-                  <span>{t('dashboard.personalActivityLegendLess')}</span>
-                  <div className="flex gap-1">
-                    {[0, 1, 4, 8, 12].map((fakeTotal, i) => (
-                      <div
-                        key={`lg-${i}`}
-                        className={`h-[10px] w-[11px] rounded-[2px] ${fakeTotal === 0 ? githubContributionCellClass(0, isDarkMode) : githubContributionCellClass(fakeTotal, isDarkMode)}`}
-                      />
-                    ))}
-                  </div>
-                  <span>{t('dashboard.personalActivityLegendMore')}</span>
-                </div>
-              </div>
-            </div>
-          </GlassCard>
-
-          <div id="vh-dashboard-activity" className="space-y-6">
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              <GlassCard className={`${cardSurface} ${isDarkMode ? 'shadow-[0_8px_24px_rgba(0,0,0,0.22)]' : 'shadow-md'}`}>
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className={`text-base font-bold ${textHeading}`}>{t('dashboard.privateMessagesTitle')}</h2>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/chat/friends')}
-                    className={`text-xs font-semibold ${accentText}`}
-                  >
-                    Xem tất cả
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {recentDmContacts.length === 0 ? (
-                    <p className={`rounded-xl border border-dashed px-3 py-2 text-xs ${isDarkMode ? 'border-white/[0.08] text-[#6b7280]' : 'border-slate-200 text-slate-500'}`}>
-                      Chưa có tin nhắn gần đây.
-                    </p>
-                  ) : (
-                    recentDmContacts.map((activity, idx) => (
-                      <button
-                        key={`dm-${activity.id || idx}`}
-                        type="button"
-                        onClick={() => navigate('/chat/friends')}
-                        className={`w-full rounded-xl px-3 py-2 text-left transition ${
-                          isDarkMode ? 'bg-white/[0.03] hover:bg-white/[0.06]' : 'bg-slate-50 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className={`truncate text-sm font-semibold ${textHeading}`}>{activity.name}</div>
-                          <div className={`shrink-0 text-[11px] ${textSub}`}>{activity.time}</div>
-                        </div>
-                        <div className={`mt-0.5 truncate text-xs ${textMuted}`}>{activity.preview}</div>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </GlassCard>
-
-              <GlassCard className={`${cardSurface} ${isDarkMode ? 'shadow-[0_8px_24px_rgba(0,0,0,0.22)]' : 'shadow-md'}`}>
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className={`text-base font-bold ${textHeading}`}>Thông báo</h2>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/notifications')}
-                    className={`text-xs font-semibold ${accentText}`}
-                  >
-                    Tất cả
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {recentNotifications.length === 0 ? (
-                    <p className={`rounded-xl border border-dashed px-3 py-2 text-xs ${isDarkMode ? 'border-white/[0.08] text-[#6b7280]' : 'border-slate-200 text-slate-500'}`}>
-                      Chưa có thông báo gần đây.
-                    </p>
-                  ) : (
-                    recentNotifications.map((activity, idx) => (
-                    <button
-                      key={`noti-${activity.id || idx}`}
-                      type="button"
-                      onClick={() => navigate('/notifications')}
-                      className={`w-full rounded-xl px-3 py-2 text-left transition ${
-                        isDarkMode ? 'bg-white/[0.03] hover:bg-white/[0.06]' : 'bg-slate-50 hover:bg-slate-100'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className={`truncate text-sm font-semibold ${textHeading}`}>{activity.title}</div>
-                        <div className={`shrink-0 text-[11px] ${textSub}`}>{activity.time}</div>
-                      </div>
-                      <div className={`mt-0.5 truncate text-xs ${textMuted}`}>{activity.preview}</div>
-                    </button>
-                    ))
-                  )}
-                </div>
-              </GlassCard>
-            </div>
-
-            <GlassCard className={`${cardSurface} ${isDarkMode ? 'shadow-[0_8px_32px_rgba(0,0,0,0.25)]' : 'shadow-md'}`}>
-              <div className="mb-3">
-                <h2 className={`text-lg font-bold ${textHeading}`}>Vào workspace</h2>
-              </div>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {myOverviewItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigate(`/w/${encodeURIComponent(item.workspaceSlug)}`)}
-                    className={`w-full rounded-xl border px-4 py-3 text-left transition ${
-                      isDarkMode ? 'border-white/[0.08] bg-[#141416] hover:bg-white/[0.05]' : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className={`text-base font-semibold ${textHeading}`}>{item.workspaceName}</div>
-                      <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
-                        isDarkMode ? 'border-cyan-500/40 text-cyan-300' : 'border-cyan-300 text-cyan-700'
-                      }`}>
-                        {item.title}
-                      </span>
-                    </div>
-                    <div className={`mt-1 text-xs ${textMuted}`}>{item.detail}</div>
-                  </button>
-                ))}
-              </div>
-            </GlassCard>
-          </div>
-          </main>
-
-      <aside className={`flex w-80 shrink-0 flex-col overflow-hidden ${dashAside}`}>
-        <div className="flex-1 min-h-0 space-y-6 overflow-y-auto overflow-x-visible p-4 scrollbar-overlay">
-          <div className={`rounded-2xl p-3.5 ${isDarkMode ? 'bg-[#0f1218]' : 'bg-white'}`}>
-            <div className={`rounded-2xl p-3 ${isDarkMode ? 'bg-gradient-to-b from-[#1a1f2b] to-[#141821]' : 'bg-slate-50'}`}>
-              <div className="flex items-center gap-3">
-                <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-sm font-extrabold ${isDarkMode ? 'bg-indigo-500 text-white' : 'bg-indigo-100 text-indigo-700'}`}>
-                  {initialsFromName(displayName)}
-                </div>
-                <div className="min-w-0">
-                  <div className={`truncate text-base font-bold ${textHeading}`}>{displayName}</div>
-                </div>
-              </div>
-              <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-                <div>
-                  <div className={`text-2xl font-extrabold tabular-nums ${textHeading}`}>{metrics.orgCount ?? 0}</div>
-                  <div className={`text-[11px] ${textSub}`}>{t('dashboard.statOrg')}</div>
-                </div>
-                <div>
-                  <div className={`text-2xl font-extrabold tabular-nums ${textHeading}`}>{metrics.friendsTotal ?? 0}</div>
-                  <div className={`text-[11px] ${textSub}`}>{t('dashboard.statFriends')}</div>
-                </div>
-                <div>
-                  <div className={`text-2xl font-extrabold tabular-nums ${textHeading}`}>{metrics.taskDone ?? 0}</div>
-                  <div className={`text-[11px] ${textSub}`}>{t('dashboard.statTaskDone')}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className={`text-xs font-bold uppercase tracking-wider ${textSub}`}>Sắp tới</h3>
-                <button
-                  type="button"
-                  onClick={() => navigate('/calendar')}
-                  className={`text-[11px] font-semibold ${isDarkMode ? 'text-cyan-400 hover:text-cyan-300' : 'text-cyan-700 hover:text-cyan-600'}`}
-                >
-                  {t('dashboard.viewAllShort')}
-                </button>
-              </div>
-              <div className="space-y-2.5">
-                {!metrics.loading && upcomingMeetings.length === 0 && (
-                  <p className={`rounded-xl border border-dashed px-3 py-2 text-xs ${isDarkMode ? 'border-white/[0.08] text-[#6b7280]' : 'border-slate-200 text-slate-500'}`}>
-                    {t('dashboard.noMeetingsWeek')}
-                  </p>
+            <div className="ml-auto flex items-center gap-2">
+              <button type="button" onClick={() => navigate('/communicate/notifications')} className={`relative rounded-xl p-2.5 transition ${isDarkMode ? 'text-[#9ca3af] hover:bg-white/[0.06] hover:text-white' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'}`} aria-label={t('dashboard.ariaNotifications')}>
+                <Bell className="h-5 w-5" strokeWidth={2} />
+                {metrics.unread > 0 && (
+                  <span className={`absolute right-2 top-2 h-2 w-2 rounded-full bg-rose-500 ring-2 ${isDarkMode ? 'ring-[#0D0D0F]' : 'ring-white'}`} />
                 )}
-                {upcomingMeetings.slice(0, 3).map((event, idx) => {
-                  const borderColors = ['border-l-blue-500', 'border-l-emerald-500', 'border-l-amber-500'];
-                  const bc = borderColors[idx % borderColors.length];
-                  return (
-                    <button
-                      key={event.id != null ? String(event.id) : idx}
-                      type="button"
-                      onClick={() => navigate('/calendar')}
-                      className={`w-full rounded-xl border-l-4 px-3 py-2 text-left transition ${bc} ${isDarkMode ? 'bg-[#161b25] hover:bg-white/[0.04]' : 'bg-white hover:bg-slate-50'}`}
-                    >
-                      <div className={`truncate text-sm font-semibold ${textHeading}`}>{event.title}</div>
-                      <div className={`mt-0.5 text-xs ${textMuted}`}>
-                        {event.time} · {t('dashboard.peopleUnit', { n: event.attendees })}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-
-            {!metrics.loading && metrics.pendingCount > 0 && (
-              <button
-                type="button"
-                onClick={() => navigate('/friends')}
-                className={`w-full rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
-                  isDarkMode
-                    ? 'bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                    : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                }`}
-              >
-                {t('dashboard.pendingInvites', { n: metrics.pendingCount })}
               </button>
-            )}
+            </div>
+          </header>
+        )}
+
+        {suiteLayout ? dashboardBody : (
+          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-overlay">
+            {dashboardBody}
           </div>
-
-          <div>
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className={`text-xs font-bold uppercase tracking-wider ${textSub}`}>{t('dashboard.groupStatus')}</h3>
-              <span
-                className={`text-xs font-semibold ${isDarkMode ? 'text-emerald-400/90' : 'text-emerald-800'}`}
-              >
-                {onlineFriendCount} online
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {displayPresenceFriends.slice(0, 9).map((pf, idx) => (
-                <div key={pf.id != null ? String(pf.id) : idx} className="flex flex-col items-center text-center">
-                  <button
-                    type="button"
-                    onClick={() => navigate('/chat/friends')}
-                    className="relative rounded-full outline-none ring-offset-2 ring-offset-transparent transition hover:ring-2 hover:ring-cyan-500/40 focus-visible:ring-2 focus-visible:ring-cyan-500/50"
-                    aria-label={t('friendChat.openChatAria', { name: pf.name })}
-                  >
-                    <div
-                      className={`flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br ${
-                        ['from-cyan-600 to-teal-600', 'from-blue-500 to-cyan-500', 'from-emerald-500 to-teal-600'][idx % 3]
-                      } text-xs font-bold text-white`}
-                    >
-                      {pf.avatarUrl ? (
-                        <img src={pf.avatarUrl} alt="" className="h-full w-full rounded-full object-cover" />
-                      ) : (
-                        initialsFromName(pf.name)
-                      )}
-                    </div>
-                    <StatusIndicator status={pf.status} />
-                  </button>
-                  <span
-                    className={`mt-1 w-full truncate text-xs font-medium ${isDarkMode ? 'text-[#d1d5db]' : 'text-slate-800'}`}
-                  >
-                    {pf.name.split(' ')[0]}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate('/chat/friends')}
-              className={`mt-3 w-full rounded-xl py-2.5 text-sm font-semibold transition ${isDarkMode ? 'bg-white/[0.03] text-[#9ca3af] hover:bg-white/[0.08] hover:text-white' : 'bg-white text-slate-800 shadow-sm hover:bg-slate-50 hover:text-slate-900'}`}
-            >
-              {t('dashboard.openFriendChat')}
-            </button>
-          </div>
-
-          <div className={`rounded-2xl border p-3 ${cardSurface}`}>
-            <div className="mb-3 flex items-start justify-between gap-3">
-              <div>
-                <h3 className={`text-xs font-bold uppercase tracking-wider ${textSub}`}>{t('dashboard.weekActivity')}</h3>
-                <p className={`mt-1 text-[11px] ${textSub}`}>Lưới 7 ngày từ task và tin nhắn của tôi.</p>
-              </div>
-              <div className={`text-right text-[11px] ${textSub}`}>
-                <div className={`text-sm font-bold ${accentText}`}>
-                  {weeklyActivityDays.reduce((sum, item) => sum + (item.total || 0), 0)}
-                </div>
-                <div>hoạt động</div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-7 gap-1.5">
-              {weeklyActivityDays.map((day) => (
-                <button
-                  key={day.key}
-                  type="button"
-                  onClick={() => day.path && navigate(day.path)}
-                  title={`${day.dayLabel} · ${day.total} hoạt động · ${day.note || 'Chưa có hoạt động'}`}
-                  className={`group flex min-h-[92px] flex-col rounded-xl border p-1.5 text-left transition ${
-                    isDarkMode ? 'border-white/[0.06] bg-[#141416] hover:bg-white/[0.04]' : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1 text-[10px] font-semibold">
-                    <span className={textSub}>{day.dayLabel}</span>
-                    <span className={day.total > 0 ? accentText : textSub}>{day.total}</span>
-                  </div>
-                  <div
-                    className={`mt-1 flex-1 rounded-lg border ${
-                      isDarkMode ? 'border-white/[0.05]' : 'border-white'
-                    } ${activityCellClass(day.total, isDarkMode)}`}
-                  />
-                  <div className={`mt-1 line-clamp-2 text-[10px] leading-snug ${textSub}`}>
-                    {truncateText(day.note || 'Chưa có hoạt động', 34)}
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="mt-3 space-y-1.5">
-              {weeklyActivityNotes.length === 0 ? (
-                <p className={`rounded-xl border border-dashed px-3 py-2 text-[11px] ${isDarkMode ? 'border-white/[0.08] text-[#6b7280]' : 'border-slate-200 text-slate-500'}`}>
-                  Chưa có note hoạt động trong tuần này.
-                </p>
-              ) : (
-                weeklyActivityNotes.map((note) => (
-                  <button
-                    key={note.key}
-                    type="button"
-                    onClick={() => note.path && navigate(note.path)}
-                    className={`flex w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-left transition ${
-                      isDarkMode ? 'border-white/[0.06] bg-white/[0.03] hover:bg-white/[0.06]' : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className="mt-0.5 text-sm">{note.icon}</span>
-                    <div className="min-w-0 flex-1">
-                      <div className={`truncate text-xs font-semibold ${textHeading}`}>{note.title}</div>
-                      <div className={`mt-0.5 line-clamp-2 text-[11px] leading-snug ${textSub}`}>{note.detail}</div>
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-
-          <div className={`rounded-2xl border p-3.5 ${isDarkMode ? 'border-white/[0.06] bg-[#141416]' : 'border-slate-200 bg-slate-50'}`}>
-            <h3 className={`mb-3 text-xs font-bold uppercase tracking-wider ${textSub}`}>{t('dashboard.quickStats')}</h3>
-            <div className="space-y-2.5">
-              {[
-                {
-                  label: t('dashboard.statUnread'),
-                  value: metrics.loading ? '…' : String(metrics.unread),
-                  icon: '🔔',
-                  path: '/notifications',
-                },
-                {
-                  label: t('dashboard.statInvites'),
-                  value: metrics.loading ? '…' : String(metrics.pendingCount),
-                  icon: '👋',
-                  path: '/friends',
-                },
-                {
-                  label: t('dashboard.statFriends'),
-                  value: metrics.loading ? '…' : metrics.friendsTotal == null ? '—' : String(metrics.friendsTotal),
-                  icon: '👥',
-                  path: '/friends',
-                },
-              ].map((s, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => navigate(s.path)}
-                  className={`flex w-full items-center justify-between rounded-lg text-left text-sm transition ${isDarkMode ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-100'}`}
-                >
-                  <span className={`flex items-center gap-2 ${textMuted}`}>
-                    <span>{s.icon}</span>
-                    {s.label}
-                  </span>
-                  <span className={`font-bold ${accentText}`}>{s.value}</span>
-                </button>
-              ))}
-            </div>
-            <GradientButton
-              type="button"
-              variant="primary"
-              className="mt-4 w-full py-3 text-sm font-semibold shadow-[0_8px_24px_rgba(8,145,178,0.22)]"
-              onClick={() => setShowAddFriendModal(true)}
-            >
-              {t('dashboard.addFriend')}
-            </GradientButton>
-          </div>
-        </div>
-      </aside>
-        </div>
+        )}
       </div>
     </div>
-
-    <AddFriendModal
-      isOpen={showAddFriendModal}
-      onClose={() => setShowAddFriendModal(false)}
-      onFriendlistChanged={() => setMetricsTick((t) => t + 1)}
-    />
 
     {/* Welcome Greeting Modal (hiển thị 1 lần sau khi đăng nhập / vào web) */}
     <Modal
@@ -1677,6 +1578,55 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
       </div>
     </Modal>
 
+    <Modal
+      isOpen={weeklyDayModal !== null}
+      onClose={() => setWeeklyDayModal(null)}
+      title={weeklyDayModal ? formatWeeklyDayTitle(weeklyDayModal) : ''}
+      size="md"
+    >
+      {weeklyDayModal && (
+        <div className="space-y-3">
+          <p className={`text-sm ${textMuted}`}>
+            {weeklyDayModal.total > 0
+              ? t('dashboard.weeklyDaySummary', {
+                  total: weeklyDayModal.total,
+                  tasks: weeklyDayModal.tasks,
+                  messages: weeklyDayModal.messages,
+                })
+              : t('dashboard.weeklyDayEmpty')}
+          </p>
+          {weeklyDayModal.items?.length > 0 ? (
+            <ul className="max-h-[min(360px,55vh)] space-y-2 overflow-y-auto scrollbar-overlay pr-1">
+              {weeklyDayModal.items.map((item) => (
+                <li key={item.key}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.path) {
+                        navigate(item.path);
+                        setWeeklyDayModal(null);
+                      }
+                    }}
+                    className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
+                      isDarkMode
+                        ? 'border-emerald-500/20 bg-emerald-500/[0.06] hover:border-emerald-500/35 hover:bg-emerald-500/10'
+                        : 'border-emerald-200 bg-emerald-50/80 hover:border-emerald-300 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <span className="mt-0.5 text-base">{item.icon}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className={`text-sm font-semibold ${textHeading}`}>{item.title}</div>
+                      <div className={`mt-0.5 text-xs leading-snug ${textMuted}`}>{item.detail}</div>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      )}
+    </Modal>
+
     {/* Stat Detail Modal */}
     <Modal
       isOpen={selectedStat !== null}
@@ -1688,8 +1638,11 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
           <div className="space-y-6">
             <div className="grid grid-cols-2 gap-4">
               <GlassCard className={modalGlass}>
-                <div className={`w-14 h-14 rounded-xl bg-gradient-to-br ${selectedStat.color} flex items-center justify-center text-3xl mb-4 mx-auto`}>
-                  {selectedStat.icon}
+                <div className={`w-14 h-14 rounded-xl bg-gradient-to-br ${selectedStat.color || 'from-cyan-600 to-teal-600'} flex items-center justify-center text-3xl mb-4 mx-auto`}>
+                  {(() => {
+                    const ModalIcon = METRIC_ICON_MAP[selectedStat.key] || Building2;
+                    return <ModalIcon size={28} className="text-white" />;
+                  })()}
                 </div>
                 <div className={`text-4xl font-black text-center mb-2 ${textHeading}`}>{selectedStat.value}</div>
                 <div className={`${textMuted} text-center`}>{selectedStat.label}</div>
@@ -1786,7 +1739,7 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
                       <div className="flex-1">
                         <div className={`font-semibold ${textHeading}`}>{role.name}</div>
                         <div className={`text-xs ${textMuted}`}>
-                          {role.online}/{role.count} online
+                          {t('dashboard.roleOnlineCount', { online: role.online, count: role.count })}
                         </div>
                       </div>
                       <div className="h-2 w-24 overflow-hidden rounded-full glass-strong">
@@ -1930,18 +1883,6 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
 
           <div>
             <label className={modalLabel}>{t('dashboard.membersSection')}</label>
-            <div className="mb-3 flex flex-wrap gap-2">
-              {['👩‍💼 Sarah', '👨‍💻 Mike', '👩‍🎨 Emma', '👨‍🔬 David'].map((member, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className={modalChip}
-                  onClick={() => toast(t('dashboard.toastPickMember', { member }), { icon: '✓' })}
-                >
-                  {member}
-                </button>
-              ))}
-            </div>
             <button
               type="button"
               className={`text-sm transition-colors ${accentText} hover:underline`}
@@ -1969,11 +1910,13 @@ function DashboardPage({ landingDemo = false, demoVariant = 'default' } = {}) {
         </div>
     </Modal>
 
+    {!suiteLayout && (
     <DashboardGlobalSearchModal
       isOpen={quickNavOpen}
       onClose={() => setQuickNavOpen(false)}
       layer1Query={searchQuery}
     />
+    )}
 
   </>
   );

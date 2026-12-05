@@ -1,0 +1,1952 @@
+/**
+ * WBS LLM propose — task leaves under Gate1-approved Stories (SoT) + semantic.
+ * Input: stories (+ epics for materialize) + semantic. No FR-unit invent / RAG CTX.
+ */
+
+const { generateJson, isLlmEnabled } = require('../runtime/ollamaGenerate');
+const { cachedGenerateJson } = require('../artifacts/cachedGenerateJson');
+const {
+  isHowWbsLlmFlagOn,
+  resolveWbsLlmNumPredict,
+  resolveWbsLlmNumCtx,
+  resolveWbsLlmTimeoutMs,
+  resolveWbsLlmMaxRepair,
+  planWbsCallSlices,
+  resolveWbsPromptTokenBudget,
+} = require('../contracts/howWbsLlmContract');
+const {
+  roleKeyForArea,
+  resolveTaskDisplayName,
+  applyContainerEffortRollup,
+  dedupeChildTitlesAgainstParents,
+} = require('./wbsAgileNaming');
+const {
+  isKnownProjectRole,
+  resolveAllowedProjectRoleKey,
+  canonicalizeProjectRoleKey,
+  roleEnumHintFromAllowList,
+} = require('./roleKey');
+const {
+  assessInputReadiness,
+  assessDecompositionQuality,
+  formatRepairFeedback,
+} = require('./wbsDecompositionQuality');
+const {
+  buildWbsChunkSemantic,
+  trimChunkSemanticToBudget,
+  estimateWbsPromptTokens,
+} = require('./buildWbsChunkSemantic');
+
+const AREA_ENUM = Object.freeze([
+  'frontend',
+  'backend',
+  'qa',
+  'design',
+  'infra',
+  'infrastructure',
+]);
+
+const UNIT_NAME_MAX = 240;
+const UNIT_DESC_MAX = 2400;
+const UNIT_AC_MAX = 24;
+const UNIT_AC_CHARS = 360;
+const UNIT_FR_MAX = 16;
+const UNIT_SCOPE_MAX = 80;
+
+const DELIVERABLE_MIN_LEN = 8;
+
+const ROLE_ENUM_HINT =
+  'frontend_developer|backend_developer|qa_engineer|ui_ux_designer|devops_engineer|business_analyst|technical_lead|project_manager';
+
+function truncate(text, max) {
+  const s = String(text || '').trim();
+  if (s.length <= max) return s;
+  return `${s.slice(0, max)}…`;
+}
+
+function normalizeRef(raw) {
+  return String(raw || '').trim();
+}
+
+/**
+ * One model sends a list, another a single string, a third one id under another key.
+ * Fold those into a de-duplicated list of ref strings.
+ */
+function readRefList(candidates) {
+  const out = [];
+  const seen = new Set();
+  const push = (value) => {
+    if (value == null || value === '') return;
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return;
+    }
+    if (typeof value === 'object') {
+      const nested = value.cite || value.acRef || value.id || value.frId || value.text || value.value || value.ref;
+      if (nested != null && nested !== value) push(nested);
+      return;
+    }
+    const text = String(value).trim();
+    if (!text) return;
+    if (text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          push(parsed);
+          return;
+        }
+      } catch {
+        /* keep the raw token */
+      }
+    }
+    const parts = /[,;|\n]/.test(text) ? text.split(/[,;|\n]+/) : [text];
+    for (const part of parts) {
+      const id = normalizeRef(part);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+  };
+  for (const candidate of Array.isArray(candidates) ? candidates : [candidates]) push(candidate);
+  return out;
+}
+
+function sourceFrCandidates(row) {
+  if (!row || typeof row !== 'object') return [];
+  return readRefList([
+    row.sourceFrIds,
+    row.sourceFrId,
+    row.frIds,
+    row.frId,
+    row.sourceIds,
+    row.sourceId,
+    row.requirementIds,
+    row.requirementId,
+    row.parentFrId,
+  ]);
+}
+
+/** "FR1" and "FR-1" are the same whitelist id when exactly one key matches. */
+function matchWhitelistId(rawId, frById) {
+  const id = normalizeRef(rawId);
+  if (!id || !frById) return id;
+  if (frById.has(id)) return id;
+  const compact = id.replace(/[^a-z0-9]/gi, '').toUpperCase();
+  if (!compact) return id;
+  const hits = [];
+  for (const key of frById.keys()) {
+    if (String(key).replace(/[^a-z0-9]/gi, '').toUpperCase() === compact) hits.push(key);
+  }
+  return hits.length === 1 ? hits[0] : id;
+}
+
+/** Drop temporary fr-from-cr chunk prefix from epic titles (`c0-EPIC-IOT` → `EPIC-IOT`). */
+function cleanEpicTitle(name, id) {
+  const raw = String(name || '').trim();
+  const cleanId = String(id || '').replace(/^c\d+-/i, '') || id;
+  if (!raw || raw === id || raw === cleanId) return cleanId;
+  if (/^c\d+-/i.test(raw)) return raw.replace(/^c\d+-/i, '') || raw;
+  return raw;
+}
+
+function unitWhitelist(units = []) {
+  return new Set(
+    (Array.isArray(units) ? units : [])
+      .map((u) => String(u?.id || '').trim())
+      .filter(Boolean)
+  );
+}
+
+function unitMapById(units = []) {
+  const map = new Map();
+  for (const u of units || []) {
+    const id = normalizeRef(u?.id);
+    if (id) map.set(id, u);
+  }
+  return map;
+}
+
+function unitAcList(unit) {
+  const raw = Array.isArray(unit?.ac)
+    ? unit.ac
+    : Array.isArray(unit?.acRefs)
+      ? unit.acRefs
+      : [];
+  return raw
+    .slice(0, UNIT_AC_MAX)
+    .map((a) => truncate(a, UNIT_AC_CHARS))
+    .filter(Boolean);
+}
+
+function unitAcWhitelist(unit) {
+  return new Set(unitAcList(unit));
+}
+
+function normalizeAcKey(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[.…]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Gate1 often stores several criteria in one string, joined by ".," before the next capital.
+ * Split those into the lines a task is allowed to cite.
+ */
+function splitGluedAcCriterion(text) {
+  const source = String(text || '').trim();
+  if (!source) return [];
+  return source
+    .split(/(?<=\.)\s*,\s*(?=\p{Lu})/u)
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 3);
+}
+
+function citeableAcLines(unit) {
+  return extractAcLines(unit);
+}
+
+/** Repair payload: the cite tokens this FR is allowed to copy. Does not widen the whitelist. */
+function formatAcContractRepair(rejected) {
+  const rows = Array.isArray(rejected) ? rejected : [];
+  if (!rows.length) return null;
+  return {
+    instruction:
+      'acRefs must be cite tokens copied from that task FR only (example FR-3:ac:1). Do not write the AC sentence. Do not use another FR cite or sentence. Regenerate tasks for the listed FR ids.',
+    allowed: rows.map((row) => ({ frId: row.frId, cites: row.allowed })),
+    rejected: rows.map((row) => ({
+      frId: row.frId,
+      taskId: row.taskId,
+      received: row.received,
+    })),
+  };
+}
+
+/** Normalize AC lines from FR/story/meta shapes (array, list, or newline/; string). */
+function extractAcLines(row, max = UNIT_AC_MAX) {
+  if (!row || typeof row !== 'object') {
+    if (typeof row === 'string' && row.trim()) {
+      return row
+        .split(/\n|;/)
+        .map((s) => truncate(s.replace(/^[-*•\d.)\s]+/, '').trim(), UNIT_AC_CHARS))
+        .filter((s) => s.length >= 3)
+        .slice(0, max);
+    }
+    return [];
+  }
+  if (Array.isArray(row.ac) || Array.isArray(row.acRefs) || Array.isArray(row.acs)) {
+    const raw = row.ac || row.acRefs || row.acs;
+    return raw
+      .flatMap((item) => {
+        const text =
+          typeof item === 'string'
+            ? item.trim()
+            : String(item?.text || item?.statement || item?.description || '').trim();
+        return splitGluedAcCriterion(text).map((line) => truncate(line, UNIT_AC_CHARS));
+      })
+      .filter((s) => s.length >= 3)
+      .slice(0, max);
+  }
+  if (Array.isArray(row.acceptanceCriteriaList)) {
+    return row.acceptanceCriteriaList
+      .map((item) => {
+        if (typeof item === 'string') return truncate(item.trim(), UNIT_AC_CHARS);
+        return truncate(String(item?.text || '').trim(), UNIT_AC_CHARS);
+      })
+      .filter((s) => s.length >= 3)
+      .slice(0, max);
+  }
+  const raw = row.acceptanceCriteria || '';
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  return raw
+    .split(/\n|;/)
+    .map((s) => truncate(s.replace(/^[-*•\d.)\s]+/, '').trim(), UNIT_AC_CHARS))
+    .filter((s) => s.length >= 3)
+    .slice(0, max);
+}
+
+/**
+ * Parse LLM index-style AC cites (FR-1:ac:1, ac:FR-1:1, ac:1, AC-1).
+ * @returns {number|null} 1-based index
+ */
+function parseAcIndexCitation(raw, frId = null) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const frOk = frId ? normalizeRef(frId) : null;
+
+  let m = s.match(/^([A-Za-z][\w.-]*):ac:(\d+)$/i);
+  if (m) {
+    if (frOk && normalizeRef(m[1]) !== frOk) return null;
+    const n = Number(m[2]);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+
+  m = s.match(/^ac:([A-Za-z][\w.-]*):(\d+)$/i);
+  if (m) {
+    if (frOk && normalizeRef(m[1]) !== frOk) return null;
+    const n = Number(m[2]);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+
+  m = s.match(/^ac:(\d+)$/i);
+  if (m) {
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+
+  m = s.match(/^ac[-_]?(\d+)$/i);
+  if (m) {
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+
+  return null;
+}
+
+function acRefTokens(raw) {
+  return normalizeAcKey(raw)
+    .split(/[\s/|,;·•\-–—]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+}
+
+/** True when most tokens of received appear in whitelist item (LLM paraphrase). */
+function acRefTokenOverlap(received, whitelistItem) {
+  const rTok = acRefTokens(received);
+  if (rTok.length < 2) return false;
+  const wSet = new Set(acRefTokens(whitelistItem));
+  if (!wSet.size) return false;
+  const hit = rTok.filter((t) => wSet.has(t)).length;
+  return hit >= 2 && hit / rTok.length >= 0.75;
+}
+
+function acRefAllowed(received, whitelist) {
+  const r = normalizeAcKey(received);
+  if (!r || r.length < 4) return false;
+  const list = whitelist instanceof Set ? [...whitelist] : Array.isArray(whitelist) ? whitelist : [];
+  for (const w of list) {
+    const n = normalizeAcKey(w);
+    if (!n) continue;
+    if (r === n) return true;
+    if (n.startsWith(r) && r.length >= 8) return true;
+    if (r.startsWith(n) && n.length >= 8) return true;
+    if (n.includes(r) && r.length >= 12) return true;
+    // qwen3.8-flash often shortens AC ("KPI theo 7 ngày" vs full whitelist line)
+    if (acRefTokenOverlap(r, n)) return true;
+  }
+  return false;
+}
+
+/**
+ * Map a received acRef to a canonical whitelist AC string (text or index cite).
+ * @returns {string|null}
+ */
+function resolveAcRefToWhitelist(received, whitelist, opts = {}) {
+  const list = whitelist instanceof Set ? [...whitelist] : Array.isArray(whitelist) ? whitelist : [];
+  if (!list.length) return null;
+  const raw = normalizeRef(received);
+  if (!raw) return null;
+
+  for (const w of list) {
+    if (normalizeRef(w) === raw) return w;
+  }
+  for (const w of list) {
+    if (acRefAllowed(raw, [w])) return w;
+  }
+
+  const idx = parseAcIndexCitation(raw, opts.frId || null);
+  if (idx != null && idx >= 1 && idx <= list.length) {
+    return list[idx - 1];
+  }
+  return null;
+}
+
+function acCitationCoversWhitelist(whitelistAc, citedRawList, opts = {}) {
+  const cited = Array.isArray(citedRawList) ? citedRawList : [];
+  if (cited.some((c) => normalizeRef(c) === whitelistAc)) return true;
+  if (cited.some((c) => acRefAllowed(c, [whitelistAc]))) return true;
+  const list = Array.isArray(opts.acList) && opts.acList.length ? opts.acList : [whitelistAc];
+  return cited.some((c) => {
+    const resolved = resolveAcRefToWhitelist(c, list, opts);
+    return resolved != null && normalizeRef(resolved) === normalizeRef(whitelistAc);
+  });
+}
+
+function unitFrWhitelist(unit) {
+  const frs = Array.isArray(unit?.fr)
+    ? unit.fr
+    : Array.isArray(unit?.sourceFrIds)
+      ? unit.sourceFrIds
+      : [];
+  return new Set(
+    frs
+      .slice(0, UNIT_FR_MAX)
+      .map((x) => normalizeRef(x))
+      .filter(Boolean)
+  );
+}
+
+function isCustomerRequirementId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (/^(CR)[-_.\s]?\d+/i.test(s)) return true;
+  const compact = s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return /^cr\d+$/i.test(compact);
+}
+
+/** Normalize story rows for accept/prompt (id, fr, ac, uc). */
+function normalizeStoriesForWbs(stories = []) {
+  return (Array.isArray(stories) ? stories : [])
+    .map((s) => {
+      let parentFeatureId = normalizeRef(s?.parentFeatureId) || null;
+      const parentEpicId = normalizeRef(s?.parentEpicId) || null;
+      const rawParentId = normalizeRef(s?.parentId) || null;
+      // Production SoT sometimes only stamps parentId=FEATURE-* (no parentFeatureId).
+      if (!parentFeatureId && rawParentId && /^FEATURE[-_]/i.test(rawParentId)) {
+        parentFeatureId = rawParentId;
+      }
+      const parentId = parentFeatureId || parentEpicId || rawParentId || null;
+      return {
+        id: normalizeRef(s?.id),
+        name: s?.name || s?.id,
+        description: s?.description || '',
+        fr: Array.isArray(s?.fr)
+          ? s.fr.map(normalizeRef).filter(Boolean)
+          : Array.isArray(s?.sourceFrIds)
+            ? s.sourceFrIds.map(normalizeRef).filter(Boolean)
+            : [],
+        ac: Array.isArray(s?.ac)
+          ? s.ac
+          : Array.isArray(s?.acRefs)
+            ? s.acRefs
+            : [],
+        uc: Array.isArray(s?.uc)
+          ? s.uc.map(normalizeRef).filter(Boolean)
+          : Array.isArray(s?.sourceUcIds)
+            ? s.sourceUcIds.map(normalizeRef).filter(Boolean)
+            : [],
+        module: truncate(s?.module || s?.moduleName || '', UNIT_SCOPE_MAX) || undefined,
+        feature: truncate(s?.feature || s?.featureName || '', UNIT_SCOPE_MAX) || undefined,
+        parentId,
+        parentFeatureId,
+        parentEpicId,
+      };
+    })
+    .filter((s) => s.id);
+}
+
+const AREA_DELIVERABLE_HINT = Object.freeze({
+  frontend: 'UI screen/component + interaction test evidence',
+  backend: 'Service/API endpoint + unit test evidence',
+  api: 'API contract + integration test evidence',
+  qa: 'Test cases executed + evidence log',
+  design: 'UX spec/wireframe artifact',
+  infra: 'Infra config/runbook artifact',
+  infrastructure: 'Infra config/runbook artifact',
+  database: 'Schema/migration + verification',
+});
+
+function resolveLeafDeliverable(row, { taskName, unitTitle, acRefs = [], area = '' } = {}) {
+  const fromLlm = String(row?.deliverable || row?.output || row?.doneWhen || '').trim();
+  if (fromLlm.length >= DELIVERABLE_MIN_LEN) return fromLlm;
+  for (const ac of acRefs) {
+    const text = String(ac || '').trim();
+    if (text.length < DELIVERABLE_MIN_LEN) continue;
+    if (normalizeAcKey(text) === normalizeAcKey(taskName)) continue;
+    if (unitTitle && normalizeAcKey(text) === normalizeAcKey(unitTitle)) continue;
+    return text.slice(0, 240);
+  }
+  const areaKey = String(area || row?.area || 'backend').toLowerCase();
+  const hint = AREA_DELIVERABLE_HINT[areaKey] || 'Implementation artifact + verification evidence';
+  const candidate = `${hint} (${String(taskName || '').slice(0, 80)})`.trim();
+  if (candidate.length >= DELIVERABLE_MIN_LEN) return candidate.slice(0, 240);
+  return hint;
+}
+
+function resolveLeafSuggestedRole(row, area, allowList) {
+  const raw = canonicalizeProjectRoleKey(
+    row?.suggestedRoleKey || row?.roleKey || row?.role
+  );
+  const areaFallback = roleKeyForArea(area || 'backend');
+  const opts = { allowList, fallback: areaFallback };
+  if (raw && isKnownProjectRole(raw, allowList)) {
+    return resolveAllowedProjectRoleKey(raw, opts);
+  }
+  return resolveAllowedProjectRoleKey(areaFallback, {
+    allowList,
+    fallback: 'backend_developer',
+  });
+}
+
+function indexFrRowsIntoMeta(frMeta, rows = []) {
+  for (const row of rows || []) {
+    const id = normalizeRef(row?.id || row?.externalId || row?._id);
+    if (!id || isCustomerRequirementId(id)) continue;
+    if (!frMeta.has(id)) frMeta.set(id, row);
+  }
+}
+
+/**
+ * FR work units for WBS. Story that cites the FR wins; otherwise the Epic that lists it.
+ * AC prefers per-FR meta (semantic.approved.fr / pack FR); single-FR story.ac is fallback.
+ * @param {object[]} stories
+ * @param {object[]} epics
+ * @param {object|null} semantic
+ * @param {object|null} pack
+ */
+function collectFrUnits(stories = [], epics = [], semantic = null, pack = null) {
+  const storyList = normalizeStoriesForWbs(stories);
+  const frMeta = new Map();
+  const approved = Array.isArray(semantic?.approved?.fr) ? semantic.approved.fr : [];
+  indexFrRowsIntoMeta(frMeta, approved);
+  const layerFrs = semantic?.layer?.requiredData?.functionalRequirements;
+  if (Array.isArray(layerFrs)) indexFrRowsIntoMeta(frMeta, layerFrs);
+  if (pack && typeof pack === 'object') {
+    const packFrs = Array.isArray(pack.functionalRequirements)
+      ? pack.functionalRequirements
+      : Array.isArray(pack.frList)
+        ? pack.frList
+        : Array.isArray(pack.requirements)
+          ? pack.requirements
+          : [];
+    indexFrRowsIntoMeta(frMeta, packFrs);
+  }
+
+  /** @type {Map<string, object>} */
+  const byId = new Map();
+  const order = [];
+
+  function resolveUnitAc(meta, anchorAc) {
+    const fromMeta = extractAcLines(meta);
+    if (fromMeta.length) return fromMeta;
+    const fromAnchor = Array.isArray(anchorAc)
+      ? anchorAc.map((a) => truncate(String(a || '').trim(), UNIT_AC_CHARS)).filter((s) => s.length >= 3)
+      : [];
+    return fromAnchor.slice(0, UNIT_AC_MAX);
+  }
+
+  function touch(frId, anchor) {
+    const id = normalizeRef(frId);
+    if (!id || isCustomerRequirementId(id)) return;
+    const meta = frMeta.get(id) || {};
+    const prev = byId.get(id);
+    if (prev) {
+      if (!prev.storyId && anchor.storyId) {
+        prev.storyId = anchor.storyId;
+        prev.epicId = anchor.epicId || prev.epicId;
+        prev.parentId = anchor.storyId;
+        if (!prev.ac?.length) prev.ac = resolveUnitAc(meta, anchor.ac);
+        else if (anchor.ac?.length && !extractAcLines(meta).length) prev.ac = resolveUnitAc({}, anchor.ac);
+        if (anchor.description) prev.description = anchor.description;
+        if (anchor.module) prev.module = anchor.module;
+        if (anchor.feature) prev.feature = anchor.feature;
+      }
+      return;
+    }
+    const name =
+      truncate(meta.statement || meta.name || meta.title || anchor.name || id, UNIT_NAME_MAX) || id;
+    byId.set(id, {
+      id,
+      name,
+      description: anchor.description || '',
+      statement: meta.statement || meta.text || anchor.description || '',
+      ac: resolveUnitAc(meta, anchor.ac),
+      module: anchor.module || meta.module || undefined,
+      feature: anchor.feature || meta.feature || undefined,
+      storyId: anchor.storyId || null,
+      epicId: anchor.epicId || null,
+      parentId: anchor.storyId || anchor.epicId || null,
+    });
+    order.push(id);
+  }
+
+  for (const story of storyList) {
+    const single = story.fr.length === 1;
+    for (const frId of story.fr) {
+      touch(frId, {
+        storyId: story.id,
+        epicId: normalizeRef(story.parentId) || null,
+        name: story.name,
+        description: story.description || '',
+        // Multi-FR: do not broadcast story.ac onto every FR; per-FR meta supplies AC (D).
+        ac: single ? story.ac : [],
+        module: story.module,
+        feature: story.feature,
+      });
+    }
+  }
+  for (const epic of Array.isArray(epics) ? epics : []) {
+    const epicId = normalizeRef(epic?.id);
+    if (!epicId) continue;
+    const frs = Array.isArray(epic.sourceFrIds)
+      ? epic.sourceFrIds
+      : Array.isArray(epic.fr)
+        ? epic.fr
+        : [];
+    for (const frId of frs) {
+      touch(frId, {
+        storyId: null,
+        epicId,
+        name: epic.name || epicId,
+        description: epic.description || '',
+        ac: [],
+        module: epic.module,
+        feature: epic.feature,
+      });
+    }
+  }
+
+  return order.map((id) => byId.get(id));
+}
+
+/**
+ * Strict accept — each task cites exactly one approved FR.
+ * Parent Epic/Story is assigned later from that FR's Gate1 anchor.
+ * @returns {{ ok: true, tasks: object[] } | { ok: false, errors: string[] }}
+ */
+function acceptWbsStoryTasks(raw, storiesIn = [], opts = {}) {
+  const stories = normalizeStoriesForWbs(
+    Array.isArray(storiesIn)
+      ? storiesIn
+      : Array.isArray(storiesIn?.stories)
+        ? storiesIn.stories
+        : Array.isArray(storiesIn?.units)
+          ? storiesIn.units
+          : []
+  );
+  const frUnits =
+    Array.isArray(opts.frUnits) && opts.frUnits.length
+      ? opts.frUnits
+      : collectFrUnits(stories, opts.epics || [], opts.semantic || null, opts.pack || null);
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, errors: ['not_object'] };
+  }
+  // qwen-flash-character (and other chat models) often return a fenced bare array
+  // instead of { chunkFrIds, nodes }. That parsed JSON used to die as missing_nodes.
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw.nodes)
+      ? raw.nodes
+      : Array.isArray(raw.tasks)
+        ? raw.tasks
+        : null;
+  if (!list) return { ok: false, errors: ['missing_nodes'] };
+
+  const frById = new Map(frUnits.filter((unit) => unit?.id).map((unit) => [unit.id, unit]));
+  if (!frById.size) return { ok: false, errors: ['empty_fr_whitelist'] };
+
+  if (opts.requireChunkEnvelope) {
+    const echoedByModel =
+      !Array.isArray(raw) && raw.chunkFrIds != null && String(raw.chunkFrIds).trim() !== '';
+    const derived = [];
+    const derivedSeen = new Set();
+    for (const row of list) {
+      for (const item of sourceFrCandidates(row)) {
+        const id = normalizeRef(item);
+        if (!id || derivedSeen.has(id)) continue;
+        derivedSeen.add(id);
+        derived.push(id);
+      }
+    }
+    const echoed = echoedByModel ? readRefList([raw.chunkFrIds]) : derived;
+    if (!echoed.length) return { ok: false, errors: ['missing_chunkFrIds'] };
+    const got = [...new Set(echoed.map((id) => matchWhitelistId(id, frById)).filter(Boolean))].sort();
+    const expected = [...frById.keys()].sort();
+    const expectedSet = new Set(expected);
+    const sameSet =
+      got.length === expected.length && got.every((id, index) => id === expected[index]);
+    // Echoed ids must match the chunk. A bare array may cover only the FRs that
+    // survived a truncated completion; leftover FRs are filled by the caller.
+    const subsetOk = !echoedByModel && got.length > 0 && got.every((id) => expectedSet.has(id));
+    if (!sameSet && !subsetOk) {
+      return {
+        ok: false,
+        errors: [
+          'chunk_fr_ids_mismatch',
+          `expected=${expected.join('|')}`,
+          `received=${got.join('|')}`,
+        ],
+      };
+    }
+  }
+
+  if (!list.length) return { ok: true, tasks: [] };
+
+  const tasks = [];
+  const rejectedAc = [];
+  const seen = new Set();
+
+  for (let i = 0; i < list.length; i += 1) {
+    const row = list[i];
+    if (!row || typeof row !== 'object') {
+      return { ok: false, errors: [`row_${i}_invalid`] };
+    }
+    const id = String(row.id || row.taskId || '').trim();
+    if (!id) return { ok: false, errors: [`row_${i}_missing_id`] };
+    if (seen.has(id)) return { ok: false, errors: [`dup_id_${id}`] };
+    seen.add(id);
+
+    const level = String(row.level || row.type || 'task')
+      .trim()
+      .toLowerCase();
+    if (level !== 'task') {
+      return {
+        ok: false,
+        errors: [`invalid_level_${id}:${level}`, 'expected_level_task'],
+      };
+    }
+
+    const sourceFrIds = [
+      ...new Set(sourceFrCandidates(row).map((item) => matchWhitelistId(item, frById))),
+    ];
+    if (sourceFrIds.length !== 1) {
+      return {
+        ok: false,
+        errors: [
+          sourceFrIds.length ? `expected_one_fr_${id}` : `missing_sourceFrIds_${id}`,
+        ],
+      };
+    }
+    const frId = sourceFrIds[0];
+    if (isCustomerRequirementId(frId)) {
+      return { ok: false, errors: [`story_cr_fr_${id}`, `received=${frId}`] };
+    }
+    const frUnit = frById.get(frId);
+    if (!frUnit) {
+      return {
+        ok: false,
+        errors: [
+          `invalid_sourceFrId_${id}`,
+          `received=${frId}`,
+          `whitelist=${[...frById.keys()].slice(0, 12).join('|')}`,
+        ],
+      };
+    }
+    const acList = citeableAcLines(frUnit);
+    const acOk = new Set(acList.map((line) => normalizeRef(line)));
+    const parentStoryId = frUnit.storyId || null;
+    const allowedCites = acList.map((_, index) => `${frId}:ac:${index + 1}`);
+
+    const rawAcRefs = readRefList([
+      row.acRefs,
+      row.acRef,
+      row.sourceAcIds,
+      row.sourceAcId,
+      row.acceptanceCriteria,
+    ]);
+    const acRefs = [];
+    let citeRejected = false;
+    for (const item of rawAcRefs) {
+      const ac = normalizeRef(item);
+      if (!ac) continue;
+      const canon = resolveAcRefToWhitelist(ac, acList, { frId });
+      if (!canon) {
+        rejectedAc.push({
+          taskId: id,
+          frId,
+          received: ac,
+          allowed: allowedCites,
+        });
+        citeRejected = true;
+        break;
+      }
+      if (!acRefs.includes(canon)) acRefs.push(canon);
+    }
+    if (citeRejected) continue;
+    if (acOk.size > 0 && acRefs.length === 0) {
+      rejectedAc.push({
+        taskId: id,
+        frId,
+        received: '',
+        allowed: allowedCites,
+      });
+      continue;
+    }
+
+    const area = String(row.area || 'backend')
+      .trim()
+      .toLowerCase();
+
+    const taskName = String(row.name || id).trim() || id;
+    const storyTitle = String(frUnit.name || '').trim();
+    let deliverable = resolveLeafDeliverable(row, {
+      taskName,
+      unitTitle: storyTitle,
+      acRefs,
+      area,
+    });
+    if (
+      deliverable &&
+      (normalizeAcKey(deliverable) === normalizeAcKey(taskName) ||
+        (storyTitle && normalizeAcKey(deliverable) === normalizeAcKey(storyTitle)))
+    ) {
+      deliverable = resolveLeafDeliverable(
+        { area, deliverable: '' },
+        { taskName: `${taskName} · out`, unitTitle: storyTitle, acRefs: [], area }
+      );
+    }
+    if (!deliverable || deliverable.length < DELIVERABLE_MIN_LEN) {
+      return { ok: false, errors: [`missing_deliverable_${id}`] };
+    }
+
+    const rawSeed = row.effortSeedHours ?? row.effortHours;
+    let effortSeedHours;
+    if (rawSeed !== undefined && rawSeed !== null && String(rawSeed).trim() !== '') {
+      const effort = Number(rawSeed);
+      if (!Number.isFinite(effort) || effort <= 0) {
+        return { ok: false, errors: [`invalid_effort_${id}`] };
+      }
+      effortSeedHours = effort;
+    }
+
+    const suggestedRoleKey = resolveLeafSuggestedRole(row, area, opts.roleAllowList);
+
+    const task = {
+      id,
+      name: taskName,
+      parentId: parentStoryId || frUnit.epicId || null,
+      parentStoryId,
+      parentEpicId: frUnit.epicId || null,
+      level: 'task',
+      area: area || 'backend',
+      sourceFrIds: [frId],
+      acRefs,
+      deliverable,
+      suggestedRoleKey,
+      sortOrder: Number.isFinite(Number(row.sortOrder)) ? Number(row.sortOrder) : i,
+    };
+    if (effortSeedHours != null) task.effortSeedHours = effortSeedHours;
+    tasks.push(task);
+  }
+
+  const clarifications = normalizeClarifications(raw.clarifications);
+  if (!tasks.length && rejectedAc.length) {
+    return {
+      ok: false,
+      errors: rejectedAc.map(
+        (row) => `invalid_acRef_${row.taskId};frId=${row.frId};received=${row.received}`
+      ),
+      rejectedAc,
+    };
+  }
+  return { ok: true, tasks, clarifications, rejectedAc };
+}
+
+function normalizeClarifications(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((row) => row && typeof row === 'object')
+    .map((row) => ({
+      frId: normalizeRef(row.frId || row.fr || ''),
+      code: String(row.code || 'needs_clarification').trim() || 'needs_clarification',
+      question: truncate(row.question || row.message || '', 500),
+      missing: Array.isArray(row.missing)
+        ? row.missing.map((x) => String(x).trim()).filter(Boolean).slice(0, 8)
+        : [],
+    }))
+    .filter((row) => row.question);
+}
+
+function reportUnitTaskPresence(tasks, units = []) {
+  const need = (Array.isArray(units) ? units : []).filter((u) => u && u.id);
+  const covered = new Set();
+  for (const t of tasks || []) {
+    const pid = normalizeRef(t.parentStoryId || t.parentId || t.parentUnitId);
+    if (pid) covered.add(pid);
+  }
+  const unresolvedUnitIds = need
+    .filter((u) => !covered.has(String(u.id)))
+    .map((u) => String(u.id));
+  return { ok: true, unresolvedUnitIds, unresolvedStoryIds: unresolvedUnitIds };
+}
+
+function reportStoryTaskPresence(tasks, stories = []) {
+  return reportUnitTaskPresence(tasks, stories);
+}
+
+function assertStoryTaskCoverage(tasks, stories = []) {
+  return reportUnitTaskPresence(tasks, stories);
+}
+
+function assertFrAcCoverage(tasks, units = []) {
+  const uncoveredFrIds = [];
+  const uncoveredAcKeys = [];
+  const leavesByUnit = new Map();
+  for (const t of tasks || []) {
+    const pid = normalizeRef(t.parentStoryId || t.parentId || t.parentUnitId);
+    if (!pid) continue;
+    if (!leavesByUnit.has(pid)) leavesByUnit.set(pid, []);
+    leavesByUnit.get(pid).push(t);
+  }
+
+  for (const unit of Array.isArray(units) ? units : []) {
+    if (!unit || !unit.id) continue;
+    const uid = String(unit.id);
+    const leaves = leavesByUnit.get(uid);
+    if (!leaves || !leaves.length) continue;
+
+    const citedFr = new Set();
+    const citedAc = new Set();
+    for (const leaf of leaves) {
+      for (const fr of leaf.sourceFrIds || []) citedFr.add(normalizeRef(fr));
+      for (const ac of leaf.acRefs || []) citedAc.add(normalizeRef(ac));
+    }
+
+    for (const fr of unitFrWhitelist(unit)) {
+      if (!citedFr.has(fr)) uncoveredFrIds.push(`${uid}:${fr}`);
+    }
+    const citedAcList = [];
+    for (const leaf of leaves) {
+      for (const ac of leaf.acRefs || []) citedAcList.push(ac);
+    }
+    const unitAcList = [...unitAcWhitelist(unit)];
+    for (const ac of unitAcList) {
+      if (!acCitationCoversWhitelist(ac, citedAcList, { acList: unitAcList, frId: uid })) {
+        uncoveredAcKeys.push(`${uid}:${ac}`);
+      }
+    }
+  }
+
+  return { uncoveredFrIds, uncoveredAcKeys };
+}
+
+function resolveDecompositionOutcome({
+  leafCount = 0,
+  unresolvedUnitIds = [],
+  unresolvedStoryIds = [],
+  uncoveredFrIds = [],
+  uncoveredAcKeys = [],
+  qualityIssues = [],
+  clarifications = [],
+  needsReview = false,
+}) {
+  if (needsReview || (Array.isArray(clarifications) && clarifications.length > 0)) {
+    return 'needs_review';
+  }
+  if (Array.isArray(qualityIssues) && qualityIssues.length > 0) {
+    return 'needs_review';
+  }
+  const unresolved = unresolvedUnitIds.length
+    ? unresolvedUnitIds
+    : unresolvedStoryIds;
+  if (leafCount <= 0) return 'partial';
+  if (unresolved.length > 0 || uncoveredFrIds.length > 0 || uncoveredAcKeys.length > 0) {
+    return 'partial';
+  }
+  return 'success';
+}
+
+function sameStringList(left, right) {
+  const norm = (list) =>
+    (Array.isArray(list) ? list : []).map((item) => String(item || '').trim()).filter(Boolean).sort();
+  const a = norm(left);
+  const b = norm(right);
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/**
+ * Drop semantic fields whose text is already on the FR row the model receives.
+ * Keeps businessRules, data, constraints, and any summary/AC that is not a copy.
+ */
+function omitSemanticCopiedFromFr(chunkSemantic, frPayload) {
+  const byId = new Map((frPayload || []).filter((row) => row?.id).map((row) => [row.id, row]));
+  const requirements = [];
+  for (const req of chunkSemantic?.requirements || []) {
+    const fr = byId.get(req?.frId) || {};
+    const next = { ...req };
+    const summary = String(next.semanticSummary || '').trim();
+    if (summary && (summary === fr.name || summary === fr.description)) delete next.semanticSummary;
+    const citedTexts = (Array.isArray(fr.ac) ? fr.ac : []).map((item) =>
+      item && typeof item === 'object' ? item.text : item
+    );
+    if (sameStringList(next.acceptanceCriteria, citedTexts)) delete next.acceptanceCriteria;
+    const extra = Object.keys(next).filter((key) => key !== 'frId' && key !== 'version');
+    const hasFact = extra.some((key) => {
+      const value = next[key];
+      if (Array.isArray(value)) return value.length > 0;
+      return value != null && String(value).trim() !== '';
+    });
+    if (hasFact) requirements.push(next);
+  }
+  const shared = chunkSemantic?.sharedContext || {};
+  const sharedKeys = ['entities', 'businessRules', 'integrations', 'constraints'];
+  const hasShared = sharedKeys.some((key) => Array.isArray(shared[key]) && shared[key].length > 0);
+  const next = {
+    version: chunkSemantic?.version,
+    scope: chunkSemantic?.scope,
+  };
+  if (requirements.length) next.requirements = requirements;
+  if (hasShared) next.sharedContext = shared;
+  return next;
+}
+
+/**
+ * Production prompt — decompose FR into independently completable tasks with separate outputs.
+ * Feature nodes are not requested; ≥2 tasks on one FR are promoted later.
+ * Semantic: prompt-only wbs-chunk-semantic-v1 (never dump pack layer / requiredData).
+ */
+function buildWbsStoryLlmPrompt({
+  stories = [],
+  units = [],
+  frUnits = null,
+  epics = [],
+  semantic = null,
+  chunkSemantic = null,
+  localeInstruction = '',
+  roleAllowList = null,
+  repairFeedback = null,
+} = {}) {
+  const list = normalizeStoriesForWbs(
+    Array.isArray(stories) && stories.length ? stories : units
+  );
+  const frList =
+    Array.isArray(frUnits) && frUnits.length
+      ? frUnits
+      : collectFrUnits(list, epics, semantic, null);
+  const chunkFrIds = frList.map((unit) => unit.id).filter(Boolean);
+
+  const resolvedChunkSemantic =
+    chunkSemantic && chunkSemantic.version
+      ? chunkSemantic
+      : buildWbsChunkSemantic({
+          semantic,
+          frUnits: frList,
+          stories: list,
+          allStories: list,
+        });
+
+  // FR= keeps AC whitelist for accept contract; meaning/rules live in WBS_SEMANTIC.
+  const frPayload = frList.map((unit) => {
+    const name = truncate(unit.name || unit.id, UNIT_NAME_MAX);
+    const description = truncate(unit.description || unit.statement || '', UNIT_DESC_MAX) || undefined;
+    const row = {
+      id: unit.id,
+      name,
+      // Same string as name on the measured packs — sending it twice does not add a fact.
+      description: description && description !== name ? description : undefined,
+      ac: citeableAcLines(unit).map((text, index) => ({
+        cite: `${unit.id}:ac:${index + 1}`,
+        text,
+      })),
+      epicId: unit.epicId || undefined,
+      storyId: unit.storyId || undefined,
+      module: unit.module || undefined,
+      feature: unit.feature || undefined,
+    };
+    for (const key of Object.keys(row)) {
+      if (row[key] == null || row[key] === '' || (Array.isArray(row[key]) && !row[key].length)) {
+        delete row[key];
+      }
+    }
+    return row;
+  });
+  const promptSemantic = omitSemanticCopiedFromFr(resolvedChunkSemantic, frPayload);
+
+  const roleHint = roleEnumHintFromAllowList(roleAllowList) || ROLE_ENUM_HINT;
+  const lines = [
+    localeInstruction || 'Respond in the same language as FR titles.',
+    'Decompose each Story/FR into concrete, assignable work items with separate completable outputs.',
+    'Return JSON only. No prose.',
+    `Shape:{"chunkFrIds":[${chunkFrIds.map((id) => JSON.stringify(id)).join(',')}],"nodes":[{"id","name","level":"task","sourceFrIds","acRefs","deliverable","suggestedRoleKey","area","effortSeedHours?"}],"clarifications":[{"frId","code","question","missing"}]?}`,
+    'chunkFrIds must equal the FR ids in this call, any order. Return tasks only for these ids.',
+    [
+      'Rules:',
+      '1. Decompose into specific implementation work that can be assigned and verified independently. Having at least one task per FR is necessary but not sufficient.',
+      '2. Each task must state the action, the object being handled, and the completion output (deliverable). Do not use one task to restate the entire Story.',
+      '3. Consider UI, business processing, persistence, integration, and testing when the source (Story/FR/AC/businessRules) provides a basis. Do not invent a full set of groups when the source does not require them.',
+      '4. Every task must link sourceFrIds + acRefs to the source FR/AC. Do not add behaviors absent from those sources (including map display, notifications, exports).',
+      '5. Client-side / UI validation does not replace server-side validity or uniqueness checks when the source requires storing or uniquely identifying data.',
+      '6. If information is insufficient to decompose safely, return clarifications with what must be clarified and omit invented rules/tasks for that FR.',
+      '7. acRefs must be cite tokens copied from that same FR only (example "FR-3:ac:1"). Each cite is one text line of that FR. Do not write the AC sentence. Do not use a cite or a sentence from another FR. Every AC of the FR should be covered by at least one task.',
+      `Schema: level is "task" only. sourceFrIds is exactly one FR id, as a string or a one-item array. acRefs is a string or an array, ⊆ FR.ac, and non-empty when FR.ac is non-empty. deliverable is required. name must not copy the FR/Story title. suggestedRoleKey∈${roleHint}. area∈${AREA_ENUM.join('|')}. effortSeedHours optional. Do not invent FR ids. Do not analyze NFR or Customer-Raw CR-*.`,
+    ].join('\n'),
+    `FR=${JSON.stringify(frPayload)}`,
+    `WBS_SEMANTIC=${JSON.stringify(promptSemantic)}`,
+    repairFeedback
+      ? `REPAIR=${JSON.stringify(repairFeedback)}`
+      : null,
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+/**
+ * Build prompt under soft token budget (trim shared/summary; never strip FR.ac).
+ * @returns {{ prompt: string, chunkSemantic: object, estimatedTokens: number, budgetTrimSteps: string[], overBudget: boolean }}
+ */
+function buildBudgetedWbsStoryLlmPrompt(opts = {}) {
+  const env = opts.env || process.env;
+  const budget = resolveWbsPromptTokenBudget(env);
+  const frList = Array.isArray(opts.frUnits) ? opts.frUnits : [];
+  const stories = Array.isArray(opts.stories) ? opts.stories : [];
+  let chunkSemantic =
+    opts.chunkSemantic && opts.chunkSemantic.version
+      ? opts.chunkSemantic
+      : buildWbsChunkSemantic({
+          semantic: opts.semantic || null,
+          frUnits: frList,
+          stories,
+          allStories: stories,
+        });
+
+  const baseOpts = {
+    stories,
+    frUnits: frList,
+    epics: opts.epics || [],
+    semantic: opts.semantic || null,
+    localeInstruction: opts.localeInstruction || '',
+    roleAllowList: opts.roleAllowList || null,
+    repairFeedback: opts.repairFeedback || null,
+  };
+
+  let prompt = buildWbsStoryLlmPrompt({ ...baseOpts, chunkSemantic });
+  let estimatedTokens = estimateWbsPromptTokens(prompt);
+  let budgetTrimSteps = [];
+
+  if (estimatedTokens > budget) {
+    const trimmed = trimChunkSemanticToBudget(chunkSemantic, {
+      budget,
+      buildPrompt: (next) => buildWbsStoryLlmPrompt({ ...baseOpts, chunkSemantic: next }),
+    });
+    chunkSemantic = trimmed.chunkSemantic;
+    budgetTrimSteps = trimmed.steps || [];
+    prompt = buildWbsStoryLlmPrompt({ ...baseOpts, chunkSemantic });
+    estimatedTokens = estimateWbsPromptTokens(prompt);
+  }
+
+  return {
+    prompt,
+    chunkSemantic,
+    estimatedTokens,
+    budgetTrimSteps,
+    overBudget: estimatedTokens > budget,
+    budget,
+  };
+}
+
+/**
+ * MVP: hang task leaves directly under Gate1 Story (Epic → Story → Task).
+ * No Feature=FR invent; no Work Package invent; no Story=FR invent.
+ */
+function placeLeavesOnFrAnchors({ epics = [], stories = [], leaves = [], frUnits = null } = {}) {
+  const units =
+    Array.isArray(frUnits) && frUnits.length
+      ? frUnits
+      : collectFrUnits(stories, epics, null);
+  const byFr = new Map(units.filter((unit) => unit?.id).map((unit) => [unit.id, unit]));
+  const storyById = new Map(
+    (Array.isArray(stories) ? stories : [])
+      .map((s) => [normalizeRef(s?.id), s])
+      .filter(([id]) => id)
+  );
+
+  const placed = [];
+  const indexByStory = new Map();
+  for (const leaf of leaves) {
+    const frId = normalizeRef(leaf?.sourceFrIds?.[0]);
+    const unit = frId ? byFr.get(frId) : null;
+    const storyId =
+      normalizeRef(leaf?.parentStoryId) ||
+      unit?.storyId ||
+      normalizeRef(leaf?.parentId) ||
+      null;
+    const epicId = unit?.epicId || normalizeRef(leaf?.parentEpicId) || null;
+    const area = String(leaf?.area || 'backend').toLowerCase() || 'backend';
+    const story = storyId ? storyById.get(storyId) : null;
+    const idx = indexByStory.get(storyId || '__orphan__') || 0;
+    indexByStory.set(storyId || '__orphan__', idx + 1);
+    const taskName = resolveTaskDisplayName({
+      leafName: leaf.name,
+      storyName: story?.name || storyId || '',
+      area,
+      index: idx,
+    });
+    placed.push({
+      ...leaf,
+      name: taskName,
+      parentId: storyId || null,
+      parentStoryId: storyId || leaf.parentStoryId || null,
+      parentEpicId: epicId || leaf.parentEpicId || null,
+      level: 'task',
+      area,
+    });
+  }
+  return { features: [], workPackages: [], leaves: placed };
+}
+
+/** Stamp depth from parentId chain. LLM must not invent depth. */
+function stampWbsDepth(nodes = []) {
+  const list = Array.isArray(nodes) ? nodes.map((n) => ({ ...n })) : [];
+  const byId = new Map(list.map((n) => [String(n.id), n]));
+  const memo = new Map();
+  function depthOf(id, stack = new Set()) {
+    const key = String(id || '');
+    if (!key || !byId.has(key)) return 0;
+    if (memo.has(key)) return memo.get(key);
+    if (stack.has(key)) return 0;
+    stack.add(key);
+    const node = byId.get(key);
+    const parentId = node.parentId != null && node.parentId !== '' ? String(node.parentId) : null;
+    const d = parentId && byId.has(parentId) ? depthOf(parentId, stack) + 1 : 0;
+    memo.set(key, d);
+    node.depth = d;
+    return d;
+  }
+  for (const n of list) depthOf(n.id);
+  return list;
+}
+
+/**
+ * Materialize MVP tree from Gate1 SoT + LLM task leaves:
+ * Epic → Feature → Story → Task (Feature/Story may be root when parent null).
+ */
+function materializeWbsFromSotAndLeaves({
+  epics = [],
+  features = [],
+  stories = [],
+  leaves = [],
+  frUnits = null,
+} = {}) {
+  const storyList = normalizeStoriesForWbs(stories);
+  const epicContainers = (Array.isArray(epics) ? epics : [])
+    .map((e) => {
+      const rawId = normalizeRef(e?.id);
+      if (!rawId) return null;
+      const id = rawId.replace(/^c\d+-/i, '') || rawId;
+      return {
+        id,
+        name: cleanEpicTitle(e.name || e.title, rawId),
+        description: e.description || '',
+        parentId: null,
+        level: 'epic',
+        sourceFrIds: Array.isArray(e.sourceFrIds)
+          ? e.sourceFrIds.map(normalizeRef).filter(Boolean)
+          : Array.isArray(e.fr)
+            ? e.fr.map(normalizeRef).filter(Boolean)
+            : [],
+        sourceUcIds: [],
+        sourceNfrIds: [],
+        acRefs: [],
+        suggestedRoleKey: 'business_analyst',
+        effortSeedHours: 0,
+        effortHours: 0,
+        needsDecomposition: false,
+      };
+    })
+    .filter(Boolean);
+
+  const epicIds = new Set(epicContainers.map((e) => e.id));
+  const featureContainers = (Array.isArray(features) ? features : [])
+    .map((f) => {
+      const id = normalizeRef(f?.id);
+      if (!id) return null;
+      const parentRaw = normalizeRef(f.parentEpicId || f.parentId);
+      const parentClean = parentRaw ? parentRaw.replace(/^c\d+-/i, '') || parentRaw : '';
+      const parentId =
+        parentClean && epicIds.has(parentClean)
+          ? parentClean
+          : parentRaw && epicIds.has(parentRaw)
+            ? parentRaw
+            : null;
+      return {
+        id,
+        name: String(f.name || f.title || id).trim().slice(0, 240) || id,
+        description: f.description || '',
+        parentId,
+        level: 'feature',
+        sourceFrIds: Array.isArray(f.sourceFrIds)
+          ? f.sourceFrIds.map(normalizeRef).filter(Boolean)
+          : [],
+        sourceUcIds: [],
+        sourceNfrIds: [],
+        acRefs: [],
+        suggestedRoleKey: 'business_analyst',
+        effortSeedHours: 0,
+        effortHours: 0,
+        needsDecomposition: false,
+      };
+    })
+    .filter(Boolean);
+  const featureIds = new Set(featureContainers.map((f) => f.id));
+
+  const storyContainers = storyList.map((s) => {
+    const featureParent = normalizeRef(s.parentFeatureId);
+    const epicParentRaw = normalizeRef(s.parentEpicId || s.parentId);
+    const epicParentClean = epicParentRaw
+      ? epicParentRaw.replace(/^c\d+-/i, '') || epicParentRaw
+      : '';
+    let parentId = null;
+    if (featureParent && featureIds.has(featureParent)) {
+      parentId = featureParent;
+    } else if (epicParentClean && epicIds.has(epicParentClean)) {
+      parentId = epicParentClean;
+    } else if (epicParentRaw && epicIds.has(epicParentRaw)) {
+      parentId = epicParentRaw;
+    } else {
+      const parentRaw = normalizeRef(s.parentId);
+      const parentClean = parentRaw ? parentRaw.replace(/^c\d+-/i, '') || parentRaw : '';
+      if (parentClean && (featureIds.has(parentClean) || epicIds.has(parentClean))) {
+        parentId = parentClean;
+      } else if (parentRaw && (featureIds.has(parentRaw) || epicIds.has(parentRaw))) {
+        parentId = parentRaw;
+      }
+    }
+    return {
+      id: s.id,
+      name: s.name || s.id,
+      description: s.description || '',
+      parentId,
+      parentFeatureId: featureParent || null,
+      parentEpicId:
+        (epicParentClean && epicIds.has(epicParentClean) && epicParentClean) ||
+        (epicParentRaw && epicIds.has(epicParentRaw) && epicParentRaw) ||
+        null,
+      level: 'story',
+      sourceFrIds: [...(s.fr || [])],
+      sourceUcIds: [...(s.uc || [])],
+      sourceNfrIds: [],
+      acRefs: Array.isArray(s.ac) ? [...s.ac] : [],
+      suggestedRoleKey: 'business_analyst',
+      effortSeedHours: 0,
+      effortHours: 0,
+      needsDecomposition: true,
+    };
+  });
+
+  const enrichedLeaves = (Array.isArray(leaves) ? leaves : []).map((leaf) => {
+    const area = String(leaf?.area || 'backend').toLowerCase() || 'backend';
+    const parentStoryId = normalizeRef(leaf.parentStoryId || '');
+    return {
+      ...leaf,
+      parentStoryId,
+      level: 'task',
+      area,
+      suggestedRoleKey: resolveLeafSuggestedRole(leaf, area),
+      deliverable: String(leaf?.deliverable || '').trim(),
+    };
+  });
+
+  const placed = placeLeavesOnFrAnchors({
+    epics,
+    stories: storyList,
+    leaves: enrichedLeaves,
+    frUnits,
+  });
+  const rawTasks = [
+    ...epicContainers,
+    ...featureContainers,
+    ...storyContainers,
+    ...placed.leaves,
+  ];
+  const tasks = stampWbsDepth(
+    applyContainerEffortRollup(dedupeChildTitlesAgainstParents(rawTasks))
+  );
+  const roots = tasks.filter((t) => !t.parentId).map((t) => t.id);
+  const coveredEpicIds = new Set();
+  for (const s of storyContainers) {
+    if (s.parentEpicId) coveredEpicIds.add(s.parentEpicId);
+    if (s.parentId && epicIds.has(s.parentId)) coveredEpicIds.add(s.parentId);
+    if (s.parentId && featureIds.has(s.parentId)) {
+      const feature = featureContainers.find((f) => f.id === s.parentId);
+      if (feature?.parentId) coveredEpicIds.add(feature.parentId);
+    }
+  }
+  const epicsWithoutStories = epicContainers
+    .filter((e) => !coveredEpicIds.has(e.id))
+    .map((e) => e.id);
+  return {
+    tasks,
+    wbs: {
+      roots,
+      nodes: tasks,
+      taskCount: placed.leaves.length,
+      featureCount: featureContainers.length,
+      workPackageCount: 0,
+      epicsWithoutStories,
+    },
+  };
+}
+
+function slugDedupeName(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+function dedupeWbsLeaves(leaves = []) {
+  const seen = new Map();
+  const duplicateLeafIds = [];
+  const out = [];
+  for (const leaf of Array.isArray(leaves) ? leaves : []) {
+    if (!leaf || typeof leaf !== 'object') continue;
+    const fr = (Array.isArray(leaf.sourceFrIds) ? leaf.sourceFrIds : [])
+      .map((x) => normalizeRef(x))
+      .filter(Boolean)
+      .sort();
+    const area = String(leaf.area || 'backend')
+      .trim()
+      .toLowerCase();
+    const key = `${slugDedupeName(leaf.name)}|${area}|${fr.join(',')}`;
+    if (seen.has(key)) {
+      const firstId = seen.get(key);
+      out.push({ ...leaf, duplicateOf: firstId });
+      duplicateLeafIds.push(String(leaf.id));
+    } else {
+      seen.set(key, leaf.id);
+      out.push({ ...leaf });
+    }
+  }
+  return {
+    leaves: out,
+    duplicateLeafIds,
+    uniqueLeafCount: out.length - duplicateLeafIds.length,
+  };
+}
+
+/** Rebuild Feature rows when SoT/stories cite FEATURE-* but features[] was dropped. */
+function ensureFeaturesFromStories(features = [], stories = [], epics = []) {
+  const list = Array.isArray(features) ? [...features] : [];
+  const have = new Set(list.map((f) => normalizeRef(f?.id)).filter(Boolean));
+  const epicIds = new Set(
+    (Array.isArray(epics) ? epics : [])
+      .map((e) => normalizeRef(e?.id)?.replace(/^c\d+-/i, '') || normalizeRef(e?.id))
+      .filter(Boolean)
+  );
+  const soleEpicId = epicIds.size === 1 ? [...epicIds][0] : null;
+  for (const s of Array.isArray(stories) ? stories : []) {
+    let pf = normalizeRef(s?.parentFeatureId);
+    const rawParent = normalizeRef(s?.parentId);
+    if (!pf && rawParent && /^FEATURE[-_]/i.test(rawParent)) pf = rawParent;
+    if (!pf || have.has(pf)) continue;
+    let pe = normalizeRef(s?.parentEpicId)?.replace(/^c\d+-/i, '') || normalizeRef(s?.parentEpicId);
+    if (pe && !epicIds.has(pe)) pe = null;
+    if (!pe) pe = soleEpicId;
+    if (!pe) continue;
+    list.push({
+      id: pf,
+      name: pf,
+      parentEpicId: pe,
+      parentId: pe,
+      sourceFrIds: Array.isArray(s.fr) ? s.fr : Array.isArray(s.sourceFrIds) ? s.sourceFrIds : [],
+    });
+    have.add(pf);
+  }
+  return list;
+}
+
+/**
+ * @param {{
+ *   stories?: object[],
+ *   epics?: object[],
+ *   features?: object[],
+ *   semantic?: object|null,
+ *   pack?: object|null,
+ *   roleAllowList?: string[]|null,
+ *   env?: object,
+ *   generateJsonFn?: Function,
+ * }} opts
+ */
+async function proposeWbsTasksWithLlm(opts = {}) {
+  const env = opts.env || process.env;
+  const stories = normalizeStoriesForWbs(opts.stories);
+  const epics = Array.isArray(opts.epics) ? opts.epics : [];
+  const features = ensureFeaturesFromStories(
+    Array.isArray(opts.features) ? opts.features : [],
+    stories,
+    epics
+  );
+  const semantic = opts.semantic && typeof opts.semantic === 'object' ? opts.semantic : null;
+  const pack = opts.pack && typeof opts.pack === 'object' ? opts.pack : null;
+  const roleAllowList = Array.isArray(opts.roleAllowList) ? opts.roleAllowList : null;
+
+  if (!isHowWbsLlmFlagOn(env)) {
+    return {
+      ok: false,
+      meta: {
+        source: 'llm_failed',
+        decompositionOutcome: 'failure',
+        fallbackReason: 'HOW_WBS_LLM_off',
+        reasonCodes: ['HOW_WBS_LLM_off'],
+        llmCalls: 0,
+      },
+    };
+  }
+  if (!isLlmEnabled(env)) {
+    return {
+      ok: false,
+      meta: {
+        source: 'llm_failed',
+        decompositionOutcome: 'failure',
+        fallbackReason: 'AI_PLANNING_LLM_off',
+        reasonCodes: ['AI_PLANNING_LLM_off'],
+        llmCalls: 0,
+      },
+    };
+  }
+  if (!stories.length) {
+    return {
+      ok: false,
+      meta: {
+        source: 'llm_failed',
+        decompositionOutcome: 'failure',
+        fallbackReason: 'missing_approved_backlog_stories',
+        reasonCodes: ['missing_approved_backlog_stories'],
+        llmCalls: 0,
+      },
+    };
+  }
+
+  const localeInstruction =
+    semantic?.business?.languageInstruction ||
+    (() => {
+      try {
+        const {
+          normalizeDeriveLocale,
+          languageInstruction: langFn,
+        } = require('../semantic/buildSemanticDeriveContext');
+        const locale = normalizeDeriveLocale(
+          semantic?.business?.locale || env.PHASE1_DERIVE_LOCALE
+        );
+        return langFn(locale);
+      } catch {
+        return '';
+      }
+    })();
+
+  const frUnits = collectFrUnits(stories, epics, semantic, pack);
+  if (!frUnits.length) {
+    return {
+      ok: false,
+      meta: {
+        source: 'llm_failed',
+        decompositionOutcome: 'failure',
+        fallbackReason: 'missing_approved_fr',
+        reasonCodes: ['missing_approved_fr'],
+        llmCalls: 0,
+        storyCount: stories.length,
+        epicCount: epics.length,
+      },
+    };
+  }
+
+  const chunks = planWbsCallSlices(frUnits, env);
+
+  const gen = typeof opts.generateJsonFn === 'function' ? opts.generateJsonFn : generateJson;
+  const { isWbsChunkOrchestratorEnabled } = require('../wbsChunk/wbsChunkContract');
+  if (isWbsChunkOrchestratorEnabled(env)) {
+    const { runWbsChunkOrchestrator } = require('../wbsChunk/runWbsChunkOrchestrator');
+    return runWbsChunkOrchestrator({
+      stories,
+      epics,
+      features,
+      semantic,
+      roleAllowList,
+      localeInstruction,
+      frUnits,
+      env,
+      generateJsonFn: gen,
+      runId: opts.runId || null,
+      generationId: opts.generationId || opts.runId || null,
+      inputSnapshotId: opts.inputSnapshotId || null,
+    });
+  }
+
+  const numCtx = resolveWbsLlmNumCtx(env);
+  const timeoutMs = resolveWbsLlmTimeoutMs(env);
+  const maxRepair = resolveWbsLlmMaxRepair(env);
+  const t0 = Date.now();
+  const allLeaves = [];
+  const isolatedFrIds = [];
+  const allClarifications = [];
+  const allQualityIssues = [];
+  let needsReview = false;
+  let llmCalls = 0;
+  let lastModel = null;
+  let promptChars = 0;
+  let repairAttempts = 0;
+
+  const readiness = assessInputReadiness(frUnits);
+  if (!readiness.ok) {
+    allClarifications.push(...readiness.clarifications);
+    needsReview = true;
+  }
+  const readyFrIds = new Set(
+    frUnits
+      .filter((unit) =>
+        !readiness.clarifications.some((c) => normalizeRef(c.frId) === normalizeRef(unit.id))
+      )
+      .map((unit) => unit.id)
+  );
+  const readyChunks = chunks
+    .map((chunk) => chunk.filter((unit) => readyFrIds.has(unit.id)))
+    .filter((chunk) => chunk.length > 0);
+
+  function coveredFrIds(leaves) {
+    const ids = new Set();
+    for (const leaf of leaves || []) {
+      const frId = normalizeRef(leaf?.sourceFrIds?.[0]);
+      if (frId) ids.add(frId);
+    }
+    return ids;
+  }
+
+  function qualityForSlice(slice, tasks, clarifications) {
+    return assessDecompositionQuality({
+      frUnits: slice,
+      tasks,
+      clarifications,
+      resolveAcRef: (raw, acList, frId) =>
+        resolveAcRefToWhitelist(raw, acList, { frId }),
+    });
+  }
+
+  async function runFrSliceOnce(slice, idPrefix, repairFeedback) {
+    const budgeted = buildBudgetedWbsStoryLlmPrompt({
+      frUnits: slice,
+      stories,
+      epics,
+      semantic,
+      localeInstruction,
+      roleAllowList,
+      repairFeedback,
+      env,
+    });
+    if (budgeted.overBudget && slice.length <= 1) {
+      return {
+        ok: false,
+        reason: 'prompt_over_budget',
+        needsReview: true,
+        budgetTrimSteps: budgeted.budgetTrimSteps,
+        estimatedTokens: budgeted.estimatedTokens,
+      };
+    }
+    if (budgeted.overBudget && slice.length > 1) {
+      const mid = Math.ceil(slice.length / 2);
+      const left = await runFrSliceOnce(slice.slice(0, mid), `${idPrefix}b0`, repairFeedback);
+      const right = await runFrSliceOnce(slice.slice(mid), `${idPrefix}b1`, repairFeedback);
+      const tasks = [...(left.tasks || []), ...(right.tasks || [])];
+      if (left.ok && right.ok) {
+        return { ok: true, tasks, clarifications: [...(left.clarifications || []), ...(right.clarifications || [])], bisect: true };
+      }
+      return {
+        ok: false,
+        reason: left.ok ? right.reason : left.reason,
+        tasks,
+        clarifications: [...(left.clarifications || []), ...(right.clarifications || [])],
+        bisect: true,
+      };
+    }
+    const prompt = budgeted.prompt;
+    promptChars += prompt.length;
+    const numPredict = resolveWbsLlmNumPredict(slice.length, env);
+    let llmResult;
+    try {
+      llmResult = await cachedGenerateJson({
+        prompt,
+        numPredict,
+        numCtx,
+        timeoutMs,
+        temperature: 0.1,
+        env,
+        jobType: 'wbs',
+        generateJsonFn: gen,
+      });
+    } catch (err) {
+      llmCalls += 1;
+      return { ok: false, reason: String(err?.message || err || 'llm_throw') };
+    }
+    if (!llmResult?.cacheHit) llmCalls += 1;
+    lastModel = llmResult?.model || lastModel;
+    if (!llmResult?.ok || llmResult.data == null) {
+      return { ok: false, reason: llmResult?.error || 'llm_failed' };
+    }
+    const accepted = acceptWbsStoryTasks(llmResult.data, stories, {
+      frUnits: slice,
+      epics,
+      semantic,
+      roleAllowList,
+      requireChunkEnvelope: true,
+    });
+    if (!accepted.ok) {
+      return {
+        ok: false,
+        reason: (accepted.errors || ['contract_fail']).join(';'),
+        contractErrors: accepted.errors || [],
+      };
+    }
+    const tasks = accepted.tasks.map((leaf) => ({ ...leaf, id: `${idPrefix}-${leaf.id}` }));
+    const quality = qualityForSlice(slice, tasks, accepted.clarifications || []);
+    if (accepted.clarifications?.length && (!tasks.length || !quality.ok)) {
+      return {
+        ok: false,
+        needsReview: true,
+        clarifications: accepted.clarifications,
+        issues: quality.issues,
+        tasks,
+        reason: 'clarifications_returned',
+      };
+    }
+    if (!quality.ok) {
+      return {
+        ok: false,
+        reason: quality.issues.map((i) => i.code).join('|') || 'quality_fail',
+        issues: quality.issues,
+        clarifications: quality.clarifications,
+        tasks,
+        repairFeedback: formatRepairFeedback(quality),
+      };
+    }
+    return { ok: true, tasks, clarifications: accepted.clarifications || [] };
+  }
+
+  async function runFrSlice(slice, idPrefix) {
+    let feedback = null;
+    let last = null;
+    for (let attempt = 0; attempt <= maxRepair; attempt += 1) {
+      if (attempt > 0) repairAttempts += 1;
+      last = await runFrSliceOnce(slice, `${idPrefix}${attempt > 0 ? `r${attempt}` : ''}`, feedback);
+      if (last.ok) return last;
+      if (last.needsReview) return last;
+      if (attempt >= maxRepair) break;
+      feedback = last.repairFeedback || {
+        instruction: 'Fix contract/quality errors.',
+        issues: last.contractErrors || [{ code: 'contract_fail', message: last.reason }],
+        clarifications: last.clarifications || [],
+      };
+    }
+    return {
+      ok: false,
+      needsReview: true,
+      reason: last?.reason || 'quality_repair_exhausted',
+      issues: last?.issues || [],
+      clarifications: last?.clarifications || [],
+      tasks: last?.tasks || [],
+    };
+  }
+
+  async function fillUncovered(slice, idPrefix, leaves) {
+    const covered = coveredFrIds(leaves);
+    const missing = (slice || []).filter((unit) => unit?.id && !covered.has(unit.id));
+    if (!missing.length) return;
+    const one = await runFrSlice(missing, `${idPrefix}f`);
+    if (one.ok) {
+      leaves.push(...one.tasks);
+      if (one.clarifications?.length) allClarifications.push(...one.clarifications);
+    } else {
+      if (one.tasks?.length) leaves.push(...one.tasks);
+      if (one.issues?.length) allQualityIssues.push(...one.issues);
+      if (one.clarifications?.length) allClarifications.push(...one.clarifications);
+      if (one.needsReview) needsReview = true;
+    }
+    const now = coveredFrIds(leaves);
+    for (const unit of missing) {
+      if (now.has(unit.id)) continue;
+      console.error('[how-propose-wbs] slice_fail', unit.id, one.reason || 'uncovered');
+      isolatedFrIds.push(unit.id);
+      needsReview = true;
+    }
+  }
+
+  for (let ci = 0; ci < readyChunks.length; ci += 1) {
+    const chunkFr = readyChunks[ci];
+    const first = await runFrSlice(chunkFr, `c${ci}`);
+    const bucket = [];
+    if (first.ok) {
+      bucket.push(...first.tasks);
+      if (first.clarifications?.length) allClarifications.push(...first.clarifications);
+    } else {
+      console.error('[how-propose-wbs] quality_or_contract_fail', `chunk=${ci}`, first.reason);
+      if (first.tasks?.length) bucket.push(...first.tasks);
+      if (first.issues?.length) allQualityIssues.push(...first.issues);
+      if (first.clarifications?.length) allClarifications.push(...first.clarifications);
+      if (first.needsReview) needsReview = true;
+    }
+    if (chunkFr.length < 2 && !first.ok) {
+      await fillUncovered(chunkFr, `c${ci}`, bucket);
+    } else if (coveredFrIds(bucket).size < chunkFr.length) {
+      await fillUncovered(chunkFr, `c${ci}`, bucket);
+    }
+    allLeaves.push(...bucket);
+  }
+
+  if (!allLeaves.length && !allClarifications.length) {
+    return {
+      ok: false,
+      meta: {
+        source: 'llm_invalid',
+        decompositionOutcome: 'failure',
+        fallbackReason: 'all_fr_slices_failed',
+        reasonCodes: isolatedFrIds.length ? isolatedFrIds : ['all_fr_slices_failed'],
+        isolatedFrIds,
+        qualityIssues: allQualityIssues,
+        clarifications: allClarifications,
+        needsReview: true,
+        repairAttempts,
+        llmCalls,
+        llmMs: Date.now() - t0,
+        model: lastModel,
+        promptChars,
+      },
+    };
+  }
+
+  const deduped = dedupeWbsLeaves(allLeaves);
+  const leaves = deduped.leaves;
+
+  const coveredFr = new Set();
+  for (const leaf of leaves) {
+    const frId = normalizeRef(leaf?.sourceFrIds?.[0]);
+    if (frId) coveredFr.add(frId);
+  }
+  const uncoveredFrIds = frUnits
+    .filter((unit) => !coveredFr.has(unit.id))
+    .map((unit) => unit.id);
+  const uncoveredAcKeys = [];
+  const leavesByFr = new Map();
+  for (const leaf of leaves) {
+    const frId = normalizeRef(leaf?.sourceFrIds?.[0]);
+    if (!frId) continue;
+    if (!leavesByFr.has(frId)) leavesByFr.set(frId, []);
+    leavesByFr.get(frId).push(leaf);
+  }
+  for (const unit of frUnits) {
+    if (!readyFrIds.has(unit.id)) continue;
+    const group = leavesByFr.get(unit.id);
+    if (!group?.length) continue;
+    const cited = [];
+    for (const leaf of group) {
+      for (const ac of leaf.acRefs || []) cited.push(ac);
+    }
+    const acList = Array.isArray(unit.ac) ? unit.ac : [];
+    for (const ac of acList) {
+      if (!acCitationCoversWhitelist(ac, cited, { acList, frId: unit.id })) {
+        uncoveredAcKeys.push(`${unit.id}:${ac}`);
+      }
+    }
+  }
+  const finalQuality = assessDecompositionQuality({
+    frUnits: frUnits.filter((unit) => readyFrIds.has(unit.id) && coveredFr.has(unit.id)),
+    tasks: leaves,
+    clarifications: allClarifications,
+    resolveAcRef: (raw, acList, frId) => resolveAcRefToWhitelist(raw, acList, { frId }),
+  });
+  if (!finalQuality.ok) {
+    allQualityIssues.push(...finalQuality.issues);
+    needsReview = true;
+  }
+  if (uncoveredFrIds.length || uncoveredAcKeys.length || allClarifications.length) {
+    needsReview = true;
+  }
+
+  const unresolvedStoryIds = stories
+    .filter((story) => {
+      const frs = story.fr || [];
+      return frs.length > 0 && frs.every((id) => !coveredFr.has(id));
+    })
+    .map((story) => story.id);
+  const decompositionOutcome = resolveDecompositionOutcome({
+    leafCount: leaves.length,
+    unresolvedUnitIds: unresolvedStoryIds,
+    uncoveredFrIds,
+    uncoveredAcKeys,
+    qualityIssues: allQualityIssues,
+    clarifications: allClarifications,
+    needsReview,
+  });
+
+  console.info(
+    `[how-propose-wbs] outcome=${decompositionOutcome} leaves=${leaves.length} unique=${deduped.uniqueLeafCount} dup=${deduped.duplicateLeafIds.length} unresolvedStories=${unresolvedStoryIds.length} uncoveredFr=${uncoveredFrIds.length} uncoveredAc=${uncoveredAcKeys.length} qualityIssues=${allQualityIssues.length} repair=${repairAttempts}`
+  );
+
+  const materialized = materializeWbsFromSotAndLeaves({
+    epics,
+    features,
+    stories,
+    leaves,
+    frUnits,
+  });
+  const { stampWbsCoverageMeta } = require('../validation/wbsCoverageGate');
+  const coverageMeta = stampWbsCoverageMeta({
+    uncoveredFrIds,
+    uncoveredAcKeys,
+    unresolvedStoryIds,
+    unresolvedUnitIds: unresolvedStoryIds,
+    leafCount: leaves.length,
+    taskCount: leaves.length,
+  });
+  return {
+    ok: true,
+    tasks: materialized.tasks,
+    wbs: materialized.wbs,
+    meta: {
+      source: chunks.length > 1 ? 'llm_fr_tasks_chunked' : 'llm_fr_tasks',
+      decompositionOutcome,
+      unresolvedUnitIds: unresolvedStoryIds,
+      unresolvedStoryIds,
+      storyCount: stories.length,
+      epicCount: epics.length,
+      featureCount: Number(materialized.wbs?.featureCount) || features.length || 0,
+      workPackageCount: 0,
+      epicsWithoutStories: materialized.wbs?.epicsWithoutStories || [],
+      uncoveredFrIds,
+      isolatedFrIds,
+      uncoveredAcKeys,
+      coverageComplete: coverageMeta.coverageComplete,
+      generationSucceeded: coverageMeta.generationSucceeded,
+      approvableHint: coverageMeta.approvableHint,
+      qualityIssues: allQualityIssues,
+      clarifications: allClarifications,
+      needsReview,
+      repairAttempts,
+      duplicateLeafIds: deduped.duplicateLeafIds,
+      uniqueLeafCount: deduped.uniqueLeafCount,
+      llmCalls,
+      llmMs: Date.now() - t0,
+      model: lastModel,
+      promptChars,
+      unitCount: frUnits.length,
+      leafCount: leaves.length,
+      chunks: chunks.length,
+    },
+  };
+}
+
+function isHowWbsLlmEnabled(env = process.env) {
+  return isHowWbsLlmFlagOn(env) && isLlmEnabled(env);
+}
+
+module.exports = {
+  proposeWbsTasksWithLlm,
+  acceptWbsStoryTasks,
+  collectFrUnits,
+  placeLeavesOnFrAnchors,
+  assertStoryTaskCoverage,
+  reportUnitTaskPresence,
+  reportStoryTaskPresence,
+  assertFrAcCoverage,
+  resolveDecompositionOutcome,
+  buildWbsStoryLlmPrompt,
+  buildBudgetedWbsStoryLlmPrompt,
+  materializeWbsFromSotAndLeaves,
+  stampWbsDepth,
+  resolveLeafSuggestedRole,
+  resolveLeafDeliverable,
+  dedupeWbsLeaves,
+  isHowWbsLlmEnabled,
+  normalizeStoriesForWbs,
+  normalizeClarifications,
+  acRefAllowed,
+  normalizeAcKey,
+  acCitationCoversWhitelist,
+  extractAcLines,
+  citeableAcLines,
+  formatAcContractRepair,
+  parseAcIndexCitation,
+  resolveAcRefToWhitelist,
+  assessInputReadiness,
+  assessDecompositionQuality,
+  formatRepairFeedback,
+};

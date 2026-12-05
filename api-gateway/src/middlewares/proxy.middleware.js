@@ -1,23 +1,46 @@
 const httpProxy = require('http-proxy');
-const { getServiceByPath } = require('../config/services');
+const { getServiceByPath, resolveReqApiPath } = require('../config/services');
+const { applyTrustedIdentityHeaders } = require('./forwardHeaders');
+const { buildApiErrorBody } = require('@enterprise/shared/middleware/httpErrorResponse');
 const { URL } = require('url');
+
+/**
+ * Gateway proxy: forward once — do NOT retry business requests here.
+ * Transport retry lives on FE HTTP client (GET/safe) and S2S GET helpers.
+ * Nested FE×Gateway×Service retries would multiply load (retry storm).
+ */
 
 const isProd = process.env.NODE_ENV === 'production';
 
 // Cache proxy instances để tránh tạo lại mỗi request
 const proxyCache = new Map();
 
-/** Phản hồi lỗi proxy an toàn — không lộ stack cho client (production). */
+const PROXY_ERROR_CODES = {
+  500: 'GATEWAY_INTERNAL_ERROR',
+  503: 'GATEWAY_SERVICE_UNAVAILABLE',
+  504: 'GATEWAY_SERVICE_UNAVAILABLE',
+};
+
+const PROXY_MESSAGE_USER = {
+  500: 'Hệ thống tạm thời gặp sự cố. Vui lòng thử lại sau.',
+  503: 'Dịch vụ tạm thời không khả dụng. Vui lòng thử lại sau.',
+  504: 'Dịch vụ phản hồi quá chậm. Vui lòng thử lại sau.',
+};
+
+/** Phản hồi lỗi proxy an toàn — không lộ stack / tên service nội bộ cho client. */
 function sendProxyError(res, statusCode, message, err = null, meta = {}) {
   if (res.headersSent) return;
-  const body = { success: false, message };
-  if (meta.serviceName) {
-    body.service = meta.serviceName;
-  }
+  const errorCode = PROXY_ERROR_CODES[statusCode] || 'GATEWAY_INTERNAL_ERROR';
+  const body = buildApiErrorBody(statusCode, {
+    errorCode,
+    message,
+    messageUser: PROXY_MESSAGE_USER[statusCode] || PROXY_MESSAGE_USER[500],
+  });
   if (!isProd && err) {
     body.debug = {
       code: err.code,
       detail: err.message,
+      ...(meta.serviceName ? { service: meta.serviceName } : {}),
       ...(meta.upstreamUrl ? { upstreamUrl: meta.upstreamUrl } : {}),
     };
   }
@@ -41,14 +64,15 @@ function isUpstreamUnavailableError(err) {
  * Middleware proxy request đến microservice
  */
 const proxyMiddleware = (req, res, next) => {
+  const apiPath = resolveReqApiPath(req);
   // Tìm service phù hợp với path
-  const service = getServiceByPath(req.path);
+  const service = getServiceByPath(apiPath);
 
   // Debug log: xem request đang đi đâu
   // eslint-disable-next-line no-console
-  console.log(`[API-Gateway] Incoming ${req.method} ${req.path} -> service:`, service?.name || 'NONE');
+  console.log(`[API-Gateway] Incoming ${req.method} ${apiPath} -> service:`, service?.name || 'NONE');
   console.log(`[API-Gateway] Service URL:`, service?.url);
-  console.log(`[API-Gateway] Full target URL will be:`, service?.url ? `${service.url}${req.path}` : 'N/A');
+  console.log(`[API-Gateway] Full target URL will be:`, service?.url ? `${service.url}${apiPath}` : 'N/A');
 
   if (!service) {
     return res.status(404).json({
@@ -76,7 +100,10 @@ const proxyMiddleware = (req, res, next) => {
   const proxyHost = targetUrlObj.hostname;
   const proxyPort = parseInt(targetUrlObj.port) || (targetUrlObj.protocol === 'https:' ? 443 : 80);
   const proxyTarget = `${targetUrlObj.protocol}//${proxyHost}:${proxyPort}`;
-  const fullTargetUrl = `${targetUrl}${req.path}`;
+  const queryStart = String(req.originalUrl || req.url || '').indexOf('?');
+  const queryString = queryStart >= 0 ? String(req.originalUrl || req.url || '').slice(queryStart) : '';
+  req.url = `${apiPath}${queryString}`;
+  const fullTargetUrl = `${targetUrl}${req.url}`;
   
   console.log(`[API-Gateway] Creating proxy to: ${targetUrl}`);
   console.log(`[API-Gateway] Full target URL: ${fullTargetUrl}`);
@@ -96,8 +123,10 @@ const proxyMiddleware = (req, res, next) => {
         port: proxyPort,
       },
       changeOrigin: true,
-      timeout: 60000, // 60 seconds timeout
-      proxyTimeout: 60000, // 60 seconds proxy timeout
+      // http-proxy `timeout` = idle timeout trên socket Nginx→Gateway (không phải connect timeout).
+      // Phải 0: nếu = 60s sẽ cắt giữa lúc chờ AI/Ollama → browser 502 trong khi upstream vẫn save.
+      timeout: 0,
+      proxyTimeout: Number(process.env.GATEWAY_PROXY_TIMEOUT_MS || 300000),
       ws: false, // Không cần WebSocket
       xfwd: true, // Forward X-Forwarded-* headers
       secure: false, // Tắt SSL verification cho localhost
@@ -159,15 +188,7 @@ const proxyMiddleware = (req, res, next) => {
   console.log(`[API-Gateway] ✅ ========== PROXY REQUEST STARTED ==========`);
   console.log(`[API-Gateway] Proxying ${req.method} ${req.path} to ${fullTargetUrl}`);
   
-  // Forward user info trong header (nếu có) + bằng chứng gateway cho microservice
-  const gatewayToken = String(process.env.GATEWAY_INTERNAL_TOKEN || '').trim();
-  if (gatewayToken) {
-    req.headers['x-gateway-internal-token'] = gatewayToken;
-  }
-  if (req.user) {
-    req.headers['x-user-id'] = req.user.id;
-    req.headers['x-user-email'] = req.user.email;
-  }
+  applyTrustedIdentityHeaders(req);
   
   // Đảm bảo Content-Type được forward
   if (req.headers['content-type']) {

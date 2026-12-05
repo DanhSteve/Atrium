@@ -1,17 +1,45 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../../services/api';
 import { organizationAPI } from '../../services/api/organizationAPI';
+import {
+  taskAPI,
+  unwrapTaskBoardDetailPayload,
+  unwrapTaskBoardListPayload,
+} from '../../services/api/taskAPI';
 import roleAPI from '../../services/api/roleAPI';
 import userService from '../../services/userService';
-import friendService from '../../services/friendService';
-import { ConfirmDialog } from '../Shared';
+import { ConfirmDialog, Modal } from '../Shared';
+import { Plus, X } from 'lucide-react';
+import { handlePickerListKeyDown } from '../adminUsers/pickerListKeyboard';
+import { CHAT_MESSAGE_MAX_LENGTH } from '../../utils/chatComposerLimits';
+import { adminPrimaryBtnClass } from '../adminUsers/adminUserPanelUi';
+import { AdminBusySpinner } from '../adminUsers/adminPanelStates';
 import { useAppStrings } from '../../locales/appStrings';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
+import { collectTeamMemberIds, filterAddTeamMemberCandidates, filterMembersForTeam } from '../../utils/filterTeamMembers';
+import { RBAC_GRANT, parseUserPermissionsPayload } from '../../config/rbacUiGrantMap';
+import useCompanyAdminAccess from '../../hooks/useCompanyAdminAccess';
 import { useTheme } from '../../context/ThemeContext';
+import { shellNavRailBackdrop, shellNavRailMenuBackdropZ } from '../../theme/shellTheme';
+import { VH_PRESENCE_POPOVER } from '../../motion/classes';
 import OrgWorkspaceSearchSidebar from '../../features/search/components/OrgWorkspaceSearchSidebar';
 import OrgMemberSidebarAttachments from '../../features/orgAttachments/OrgMemberSidebarAttachments';
+import UserAvatar from '../Shared/UserAvatar';
+import { isAvatarImageUrl } from '../../utils/avatarDisplay';
+import { usePresenceSubscribe } from '../../hooks/usePresenceSubscribe';
+import { enrichMembershipsWithProfiles } from '../../features/search/enrichOrgMembers';
+import {
+  FIGMA_ORG_MEMBER_SIDEBAR_HEAD,
+  FIGMA_ORG_MEMBER_SIDEBAR_ROOT,
+  FIGMA_ORG_MEMBER_SIDEBAR_SUB,
+  FIGMA_ORG_MEMBER_SIDEBAR_TITLE,
+  FIGMA_ORG_MEMBER_TAB_BTN,
+  FIGMA_ORG_MEMBER_TAB_BTN_ACTIVE,
+  FIGMA_ORG_MEMBER_TAB_STRIP,
+} from './figmaOrganizationClasses';
 
 const unwrapBody = (payload) => payload?.data ?? payload;
 
@@ -52,48 +80,24 @@ function memberUserId(m) {
   return String(u || '');
 }
 
-async function fetchMembersRaw(orgId) {
-  const payload = await organizationAPI.getMembers(orgId);
+async function fetchMembersWithRolesBundle(orgId, departmentId = '') {
+  const deptId = String(departmentId || '').trim();
+  const payload = await organizationAPI.getMembersWithRoles(orgId, {
+    view: 'directory',
+    ...(deptId ? { departmentId: deptId } : {}),
+  });
   const body = unwrapBody(payload);
-  const list = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : [];
-  return list.filter((m) => String(m?.status || 'active') === 'active');
+  const bundle = body?.data ?? body;
+  const list = Array.isArray(bundle?.members)
+    ? bundle.members
+    : normalizeApiList(payload);
+  const roles = Array.isArray(bundle?.roles) ? bundle.roles : [];
+  const members = list.filter((m) => String(m?.status || 'active') === 'active');
+  return { members, roles };
 }
 
 async function enrichMembersWithProfiles(members, memberFallback) {
-  const out = await Promise.all(
-    members.map(async (m) => {
-      const uid = memberUserId(m);
-      let displayName = uid.slice(-6) || memberFallback;
-      let avatar = null;
-      let username = null;
-      if (uid) {
-        try {
-          const res = await userService.getProfile(uid);
-          const u = unwrapBody(res)?.data ?? unwrapBody(res);
-          const profile = u?.data ?? u;
-          displayName =
-            profile?.displayName ||
-            profile?.fullName ||
-            profile?.username ||
-            profile?.email?.split('@')[0] ||
-            displayName;
-          avatar = profile?.avatar || null;
-          username = profile?.username || null;
-        } catch {
-          /* giữ mặc định */
-        }
-      }
-      return {
-        membershipId: String(m._id),
-        userId: uid,
-        role: String(m.role || 'member').toLowerCase(),
-        displayName,
-        username,
-        avatar,
-      };
-    })
-  );
-  return out;
+  return enrichMembershipsWithProfiles(members, { fallback: memberFallback });
 }
 
 /**
@@ -101,6 +105,8 @@ async function enrichMembersWithProfiles(members, memberFallback) {
  * hoặc Trực tuyến / Ngoại tuyến (mặc định).
  */
 const CONTEXT_MENU_PAD = 8;
+const contextMenuItemClass =
+  'flex w-full items-center px-3 py-2 text-left text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none';
 
 /**
  * Vị trí khởi tạo tại con trỏ; căn chính xác theo chiều cao thật của menu trong useLayoutEffect.
@@ -153,20 +159,35 @@ function normalizeApiList(payload) {
   return [];
 }
 
+function safeArray(input) {
+  return Array.isArray(input) ? input : [];
+}
+
+function formatTaskDueDate(input) {
+  if (!input) return '';
+  const date = new Date(input);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('vi-VN');
+}
+
+function toLowerStr(input) {
+  return String(input || '').trim().toLowerCase();
+}
+
 function OrganizationMemberSidebar({
   organizationId,
+  departmentId = '',
+  workspaceSlug = '',
   organizationName = '',
+  selectedTeamId = '',
+  teams = [],
+  canAddTeamMembers = false,
+  onTeamMembersSaved,
   onlineUsers = [],
   socketConnected = false,
   refreshKey = 0,
   currentUserId = null,
   myRole = 'member',
-  canReviewJoinApplications = false,
-  joinApplicationsToReview = [],
-  loadingJoinApplicationsToReview = false,
-  respondingJoinReviewKeys = [],
-  onApproveJoinApplication,
-  onRejectJoinApplication,
   onMentionUser,
   onMemberRemoved,
   /** Khi bọc trong OrganizationMemberPeekDock: false = panel đang thu → đóng menu portal */
@@ -181,9 +202,11 @@ function OrganizationMemberSidebar({
   serverId,
   onWorkspaceSearchJump,
 }) {
+  const { isFullAccess } = useCompanyAdminAccess();
   const { t } = useAppStrings();
   const { isDarkMode } = useTheme();
   const navigate = useNavigate();
+  const location = useLocation();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [rows, setRows] = useState([]);
@@ -220,20 +243,31 @@ function OrganizationMemberSidebar({
     assignedRoleNames: [],
     quickMessage: '',
   });
-  const [friendIdsSet, setFriendIdsSet] = useState(null);
-  /** Xóa thành viên / Chặn — dùng modal thay cho window.confirm (tránh tiêu đề localhost) */
+  /** Xóa thành viên — dùng modal thay cho window.confirm (tránh tiêu đề localhost) */
   const [memberConfirm, setMemberConfirm] = useState(null);
   /** Tab panel phải — mặc định danh sách thành viên */
   const [sidebarTab, setSidebarTab] = useState('people');
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [addMemberIds, setAddMemberIds] = useState([]);
+  const [savingTeamMembers, setSavingTeamMembers] = useState(false);
   const [orgPermissions, setOrgPermissions] = useState([]);
   const [orgPermissionsLoaded, setOrgPermissionsLoaded] = useState(false);
-  const pendingReviewCount = canReviewJoinApplications ? joinApplicationsToReview.length : 0;
-  const joinReviewKey = (orgId, applicationId) => `${orgId}:${applicationId}`;
-  const [selectedJoinApplication, setSelectedJoinApplication] = useState(null);
+  const [orgGrantCodes, setOrgGrantCodes] = useState([]);
+  const [teamTaskSections, setTeamTaskSections] = useState([]);
+  const [loadingSidebarTasks, setLoadingSidebarTasks] = useState(false);
+  const [sidebarTasksError, setSidebarTasksError] = useState('');
+  const memberUserIds = useMemo(
+    () => rows.map((m) => String(m.userId || '')).filter(Boolean),
+    [rows]
+  );
+  usePresenceSubscribe(memberUserIds, {
+    enabled: Boolean(organizationId) && sidebarTab === 'people' && memberDockOpen !== false,
+  });
 
   useEffect(() => {
     if (!organizationId || !currentUserId) {
       setOrgPermissions([]);
+      setOrgGrantCodes([]);
       setOrgPermissionsLoaded(false);
       return undefined;
     }
@@ -244,15 +278,24 @@ function OrganizationMemberSidebar({
         const payload = await api.get(
           `/permissions/user/${encodeURIComponent(String(currentUserId))}/server/${encodeURIComponent(String(organizationId))}`
         );
+        const parsed = parseUserPermissionsPayload(payload);
         const body = unwrapBody(payload);
-        const list = Array.isArray(body?.data)
-          ? body.data
-          : Array.isArray(body)
-            ? body
-            : [];
-        if (!cancelled) setOrgPermissions(list);
+        const list = parsed.permissions.length
+          ? parsed.permissions
+          : Array.isArray(body?.data)
+            ? body.data
+            : Array.isArray(body)
+              ? body
+              : [];
+        if (!cancelled) {
+          setOrgPermissions(list);
+          setOrgGrantCodes(Object.keys(parsed.grantScopes || {}));
+        }
       } catch {
-        if (!cancelled) setOrgPermissions([]);
+        if (!cancelled) {
+          setOrgPermissions([]);
+          setOrgGrantCodes([]);
+        }
       } finally {
         if (!cancelled) setOrgPermissionsLoaded(true);
       }
@@ -283,6 +326,150 @@ function OrganizationMemberSidebar({
   }, [orgPermissions, orgPermissionsLoaded, myRole, hasReadableChannel]);
 
   const showSidebarTabs = true;
+  const teamNameById = useMemo(() => {
+    const map = new Map();
+    for (const row of safeArray(teams)) {
+      const id = String(row?._id || '');
+      if (!id) continue;
+      map.set(id, String(row?.name || '').trim() || 'Team');
+    }
+    return map;
+  }, [teams]);
+
+  const selectedTeam = useMemo(
+    () =>
+      safeArray(teams).find(
+        (row) => String(row?._id || row?.id || '') === String(selectedTeamId || '')
+      ) || null,
+    [teams, selectedTeamId]
+  );
+
+  const visibleRows = useMemo(
+    () => filterMembersForTeam(rows, selectedTeamId, selectedTeam),
+    [rows, selectedTeamId, selectedTeam]
+  );
+
+  const showAddTeamMember = Boolean(selectedTeamId) && (
+    Boolean(canAddTeamMembers) ||
+    orgGrantCodes.some((k) => String(k || '').trim().toLowerCase() === RBAC_GRANT.TEAM_UPDATE)
+  );
+
+  const teamMemberIdSet = useMemo(
+    () => collectTeamMemberIds(selectedTeam),
+    [selectedTeam]
+  );
+
+  const addMemberCandidates = useMemo(
+    () => filterAddTeamMemberCandidates(rows, selectedTeamId, selectedTeam),
+    [rows, selectedTeamId, selectedTeam]
+  );
+
+  const currentUserIdStr = String(currentUserId || '').trim();
+
+  useEffect(() => {
+    if (sidebarTab !== 'tasks') return;
+    if (!organizationId || !currentUserIdStr) {
+      setTeamTaskSections([]);
+      setSidebarTasksError('');
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      setLoadingSidebarTasks(true);
+      setSidebarTasksError('');
+      try {
+        const boardRes = await taskAPI.getBoards({
+          organizationId: String(organizationId),
+          ...(selectedTeamId ? { teamId: String(selectedTeamId) } : {}),
+          ...(workspaceSlug ? { workspaceSlug } : {}),
+        });
+        const boards = unwrapTaskBoardListPayload(boardRes);
+        const boardDetailOpts = workspaceSlug ? { workspaceSlug } : {};
+        const detailResults = await Promise.allSettled(
+          boards.map(async (board) => {
+            const detailRes = await taskAPI.getBoardDetail(
+              String(board?._id || ''),
+              boardDetailOpts
+            );
+            return {
+              board,
+              detail: unwrapTaskBoardDetailPayload(detailRes),
+            };
+          })
+        );
+
+        if (cancelled) return;
+
+        const teamBuckets = new Map();
+        for (const result of detailResults) {
+          if (result.status !== 'fulfilled') continue;
+          const board = result.value?.board || {};
+          const detail = result.value?.detail || null;
+          if (!detail?.board?._id) continue;
+
+          const boardData = detail.board || board;
+          const boardVisibility = toLowerStr(boardData.visibility);
+          const isTeamPublicBoard = boardVisibility === 'workspace' || boardVisibility === 'public';
+          const listsMap = new Map(
+            safeArray(detail.lists).map((list) => [String(list?._id || ''), String(list?.title || '')])
+          );
+          const cards = safeArray(detail.cards)
+            .filter((card) => {
+              const assigneeId = String(card?.assigneeId || '');
+              return assigneeId === currentUserIdStr || isTeamPublicBoard;
+            })
+            .map((card) => ({
+              _id: String(card?._id || ''),
+              title: String(card?.title || '').trim() || t('organizations.memberSidebarTaskUntitled'),
+              status: String(card?.status || 'todo'),
+              dueDate: card?.dueDate || null,
+              listTitle: listsMap.get(String(card?.listId || '')) || '',
+              boardTitle: String(boardData?.title || board?.title || '').trim(),
+              assigneeId: String(card?.assigneeId || ''),
+              createdAt: card?.createdAt || null,
+            }))
+            .filter((card) => Boolean(card._id));
+
+          if (!cards.length) continue;
+          const teamId = String(boardData?.teamId || board?.teamId || '') || 'no-team';
+          const existing = teamBuckets.get(teamId) || [];
+          teamBuckets.set(teamId, existing.concat(cards));
+        }
+
+        const nextSections = [...teamBuckets.entries()]
+          .map(([teamId, tasks]) => {
+            const sorted = [...tasks].sort((a, b) => {
+              const aDue = a.dueDate ? new Date(a.dueDate).getTime() : Number.POSITIVE_INFINITY;
+              const bDue = b.dueDate ? new Date(b.dueDate).getTime() : Number.POSITIVE_INFINITY;
+              if (aDue !== bDue) return aDue - bDue;
+              return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+            });
+            return {
+              teamId,
+              teamName: teamNameById.get(teamId) || t('organizations.memberSidebarTeamUnknown'),
+              tasks: sorted,
+            };
+          })
+          .sort((a, b) => a.teamName.localeCompare(b.teamName, 'vi'));
+
+        setTeamTaskSections(nextSections);
+      } catch (err) {
+        if (cancelled) return;
+        setTeamTaskSections([]);
+        setSidebarTasksError(
+          resolveApiErrorMessage(err, { t, fallback: t('organizations.memberSidebarTasksLoadError') })
+        );
+      } finally {
+        if (!cancelled) setLoadingSidebarTasks(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sidebarTab, organizationId, currentUserIdStr, selectedTeamId, teamNameById]);
+
   const activityFeedItems = useMemo(
     () => [
       { id: 'a1', kind: 'join', label: t('organizations.memberActivityJoined', { name: rows[0]?.displayName || '—' }) },
@@ -299,24 +486,18 @@ function OrganizationMemberSidebar({
   }, [sidebarTab, canShowTasksTab, canShowFilesTab]);
 
   useEffect(() => {
-    if (!organizationId) return;
+    if (!organizationId || sidebarTab !== 'people') return;
+    if (memberDockOpen === false) return;
     let cancelled = false;
+    const deptId = String(departmentId || '').trim();
     (async () => {
       setLoading(true);
       setError('');
       try {
-        const [rawMembers, rolesPayload] = await Promise.all([
-          fetchMembersRaw(organizationId),
-          roleAPI.getRolesByOrganization(organizationId).catch(() => null),
-        ]);
+        const { members: rawMembers, roles: rolesList } =
+          await fetchMembersWithRolesBundle(organizationId, deptId);
         if (cancelled) return;
 
-        const rolesBody = rolesPayload ? unwrapBody(rolesPayload) : null;
-        const rolesList = Array.isArray(rolesBody?.data)
-          ? rolesBody.data
-          : Array.isArray(rolesBody)
-            ? rolesBody
-            : [];
         const normalizedRoles = rolesList.map(normalizeRoleRecord).filter(Boolean);
         setOrganizationRoles(normalizedRoles);
         const hasCustomRoles = Array.isArray(rolesList) && rolesList.length > 0;
@@ -337,24 +518,14 @@ function OrganizationMemberSidebar({
     return () => {
       cancelled = true;
     };
-  }, [organizationId, refreshKey, t]);
+  }, [organizationId, departmentId, refreshKey, sidebarTab, memberDockOpen, t]);
 
   useEffect(() => {
-    if (!selectedJoinApplication) return;
-    const stillExists = joinApplicationsToReview.some(
-      (app) =>
-        String(app.organizationId) === String(selectedJoinApplication.organizationId) &&
-        String(app.applicationId) === String(selectedJoinApplication.applicationId)
-    );
-    if (!stillExists) {
-      setSelectedJoinApplication(null);
-    }
-  }, [joinApplicationsToReview, selectedJoinApplication]);
-
-  useEffect(() => {
+    setAddMemberOpen(false);
+    setAddMemberIds([]);
     setMemberCard((prev) => ({ ...prev, open: false, member: null }));
     setRolesSubmenu((prev) => ({ ...prev, open: false, member: null }));
-  }, [organizationId]);
+  }, [organizationId, selectedTeamId]);
 
   const onlineSet = useMemo(
     () => new Set((onlineUsers || []).map((id) => String(id))),
@@ -366,7 +537,7 @@ function OrganizationMemberSidebar({
   const groupedByPresence = useMemo(() => {
     const on = [];
     const off = [];
-    for (const r of rows) {
+    for (const r of visibleRows) {
       const online = socketConnected && onlineSet.has(String(r.userId));
       if (online) on.push(r);
       else off.push(r);
@@ -375,16 +546,16 @@ function OrganizationMemberSidebar({
       { key: 'on', title: t('organizations.presenceOnline'), items: on },
       { key: 'off', title: t('organizations.presenceOffline'), items: off },
     ];
-  }, [rows, onlineSet, socketConnected, t]);
+  }, [visibleRows, onlineSet, socketConnected, t]);
 
   const groupedByMembershipRole = useMemo(() => {
     const roleLabel = {
       owner: t('organizations.memberGroupManagement'),
-      admin: t('organizations.memberGroupLeads'),
+      admin: t('organizations.memberGroupAdmins'),
       member: t('organizations.memberGroupMembers'),
     };
     const buckets = { owner: [], admin: [], member: [] };
-    for (const r of rows) {
+    for (const r of visibleRows) {
       const k = MEMBERSHIP_ROLE_ORDER.includes(r.role) ? r.role : 'member';
       buckets[k].push(r);
     }
@@ -393,7 +564,7 @@ function OrganizationMemberSidebar({
       title: roleLabel[k] || k,
       items: buckets[k],
     }));
-  }, [rows, t]);
+  }, [visibleRows, t]);
 
   const roleLabelMap = useMemo(
     () => ({
@@ -418,6 +589,54 @@ function OrganizationMemberSidebar({
       selectedRoleIds: {},
     }));
   }, []);
+
+  const openAddMemberModal = useCallback(() => {
+    if (!showAddTeamMember) return;
+    setAddMemberIds([]);
+    setAddMemberOpen(true);
+  }, [showAddTeamMember]);
+
+  const toggleAddMemberId = useCallback((userId) => {
+    const id = String(userId || '').trim();
+    if (!id) return;
+    setAddMemberIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
+  const saveTeamMembers = useCallback(async () => {
+    if (!showAddTeamMember || !organizationId || !selectedTeamId || savingTeamMembers) return;
+    const nextIds = [
+      ...new Set([...teamMemberIdSet, ...addMemberIds.map((id) => String(id).trim()).filter(Boolean)]),
+    ];
+    setSavingTeamMembers(true);
+    try {
+      await organizationAPI.updateTeamByHierarchy(organizationId, selectedTeamId, {
+        members: nextIds,
+      });
+      toast.success(t('organizations.addTeamMemberSaved'));
+      setAddMemberOpen(false);
+      setAddMemberIds([]);
+      await onTeamMembersSaved?.();
+    } catch (error) {
+      toast.error(resolveApiErrorMessage(error, { t, fallback: t('organizations.addTeamMemberFail') }));
+    } finally {
+      setSavingTeamMembers(false);
+    }
+  }, [
+    showAddTeamMember,
+    organizationId,
+    selectedTeamId,
+    savingTeamMembers,
+    teamMemberIdSet,
+    addMemberIds,
+    onTeamMembersSaved,
+    t,
+  ]);
+
+  useEffect(() => {
+    closeMenu();
+  }, [location.pathname, location.search, closeMenu]);
 
   const prevMenuOpenRef = useRef(false);
 
@@ -622,59 +841,55 @@ function OrganizationMemberSidebar({
     return () => window.removeEventListener('keydown', onKey);
   }, [menu.open, closeMenu]);
 
+  useEffect(() => {
+    if (!menu.open) return undefined;
+    const frame = requestAnimationFrame(() => {
+      menuPanelRef.current?.querySelector('button:not([disabled])')?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [menu.open]);
+
+  useEffect(() => {
+    if (!rolesSubmenu.open || rolesSubmenu.loading) return undefined;
+    const frame = requestAnimationFrame(() => {
+      rolesSubmenuRef.current?.querySelector('button:not([disabled])')?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rolesSubmenu.open, rolesSubmenu.loading]);
+
+  const handleContextMenuKeyDown = useCallback(
+    (event) => {
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        closeMenu();
+        return;
+      }
+      handlePickerListKeyDown(event);
+    },
+    [closeMenu]
+  );
+
   const confirmMemberAction = useCallback(async () => {
-    if (!memberConfirm?.member) return;
+    if (!memberConfirm?.member || memberConfirm.type !== 'remove') return;
     const m = memberConfirm.member;
     try {
-      if (memberConfirm.type === 'remove') {
-        if (!organizationId || !m?.userId) return;
-        await organizationAPI.removeMember(organizationId, m.userId);
-        toast.success(t('organizations.toastMemberRemoved'));
-        onMemberRemoved?.();
-      } else {
-        await friendService.blockUser(m.userId);
-        toast.success(t('organizations.toastBlocked'));
-      }
+      if (!organizationId || !m?.userId) return;
+      await organizationAPI.removeMember(organizationId, m.userId);
+      toast.success(t('organizations.toastMemberRemoved'));
+      onMemberRemoved?.();
     } catch (err) {
-      const msg =
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        (memberConfirm.type === 'remove' ? t('organizations.toastRemoveFail') : t('organizations.toastBlockFail'));
       toast.error(
-        typeof msg === 'string'
-          ? msg
-          : memberConfirm.type === 'remove'
-            ? t('organizations.toastRemoveFail')
-            : t('organizations.toastBlockFail')
+        resolveApiErrorMessage(err, { t, fallback: t('organizations.toastRemoveFail') })
       );
     }
   }, [memberConfirm, organizationId, onMemberRemoved, t]);
 
   const mentionText = (m) => {
-    const tag = m.username || String(m.displayName || 'user').replace(/\s+/g, '_');
+    const display = String(m.displayName || m.name || '').trim();
+    if (display) return `@${display} `;
+    const tag = m.username || String(m.displayName || m.name || 'user').replace(/\s+/g, '_');
     return `@${tag} `;
   };
-
-  const ensureFriendIdsLoaded = useCallback(async () => {
-    if (friendIdsSet instanceof Set) return friendIdsSet;
-    try {
-      const payload = await friendService.getFriends();
-      const list = normalizeApiList(payload);
-      const next = new Set();
-      for (const item of list) {
-        const raw = item?.friendId || item;
-        const id = raw?._id || raw?.userId || raw?.id || item?.userId || item?.id;
-        if (id) next.add(String(id));
-      }
-      setFriendIdsSet(next);
-      return next;
-    } catch {
-      const empty = new Set();
-      setFriendIdsSet(empty);
-      return empty;
-    }
-  }, [friendIdsSet]);
 
   const openMemberCard = useCallback(
     async (member, anchorRect = null) => {
@@ -711,7 +926,6 @@ function OrganizationMemberSidebar({
       const [profilePayload, selectedRoleIds] = await Promise.all([
         userService.getProfile(member.userId).catch(() => null),
         fetchSelectedRoleIdsForUser(member.userId).catch(() => ({})),
-        ensureFriendIdsLoaded(),
       ]);
       const profileBody = profilePayload ? unwrapBody(profilePayload) : null;
       const profile = profileBody?.data ?? profileBody ?? null;
@@ -728,7 +942,7 @@ function OrganizationMemberSidebar({
         };
       });
     },
-    [closeMenu, ensureFriendIdsLoaded, fetchSelectedRoleIdsForUser, menu.menuW, menu.x, menu.y, organizationRoles]
+    [closeMenu, fetchSelectedRoleIdsForUser, menu.menuW, menu.x, menu.y, organizationRoles]
   );
 
   const toggleMemberRole = useCallback(
@@ -741,11 +955,15 @@ function OrganizationMemberSidebar({
       const isSelected = Boolean(rolesSubmenu.selectedRoleIds?.[roleId]);
       setRolesSubmenu((prev) => ({ ...prev, busyRoleId: roleId }));
       try {
+        let roleRes = null;
         if (isSelected) {
-          await roleAPI.removeRoleFromUser(roleId, member.userId, organizationId);
+          roleRes = await roleAPI.removeRoleFromUser(roleId, member.userId, organizationId);
         } else {
-          await roleAPI.assignRoleToUser(roleId, member.userId, organizationId);
+          roleRes = await roleAPI.assignRoleToUser(roleId, member.userId, organizationId);
         }
+        const rolePayload = unwrapBody(roleRes);
+        const roleData = rolePayload?.data ?? rolePayload ?? {};
+        const placementSync = roleData?.placementSync || null;
         setRolesSubmenu((prev) => ({
           ...prev,
           busyRoleId: '',
@@ -763,10 +981,30 @@ function OrganizationMemberSidebar({
           else nameSet.add(displayName);
           return { ...prev, assignedRoleNames: Array.from(nameSet) };
         });
+        if (placementSync?.attempted) {
+          if (placementSync?.success) {
+            toast.success(
+              isSelected
+                ? t('organizations.memberRoleSyncRemovedOk')
+                : t('organizations.memberRoleSyncAssignedOk')
+            );
+          } else {
+            toast.error(
+              isSelected
+                ? t('organizations.memberRoleSyncRemovedPartial')
+                : t('organizations.memberRoleSyncAssignedPartial')
+            );
+          }
+        } else {
+          toast.success(
+            isSelected
+              ? t('organizations.memberRoleRemovedOk')
+              : t('organizations.memberRoleAssignedOk')
+          );
+        }
       } catch (err) {
         setRolesSubmenu((prev) => ({ ...prev, busyRoleId: '' }));
-        const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Không thể cập nhật vai trò';
-        toast.error(typeof msg === 'string' ? msg : 'Không thể cập nhật vai trò');
+        toast.error(resolveApiErrorMessage(err, { t, fallback: t('organizations.memberRoleUpdateFail') }));
       }
     },
     [canManageRoleAssignments, organizationId, rolesSubmenu]
@@ -777,7 +1015,7 @@ function OrganizationMemberSidebar({
     if (!target?.userId) return;
     const text = String(memberCard.quickMessage || '').trim();
     setMemberCard((prev) => ({ ...prev, open: false }));
-    navigate('/chat/friends', {
+    navigate('/communicate/chat/friends', {
       state: {
         openDmUserId: target.userId,
         composeText: text,
@@ -791,7 +1029,7 @@ function OrganizationMemberSidebar({
     createPortal(
       <>
         <div
-          className="fixed inset-0 z-[9997]"
+          className={`${shellNavRailBackdrop} ${shellNavRailMenuBackdropZ}`}
           aria-hidden
           onClick={closeMenu}
           onContextMenu={(e) => {
@@ -801,7 +1039,7 @@ function OrganizationMemberSidebar({
         />
         <div
           ref={menuPanelRef}
-          className={`fixed z-[9998] rounded-xl border border-white/10 bg-[#2b2d31] py-1.5 text-sm shadow-2xl ${
+          className={`fixed z-[9998] rounded-xl border border-border bg-card py-1.5 text-sm text-foreground shadow-2xl ${VH_PRESENCE_POPOVER} ${
             menu.menuMaxHeight != null ? 'overflow-y-auto scrollbar-overlay' : 'overflow-hidden'
           }`}
           style={{
@@ -812,11 +1050,13 @@ function OrganizationMemberSidebar({
             ...(menu.menuMaxHeight != null ? { maxHeight: menu.menuMaxHeight } : {}),
           }}
           role="menu"
+          aria-label={t('organizations.memberMenuAria', { name: menu.member.displayName || '' })}
+          onKeyDown={handleContextMenuKeyDown}
         >
           <button
             type="button"
             role="menuitem"
-            className="flex w-full px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            className={contextMenuItemClass}
             onClick={() => {
               const m = menu.member;
               const sourceRect = menuPanelRef.current?.getBoundingClientRect() || null;
@@ -829,7 +1069,7 @@ function OrganizationMemberSidebar({
           <button
             type="button"
             role="menuitem"
-            className="flex w-full px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            className={contextMenuItemClass}
             onClick={() => {
               const m = menu.member;
               const mention = mentionText(m);
@@ -843,11 +1083,11 @@ function OrganizationMemberSidebar({
           <button
             type="button"
             role="menuitem"
-            className="flex w-full px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            className={contextMenuItemClass}
             onClick={() => {
               const m = menu.member;
               closeMenu();
-              navigate('/chat/friends', { state: { openDmUserId: m?.userId } });
+              navigate('/communicate/chat/friends', { state: { openDmUserId: m?.userId } });
             }}
           >
             {t('organizations.memberMenuMessage')}
@@ -855,7 +1095,7 @@ function OrganizationMemberSidebar({
           <button
             type="button"
             role="menuitem"
-            className="flex w-full px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            className={contextMenuItemClass}
             onClick={() => {
               closeMenu();
               navigate('/voice');
@@ -863,66 +1103,50 @@ function OrganizationMemberSidebar({
           >
             {t('organizations.memberMenuCall')}
           </button>
-          <div className="px-3 py-2">
-            <button
-              type="button"
-              className="w-full rounded-lg px-0 py-1 text-left text-gray-100 hover:bg-white/10"
-              onClick={() => {
-                closeMenu();
-                toast(t('organizations.toastNoteSoon'), { icon: '📝' });
-              }}
-            >
-              <div>{t('organizations.memberMenuNoteTitle')}</div>
-              <div className="text-xs text-gray-500">{t('organizations.memberMenuNoteSub')}</div>
-            </button>
-          </div>
-          <div className="my-1 border-t border-white/10" />
           <button
             type="button"
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            role="menuitem"
+            className={`${contextMenuItemClass} flex-col items-start`}
+            onClick={() => {
+              closeMenu();
+              toast(t('organizations.toastNoteSoon'), { icon: '📝' });
+            }}
+          >
+            <span>{t('organizations.memberMenuNoteTitle')}</span>
+            <span className="text-xs text-muted-foreground">{t('organizations.memberMenuNoteSub')}</span>
+          </button>
+          <div className="my-1 border-t border-border" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className={`${contextMenuItemClass} justify-between`}
             onClick={() => {
               closeMenu();
               toast(t('organizations.toastAppsSoon'), { icon: '🧩' });
             }}
           >
             <span>{t('organizations.memberMenuApps')}</span>
-            <span className="text-gray-500">›</span>
+            <span className="text-muted-foreground" aria-hidden>›</span>
           </button>
           <button
             type="button"
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            role="menuitem"
+            className={`${contextMenuItemClass} justify-between`}
             onClick={() => {
               closeMenu();
               toast(t('organizations.toastInviteServerSoon'), { icon: '🔗' });
             }}
           >
             <span>{t('organizations.memberMenuInviteServer')}</span>
-            <span className="text-gray-500">›</span>
+            <span className="text-muted-foreground" aria-hidden>›</span>
           </button>
-          <div className="my-1 border-t border-white/10" />
+          <div className="my-1 border-t border-border" role="separator" />
           {String(menu.member.userId) !== String(currentUserId) && (
             <>
               <button
                 type="button"
-                className="flex w-full px-3 py-2 text-left text-gray-100 hover:bg-white/10"
-                onClick={async () => {
-                  const m = menu.member;
-                  closeMenu();
-                  try {
-                    await friendService.sendRequest(m.userId);
-                    toast.success(t('organizations.toastFriendSent'));
-                  } catch (err) {
-                    const msg =
-                      err?.response?.data?.message || err?.response?.data?.error || err?.message;
-                    toast.error(typeof msg === 'string' ? msg : t('organizations.toastFriendFail'));
-                  }
-                }}
-              >
-                {t('organizations.memberMenuAddFriend')}
-              </button>
-              <button
-                type="button"
-                className="flex w-full px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+                role="menuitem"
+                className={contextMenuItemClass}
                 onClick={() => {
                   closeMenu();
                   toast(t('organizations.toastIgnoreSoon'), { icon: '👁' });
@@ -930,27 +1154,19 @@ function OrganizationMemberSidebar({
               >
                 {t('organizations.memberMenuIgnore')}
               </button>
-              <button
-                type="button"
-                className="flex w-full px-3 py-2 text-left text-orange-300 hover:bg-white/10"
-                onClick={() => {
-                  const m = menu.member;
-                  closeMenu();
-                  setMemberConfirm({ type: 'block', member: m });
-                }}
-              >
-                {t('organizations.memberMenuBlock')}
-              </button>
             </>
           )}
-          <div className="my-1 border-t border-white/10" />
+          <div className="my-1 border-t border-border" role="separator" />
           <button
             type="button"
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-gray-100 hover:bg-white/10"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={rolesSubmenu.open}
+            className={`${contextMenuItemClass} justify-between`}
             onClick={() => {
               if (!canManageRoleAssignments) {
                 closeMenu();
-                toast('Bạn không có quyền gán vai trò', { icon: '🔒' });
+                toast(t('organizations.memberRoleNoPermission'), { icon: '🔒' });
                 return;
               }
               openRolesSubmenu(menu.member);
@@ -958,15 +1174,16 @@ function OrganizationMemberSidebar({
             ref={rolesMenuBtnRef}
           >
             <span>{t('organizations.memberMenuRoles')}</span>
-            <span className="text-gray-500">›</span>
+            <span className="text-muted-foreground" aria-hidden>›</span>
           </button>
           {menu.member &&
             canRemoveMember(myRole, menu.member.role, menu.member.userId, currentUserId) && (
               <>
-                <div className="my-1 border-t border-white/10" />
+                <div className="my-1 border-t border-border" role="separator" />
                 <button
                   type="button"
-                  className="flex w-full px-3 py-2 text-left text-rose-400 hover:bg-rose-500/15"
+                  role="menuitem"
+                  className={`${contextMenuItemClass} text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10`}
                   onClick={() => {
                     closeMenu();
                     setMemberConfirm({ type: 'remove', member: menu.member });
@@ -980,19 +1197,22 @@ function OrganizationMemberSidebar({
         {rolesSubmenu.open && rolesSubmenu.member && (
           <div
             ref={rolesSubmenuRef}
-            className="fixed z-[9999] w-[250px] overflow-hidden rounded-xl border border-white/10 bg-[#1f2126] py-1.5 text-sm shadow-2xl"
+            role="menu"
+            aria-label={t('organizations.memberRoleOf', { name: rolesSubmenu.member.displayName })}
+            onKeyDown={handleContextMenuKeyDown}
+            className={`fixed z-[9999] w-[250px] overflow-hidden rounded-xl border border-border bg-card py-1.5 text-sm text-foreground shadow-2xl ${VH_PRESENCE_POPOVER}`}
             style={{ left: rolesSubmenu.x, top: rolesSubmenu.y, maxHeight: 'min(70vh, 360px)' }}
           >
-            <div className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-[#9ca3af]">
-              Vai trò của {rolesSubmenu.member.displayName}
+            <div className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('organizations.memberRoleOf', { name: rolesSubmenu.member.displayName })}
             </div>
-            <div className="my-1 border-t border-white/10" />
+            <div className="my-1 border-t border-border" role="separator" />
             {!canManageRoleAssignments ? (
-              <p className="px-3 py-2 text-xs text-gray-400">Bạn không có quyền gán vai trò.</p>
+              <p className="px-3 py-2 text-xs text-muted-foreground">{t('organizations.memberRoleNoPermissionFull')}</p>
             ) : organizationRoles.length === 0 ? (
-              <p className="px-3 py-2 text-xs text-gray-400">Chưa có vai trò tùy chỉnh.</p>
+              <p className="px-3 py-2 text-xs text-muted-foreground">{t('organizations.memberRoleNoCustom')}</p>
             ) : rolesSubmenu.loading ? (
-              <p className="px-3 py-2 text-xs text-gray-400">Đang tải danh sách vai trò...</p>
+              <p className="px-3 py-2 text-xs text-muted-foreground">{t('organizations.memberRoleLoading')}</p>
             ) : (
               <div className="max-h-[290px] overflow-y-auto scrollbar-overlay">
                 {organizationRoles.map((role) => {
@@ -1002,13 +1222,17 @@ function OrganizationMemberSidebar({
                     <button
                       key={role.roleId}
                       type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={checked}
+                      aria-busy={busy || undefined}
                       disabled={busy}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-gray-100 transition hover:bg-white/10 disabled:opacity-60"
+                      className={`${contextMenuItemClass} gap-2 disabled:opacity-60`}
                       onClick={() => toggleMemberRole(role)}
                     >
                       <span
-                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
-                          checked ? 'border-indigo-400 bg-indigo-500 text-white' : 'border-gray-500 text-transparent'
+                        aria-hidden
+                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] transition-colors ${
+                          checked ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-transparent'
                         }`}
                       >
                         ✓
@@ -1025,181 +1249,71 @@ function OrganizationMemberSidebar({
       document.body
     );
 
-  const selectedJoinReviewKey = selectedJoinApplication
-    ? joinReviewKey(selectedJoinApplication.organizationId, selectedJoinApplication.applicationId)
-    : '';
-  const selectedJoinReviewBusy =
-    !!selectedJoinReviewKey && respondingJoinReviewKeys.includes(selectedJoinReviewKey);
-  const joinApplicationDetailPortal =
-    selectedJoinApplication &&
-    createPortal(
-      <>
-        <div
-          className="fixed inset-0 z-[9997] bg-black/40"
-          onClick={() => setSelectedJoinApplication(null)}
-          aria-hidden
-        />
-        <div className="fixed inset-0 z-[9998] flex items-center justify-center p-4">
-          <div
-            className={`w-full max-w-md rounded-xl border p-4 shadow-2xl ${
-              isDarkMode ? 'border-white/10 bg-[#161a22] text-white' : 'border-slate-200 bg-white text-slate-900'
-            }`}
-          >
-            <div className="mb-3 flex items-start justify-between gap-3">
-              <div>
-                <h4 className="text-sm font-semibold">Chi tiết đơn xét duyệt</h4>
-                <p className={`mt-1 text-xs ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}>
-                  {selectedJoinApplication.submittedAt
-                    ? new Date(selectedJoinApplication.submittedAt).toLocaleString()
-                    : ''}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedJoinApplication(null)}
-                className={`rounded-md px-2 py-1 text-xs ${isDarkMode ? 'bg-white/10 hover:bg-white/15' : 'bg-slate-100 hover:bg-slate-200'}`}
-              >
-                Đóng
-              </button>
-            </div>
-
-            <div className={`space-y-2 rounded-lg border p-3 text-xs ${
-              isDarkMode ? 'border-white/10 bg-white/[0.03]' : 'border-slate-200 bg-slate-50'
-            }`}>
-              <div><span className="font-semibold">Tên:</span>{' '}
-                {selectedJoinApplication?.applicantSnapshot?.fullName ||
-                  selectedJoinApplication?.applicantSnapshot?.username ||
-                  selectedJoinApplication?.applicantSnapshot?.email ||
-                  selectedJoinApplication?.applicantUser ||
-                  'Unknown'}
-              </div>
-              {!!selectedJoinApplication?.applicantSnapshot?.email && (
-                <div><span className="font-semibold">Email:</span> {selectedJoinApplication.applicantSnapshot.email}</div>
-              )}
-              {!!selectedJoinApplication?.applicantSnapshot?.username && (
-                <div><span className="font-semibold">Username:</span> {selectedJoinApplication.applicantSnapshot.username}</div>
-              )}
-              <div className={isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}>
-                <span className="font-semibold">ID:</span> {selectedJoinApplication?.applicantUser || 'Unknown'}
-              </div>
-            </div>
-
-            {selectedJoinApplication?.answers && Object.keys(selectedJoinApplication.answers).length > 0 && (
-              <div className="mt-3">
-                <div className={`mb-1 text-xs font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
-                  Câu trả lời
-                </div>
-                <div className={`max-h-48 space-y-1 overflow-y-auto rounded-lg border p-2 text-xs ${
-                  isDarkMode ? 'border-white/10 bg-black/20' : 'border-slate-200 bg-white'
-                }`}>
-                  {Object.entries(selectedJoinApplication.answers).map(([key, value]) => (
-                    <div key={key}>
-                      <span className="font-semibold">{key}:</span>{' '}
-                      {Array.isArray(value) ? value.join(', ') : String(value ?? '')}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={selectedJoinReviewBusy}
-                onClick={() =>
-                  onRejectJoinApplication?.(
-                    selectedJoinApplication.organizationId,
-                    selectedJoinApplication.applicationId,
-                    ''
-                  )
-                }
-                className="rounded-md border border-rose-500/60 px-3 py-1.5 text-xs font-semibold text-rose-300 disabled:opacity-50"
-              >
-                Từ chối
-              </button>
-              <button
-                type="button"
-                disabled={selectedJoinReviewBusy}
-                onClick={() =>
-                  onApproveJoinApplication?.(
-                    selectedJoinApplication.organizationId,
-                    selectedJoinApplication.applicationId
-                  )
-                }
-                className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                Duyệt
-              </button>
-            </div>
-          </div>
-        </div>
-      </>,
-      document.body
-    );
-
   const memberCardPortal =
     memberCard.open &&
     memberCard.member &&
     createPortal(
       <div
         ref={memberCardRef}
-        className={`fixed z-[9999] w-[min(340px,calc(100vw-16px))] overflow-hidden rounded-2xl border shadow-2xl ${
-          isDarkMode ? 'border-white/10 bg-[#1d1f28] text-white' : 'border-slate-200 bg-white text-slate-900'
-        }`}
+        role="dialog"
+        aria-label={memberCard.member.displayName}
+        className={`fixed z-[9999] w-[min(340px,calc(100vw-16px))] overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl ${VH_PRESENCE_POPOVER}`}
         style={{ left: memberCard.x, top: memberCard.y }}
       >
-        <div className={`h-16 ${isDarkMode ? 'bg-slate-700/70' : 'bg-slate-200'}`} />
+        <div className="h-16 bg-muted" />
         <div className="px-3 pb-3">
           <div className="-mt-8 flex items-end justify-between">
-            <div className={`h-16 w-16 overflow-hidden rounded-full border-4 ${isDarkMode ? 'border-[#1d1f28]' : 'border-white'}`}>
-              {memberCard.member.avatar ? (
-                <img src={memberCard.member.avatar} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-violet-600 to-fuchsia-700 text-xl font-bold text-white">
-                  {(memberCard.member.displayName || '?').charAt(0).toUpperCase()}
-                </div>
-              )}
-            </div>
+            <UserAvatar
+              avatar={memberCard.member.avatar}
+              userId={memberCard.member.userId || memberCard.member.id}
+              name={memberCard.member.displayName}
+              size="profile"
+              ringClassName="border-4 border-card"
+            />
             <button
               type="button"
-              className={`rounded-md px-2 py-1 text-xs ${isDarkMode ? 'bg-white/10 hover:bg-white/15' : 'bg-slate-100 hover:bg-slate-200'}`}
+              aria-label={t('organizations.modalClose')}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
               onClick={() => setMemberCard((prev) => ({ ...prev, open: false }))}
             >
-              Đóng
+              <X size={16} aria-hidden />
             </button>
           </div>
           <div className="mt-2.5">
             <h4 className="text-[24px] font-bold leading-none">{memberCard.member.displayName}</h4>
-            <p className={`mt-1 text-sm ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+            <p className="mt-1 text-sm text-muted-foreground">
               {memberCard.profile?.username || memberCard.member.username || ''}
             </p>
-            <p className={`mt-1 text-sm ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
+            <p className="mt-1 flex items-center gap-1.5 text-sm text-foreground" aria-live="polite">
+              <AdminBusySpinner busy={memberCard.loading} />
               {memberCard.loading
-                ? 'Đang tải hồ sơ...'
-                : memberCard.profile?.pronouns || memberCard.profile?.pronoun || 'Chưa đặt đại từ danh xưng'}
+                ? t('organizations.memberProfileLoading')
+                : memberCard.profile?.pronouns ||
+                  memberCard.profile?.pronoun ||
+                  t('organizations.memberProfilePronounUnset')}
             </p>
-            <p className={`mt-2 text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-              {(Number(memberCard.profile?.mutualFriendsCount) || 0)} bạn chung •{' '}
-              {(Number(memberCard.profile?.mutualOrganizationsCount) || 1)} máy chủ chung
+            <p className="mt-2 text-sm text-muted-foreground">
+              {t('organizations.memberMutualFriends', {
+                count: Number(memberCard.profile?.mutualFriendsCount) || 0,
+              })}{' '}
+              •{' '}
+              {t('organizations.memberMutualServers', {
+                count: Number(memberCard.profile?.mutualOrganizationsCount) || 1,
+              })}
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                isDarkMode ? 'bg-white/10 text-slate-100' : 'bg-slate-100 text-slate-800'
-              }`}>
+              <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground">
                 {roleLabelMap[memberCard.member.role] || memberCard.member.role}
               </span>
               {memberCard.assignedRoleNames.map((name) => (
-                <span
-                  key={name}
-                  className={`rounded-full px-2.5 py-1 text-xs ${
-                    isDarkMode ? 'bg-indigo-500/25 text-indigo-100' : 'bg-indigo-100 text-indigo-800'
-                  }`}
-                >
+                <span key={name} className="rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
                   {name}
                 </span>
               ))}
               {!memberCard.loading && memberCard.assignedRoleNames.length === 0 && (
-                <span className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Chưa gán role tùy chỉnh</span>
+                <span className="text-xs text-muted-foreground">
+                  {t('organizations.memberRoleCustomUnset')}
+                </span>
               )}
             </div>
           </div>
@@ -1211,30 +1325,34 @@ function OrganizationMemberSidebar({
                   setMemberCard((prev) => ({ ...prev, open: false }));
                   navigate('/profile');
                 }}
-                className="w-full rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500"
+                className={`${adminPrimaryBtnClass} w-full`}
               >
-                Sửa hồ sơ
+                {t('organizations.memberEditProfile')}
               </button>
             ) : (
-              <div className="space-y-2">
+              <form
+                className="space-y-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleQuickMessageSubmit();
+                }}
+              >
                 <input
                   value={memberCard.quickMessage}
+                  maxLength={CHAT_MESSAGE_MAX_LENGTH}
+                  aria-label={t('organizations.memberQuickMessagePlaceholder', {
+                    name: memberCard.member.displayName,
+                  })}
                   onChange={(e) => setMemberCard((prev) => ({ ...prev, quickMessage: e.target.value }))}
-                  placeholder={`Nhắn tin @${memberCard.member.displayName}`}
-                  className={`w-full rounded-xl border px-3 py-2 text-sm outline-none ${
-                    isDarkMode
-                      ? 'border-white/10 bg-white/5 text-white placeholder:text-slate-500 focus:border-indigo-400/70'
-                      : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
-                  }`}
+                  placeholder={t('organizations.memberQuickMessagePlaceholder', {
+                    name: memberCard.member.displayName,
+                  })}
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
                 />
-                <button
-                  type="button"
-                  onClick={handleQuickMessageSubmit}
-                  className="w-full rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500"
-                >
-                  Chat nhanh
+                <button type="submit" className={`${adminPrimaryBtnClass} w-full`}>
+                  {t('organizations.memberQuickChat')}
                 </button>
-              </div>
+              </form>
             )}
           </div>
         </div>
@@ -1242,28 +1360,39 @@ function OrganizationMemberSidebar({
       document.body
     );
 
+  const handleSidebarTabKeyDown = (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = Array.from(event.currentTarget.querySelectorAll('[role="tab"]'));
+    if (!tabs.length) return;
+    const index = tabs.indexOf(document.activeElement);
+    let next = 0;
+    if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'End') next = tabs.length - 1;
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  };
+
   const tabBtn = (id, label, badgeCount = 0) => (
     <button
       key={id}
       type="button"
+      role="tab"
+      id={`org-member-tab-${id}`}
+      aria-selected={sidebarTab === id}
+      tabIndex={sidebarTab === id ? 0 : -1}
       onClick={() => setSidebarTab(id)}
-      className={`min-w-0 flex-1 rounded-lg px-1.5 py-2 text-[10px] font-semibold leading-tight transition sm:text-[11px] ${
-        sidebarTab === id
-          ? isDarkMode
-            ? 'bg-[#4F6BED]/15 text-[#F3F4F6] ring-1 ring-[#4F6BED]/30'
-            : 'bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200'
-          : isDarkMode
-            ? 'text-[#8e9297] hover:bg-white/[0.04] hover:text-white'
-            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+      className={`min-w-0 flex-1 ${FIGMA_ORG_MEMBER_TAB_BTN} ${
+        sidebarTab === id ? FIGMA_ORG_MEMBER_TAB_BTN_ACTIVE : ''
       }`}
     >
       <span className="inline-flex items-center gap-1">
         <span>{label}</span>
         {badgeCount > 0 && (
           <span
-            className={`inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
-              isDarkMode ? 'bg-rose-500/25 text-rose-100' : 'bg-rose-100 text-rose-800'
-            }`}
+            aria-label={t('organizations.memberSidebarPendingAria', { count: badgeCount })}
+            className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-destructive/15 px-1.5 py-0.5 text-[9px] font-bold text-destructive"
           >
             {badgeCount > 99 ? '99+' : badgeCount}
           </span>
@@ -1279,9 +1408,12 @@ function OrganizationMemberSidebar({
       >
         <OrgWorkspaceSearchSidebar
           organizationId={organizationId}
+          departmentId={departmentId}
           serverId={serverId}
           channels={searchChannels}
           isDarkMode={isDarkMode}
+          selectedTeamId={selectedTeamId}
+          teams={teams}
           onClose={() => onWorkspaceSearchOpenChange?.(false)}
           onJumpToResult={(payload) => {
             onWorkspaceSearchJump?.(payload);
@@ -1293,32 +1425,24 @@ function OrganizationMemberSidebar({
   }
 
   return (
-    <div
-      className={`flex h-full min-h-0 flex-col overflow-hidden rounded-xl ${isDarkMode ? 'bg-[#11141C]' : 'bg-white'}`}
-    >
-      <div
-        className={`shrink-0 rounded-t-xl border-b px-3 py-2.5 ${isDarkMode ? 'border-white/[0.06]' : 'border-slate-200/80'}`}
-      >
-        <div
-          className={`truncate text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
-          title={organizationName}
-        >
+    <div className={FIGMA_ORG_MEMBER_SIDEBAR_ROOT}>
+      <div className={FIGMA_ORG_MEMBER_SIDEBAR_HEAD}>
+        <div className={FIGMA_ORG_MEMBER_SIDEBAR_TITLE} title={organizationName}>
           {organizationName || t('organizations.memberSidebarOrgFallback')}
         </div>
-        <p
-          className={`mt-0.5 text-[10px] ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
-        >
+        <p className={FIGMA_ORG_MEMBER_SIDEBAR_SUB}>
           {t('organizations.memberSidebarSubtitle')}
         </p>
       </div>
 
       {showSidebarTabs ? (
         <div
-          className={`grid shrink-0 grid-cols-2 gap-1 border-b px-2 py-2 sm:grid-cols-4 ${
-            isDarkMode ? 'border-white/[0.06] bg-[#0F1117]' : 'border-slate-200 bg-slate-50'
-          }`}
+          className={FIGMA_ORG_MEMBER_TAB_STRIP}
+          role="tablist"
+          aria-label={t('organizations.memberSidebarTabsAria')}
+          onKeyDown={handleSidebarTabKeyDown}
         >
-          {tabBtn('people', t('organizations.memberSidebarTabPeople'), pendingReviewCount)}
+          {tabBtn('people', t('organizations.memberSidebarTabPeople'))}
           {tabBtn('activity', t('organizations.memberSidebarTabActivity'))}
           {canShowTasksTab && tabBtn('tasks', t('organizations.memberSidebarTabTasks'))}
           {canShowFilesTab && tabBtn('files', t('organizations.memberSidebarTabFiles'))}
@@ -1343,11 +1467,84 @@ function OrganizationMemberSidebar({
           </ul>
         )}
         {sidebarTab === 'tasks' && canShowTasksTab && (
-          <p
-            className={`px-1 py-6 text-center text-xs ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
-          >
-            {t('organizations.memberSidebarTasksEmpty')}
-          </p>
+          <div className="space-y-3 px-1">
+            {loadingSidebarTasks ? (
+              <div className="space-y-2 pt-1">
+                <div className={`h-8 animate-pulse rounded-lg ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} />
+                <div className={`h-16 animate-pulse rounded-lg ${isDarkMode ? 'bg-white/5' : 'bg-slate-100'}`} />
+                <div className={`h-16 animate-pulse rounded-lg ${isDarkMode ? 'bg-white/5' : 'bg-slate-100'}`} />
+              </div>
+            ) : sidebarTasksError ? (
+              <p className="py-2 text-xs text-rose-300">{sidebarTasksError}</p>
+            ) : teamTaskSections.length === 0 ? (
+              <p
+                className={`py-6 text-center text-xs ${isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'}`}
+              >
+                {t('organizations.memberSidebarTasksNoMatch')}
+              </p>
+            ) : (
+              teamTaskSections.map((section) => (
+                <div key={section.teamId}>
+                  <div
+                    className={`mb-1.5 text-[11px] font-bold uppercase tracking-wide ${
+                      isDarkMode ? 'text-[#8e9297]' : 'text-slate-600'
+                    }`}
+                  >
+                    {section.teamName} ({section.tasks.length})
+                  </div>
+                  <ul className="space-y-1.5">
+                    {section.tasks.map((task) => {
+                      const isMine = String(task.assigneeId || '') === currentUserIdStr;
+                      return (
+                        <li
+                          key={task._id}
+                          className={`rounded-lg border px-2 py-2 ${
+                            isDarkMode
+                              ? 'border-white/[0.08] bg-[#171B24]'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <p
+                            className={`line-clamp-2 text-xs font-semibold ${
+                              isDarkMode ? 'text-white' : 'text-slate-900'
+                            }`}
+                          >
+                            {task.title}
+                          </p>
+                          <div
+                            className={`mt-1 flex items-center justify-between gap-2 text-[10px] ${
+                              isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {task.boardTitle || t('organizations.memberSidebarTaskBoardFallback')}
+                            </span>
+                            <span className={isMine ? 'text-emerald-400' : ''}>
+                              {isMine
+                                ? t('organizations.memberSidebarTaskAssignedToYou')
+                                : t('organizations.memberSidebarTaskPublicTeam')}
+                            </span>
+                          </div>
+                          <div
+                            className={`mt-0.5 flex items-center justify-between gap-2 text-[10px] ${
+                              isDarkMode ? 'text-[#6d7380]' : 'text-slate-500'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {task.listTitle || t('organizations.memberSidebarTaskListNone')}
+                            </span>
+                            <span>
+                              {formatTaskDueDate(task.dueDate) || t('organizations.memberSidebarTaskNoDeadline')}
+                            </span>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))
+            )}
+          </div>
         )}
         {sidebarTab === 'files' && canShowFilesTab && organizationId && (
           <OrgMemberSidebarAttachments
@@ -1363,6 +1560,16 @@ function OrganizationMemberSidebar({
             }}
           />
         )}
+        {sidebarTab === 'people' && showAddTeamMember && !loading ? (
+          <button
+            type="button"
+            onClick={openAddMemberModal}
+            className="mb-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-foreground transition hover:bg-muted"
+          >
+            <Plus size={16} />
+            {t('organizations.addTeamMember')}
+          </button>
+        ) : null}
         {sidebarTab === 'people' && loading && (
           <div className="space-y-2">
             <div
@@ -1379,12 +1586,17 @@ function OrganizationMemberSidebar({
         {sidebarTab === 'people' && !loading && error && (
           <p className="px-1 text-xs text-rose-300">{error}</p>
         )}
-        {sidebarTab === 'people' && !loading && !error && rows.length === 0 && (
-          <p className="px-1 text-xs text-gray-500">{t('organizations.membersEmpty')}</p>
+        {sidebarTab === 'people' && !loading && !error && visibleRows.length === 0 && (
+          <div className="px-1 py-4 text-center">
+            <p className="text-xs text-gray-500">
+              {selectedTeamId ? t('organizations.teamMembersEmpty') : t('organizations.membersEmpty')}
+            </p>
+          </div>
         )}
         {!loading &&
           !error &&
           sidebarTab === 'people' &&
+          visibleRows.length > 0 &&
           sections.map((section) => (
             <div key={section.key} className="mb-4">
               <div
@@ -1395,9 +1607,9 @@ function OrganizationMemberSidebar({
                 }`}
               >
                 {section.key === 'on'
-                  ? `ĐANG ONLINE - ${section.items.length}`
+                  ? t('organizations.memberSidebarOnlineCount', { count: section.items.length })
                   : section.key === 'off'
-                    ? `NGOẠI TUYẾN - ${section.items.length}`
+                    ? t('organizations.memberSidebarOfflineCount', { count: section.items.length })
                     : t('organizations.memberSidebarMemberLine', {
                         title: section.title,
                         count: section.items.length,
@@ -1417,25 +1629,15 @@ function OrganizationMemberSidebar({
                       onContextMenu={(e) => openMemberMenu(e, m)}
                       onClick={(e) => openMemberCard(m, e.currentTarget.getBoundingClientRect())}
                     >
-                      <div className="relative h-9 w-9 shrink-0 rounded-lg">
-                        {m.avatar ? (
-                          <img
-                            src={m.avatar}
-                            alt=""
-                            className="h-9 w-9 rounded-lg object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-slate-600 to-slate-800 text-xs font-semibold text-white">
-                            {(m.displayName || '?').charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                        <span
-                          className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 ${
-                            isDarkMode ? 'border-[#11141C]' : 'border-white'
-                          } ${online ? 'bg-emerald-400' : 'bg-gray-600'}`}
-                          aria-hidden
-                        />
-                      </div>
+                      <UserAvatar
+                        avatar={m.avatar}
+                        userId={m.userId}
+                        name={m.displayName}
+                        size="sm"
+                        showOnline
+                        status={online ? 'online' : 'offline'}
+                        ringClassName={isDarkMode ? 'border-[#11141C]' : 'border-white'}
+                      />
                       <div className="min-w-0 flex-1">
                         <div
                           className={`truncate text-sm font-semibold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
@@ -1461,87 +1663,81 @@ function OrganizationMemberSidebar({
               </ul>
             </div>
           ))}
-        {!loading && !error && sidebarTab === 'people' && canReviewJoinApplications && (
-          <div className="mb-4">
-            <div
-              className={`sticky top-0 z-[1] px-1 pb-1 pt-1 text-[11px] font-bold uppercase tracking-wide backdrop-blur-sm ${
-                isDarkMode ? 'bg-[#0a0c12]/95 text-[#6d7380]' : 'bg-sky-50/95 text-slate-500'
-              }`}
-            >
-              Danh sách đang chờ xét duyệt ({pendingReviewCount})
-            </div>
-            {loadingJoinApplicationsToReview ? (
-              <div className="space-y-2">
-                <div className={`h-10 animate-pulse rounded-lg ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} />
-                <div className={`h-10 animate-pulse rounded-lg ${isDarkMode ? 'bg-white/5' : 'bg-slate-100'}`} />
-              </div>
-            ) : pendingReviewCount === 0 ? (
-              <p className={`px-1 py-2 text-xs ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}>
-                Không có đơn chờ xét duyệt.
-              </p>
-            ) : (
-              <ul className="space-y-2">
-                {joinApplicationsToReview.map((app) => {
-                  const key = joinReviewKey(app.organizationId, app.applicationId);
-                  const applicantName =
-                    app?.applicantSnapshot?.fullName ||
-                    app?.applicantSnapshot?.username ||
-                    app?.applicantSnapshot?.email ||
-                    app?.applicantUser ||
-                    'Unknown';
-                  return (
-                    <li
-                      key={key}
-                      className={`rounded-lg border px-2 py-2 transition ${
-                        isDarkMode
-                          ? 'border-white/10 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'
-                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedJoinApplication(app)}
-                        className="w-full text-left"
-                      >
-                        <div className={`text-xs font-semibold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                          {applicantName}
-                        </div>
-                        <div className={`mt-0.5 text-[10px] ${isDarkMode ? 'text-[#8e9297]' : 'text-slate-500'}`}>
-                          {app.submittedAt ? new Date(app.submittedAt).toLocaleString() : ''}
-                        </div>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
       </div>
       {menuPortal}
       {memberCardPortal}
-      {joinApplicationDetailPortal}
+      <Modal
+        isOpen={addMemberOpen}
+        onClose={() => {
+          if (savingTeamMembers) return;
+          setAddMemberOpen(false);
+        }}
+        title={t('organizations.addTeamMemberTitle')}
+        size="md"
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">{t('organizations.addTeamMemberHint')}</p>
+          {addMemberCandidates.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-sm text-muted-foreground">
+              {t('organizations.addTeamMemberNoCandidates')}
+            </p>
+          ) : (
+            <ul className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-border/70">
+              {addMemberCandidates.map((row) => {
+                const uid = String(row.userId || '');
+                const checked = addMemberIds.includes(uid);
+                return (
+                  <li key={uid || row.membershipId}>
+                    <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-muted/30">
+                      <input
+                        type="checkbox"
+                        className="rounded border-border"
+                        checked={checked}
+                        onChange={() => toggleAddMemberId(uid)}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">
+                          {row.displayName || t('organizations.memberFallbackShort')}
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {row.email || row.username || ''}
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <div className="flex justify-end gap-2 border-t border-border pt-3">
+            <button
+              type="button"
+              disabled={savingTeamMembers}
+              onClick={() => setAddMemberOpen(false)}
+              className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+            >
+              {t('nav.cancel')}
+            </button>
+            <button
+              type="button"
+              disabled={savingTeamMembers || addMemberIds.length === 0}
+              onClick={saveTeamMembers}
+              className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {savingTeamMembers ? t('common.saving') : t('common.save')}
+            </button>
+          </div>
+        </div>
+      </Modal>
       <ConfirmDialog
         isOpen={memberConfirm != null}
         onClose={() => setMemberConfirm(null)}
         onConfirm={confirmMemberAction}
-        title={
-          memberConfirm?.type === 'remove'
-            ? t('organizations.confirmRemoveMemberTitle')
-            : t('organizations.confirmBlockUserTitle')
-        }
-        message={
-          memberConfirm?.type === 'remove'
-            ? t('organizations.confirmRemoveMemberMsg', {
-                name: memberConfirm?.member?.displayName || t('organizations.memberFallbackRemove'),
-              })
-            : t('organizations.confirmBlockUserMsg', {
-                name: memberConfirm?.member?.displayName || t('organizations.memberFallbackBlock'),
-              })
-        }
-        confirmText={
-          memberConfirm?.type === 'remove' ? t('common.delete') : t('organizations.confirmBlockBtn')
-        }
+        title={t('organizations.confirmRemoveMemberTitle')}
+        message={t('organizations.confirmRemoveMemberMsg', {
+          name: memberConfirm?.member?.displayName || t('organizations.memberFallbackRemove'),
+        })}
+        confirmText={t('common.delete')}
         cancelText={t('nav.cancel')}
       />
     </div>

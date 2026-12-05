@@ -1,29 +1,85 @@
 const mongoose = require('../db');
 const meetingService = require('../services/meeting.service');
 const Meeting = require('../models/Meeting');
-const { logger } = require('/shared');
+const { logger } = require('@enterprise/shared');
+const { sendServiceError } = require('../middlewares/sendServiceError');
+const {
+  resolveCompanyAdminLevel,
+  isOrgMember,
+  isSystemAdminActor,
+} = require('../clients/orgMembership.client');
+const {
+  MEETING_ERROR_CODES,
+  clampMeetingListPaging,
+  buildMeetingListScope,
+  omitMeetingListSensitiveFields,
+  resolveSelfJoinAccess,
+  validateMeetingCreateInput,
+} = require('../utils/meetingAccessPolicy');
+
+const MINE_LIST_LIMIT = 25;
+
+function safeErrorMessage(error, fallback) {
+  const status = Number(error?.statusCode) || 500;
+  if (status >= 500) return 'Hệ thống cuộc họp đang bận. Vui lòng thử lại sau.';
+  return String(error?.message || fallback);
+}
+
+const MEETING_CODE_BY_STATUS = {
+  400: MEETING_ERROR_CODES.VALIDATION,
+  403: MEETING_ERROR_CODES.FORBIDDEN,
+  404: MEETING_ERROR_CODES.NOT_FOUND,
+  409: MEETING_ERROR_CODES.NOT_ACTIVE,
+};
+
+function sendMeetingNotFound(res) {
+  return sendServiceError(res, 404, {
+    errorCode: MEETING_ERROR_CODES.NOT_FOUND,
+    message: 'Không tìm thấy cuộc họp.',
+  });
+}
+
+function sendMeetingErrorFromCatch(res, error, fallbackMessage, fallbackStatus = 500) {
+  if (error?.name === 'CastError' || error?.name === 'BSONError') return sendMeetingNotFound(res);
+  const status = Number(error?.statusCode) || fallbackStatus;
+  if (status >= 500) {
+    return sendServiceError(res, status, { messageUser: fallbackMessage });
+  }
+  return sendServiceError(res, status, {
+    errorCode: error?.errorCode || MEETING_CODE_BY_STATUS[status],
+    message: String(error?.message || fallbackMessage),
+  });
+}
 
 class MeetingController {
   // Tạo meeting mới
   async createMeeting(req, res) {
     try {
-      const { title, description, serverId, organizationId, startTime } = req.body;
+      const { title, description, serverId, organizationId, startTime, startAt } = req.body || {};
       const hostId = req.user?.id || req.userContext?.userId;
 
-      if (!title || !hostId) {
-        return res.status(400).json({
-          success: false,
-          message: 'title and hostId are required',
+      if (!hostId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
+      }
+
+      const input = validateMeetingCreateInput({ title, description, startTime, startAt });
+      if (!input.ok) {
+        return sendServiceError(res, 400, { errorCode: input.errorCode, message: input.message });
+      }
+
+      const orgId = String(organizationId || '').trim();
+      if (orgId && !isSystemAdminActor(req.user) && !(await isOrgMember(req.user, orgId))) {
+        return sendServiceError(res, 403, {
+          errorCode: MEETING_ERROR_CODES.FORBIDDEN,
+          message: 'Bạn không thuộc tổ chức này.',
         });
       }
 
       const meeting = await meetingService.createMeeting({
-        title,
-        description,
+        ...input.value,
         hostId,
         serverId,
         organizationId,
-        startTime,
       });
 
       res.status(201).json({
@@ -32,10 +88,7 @@ class MeetingController {
       });
     } catch (error) {
       logger.error('Create meeting error:', error);
-      res.status(400).json({
-        success: false,
-        message: error.message,
-      });
+      sendErrorFromCatch(res, error, 500, 'Không thể tạo cuộc họp');
     }
   }
 
@@ -43,6 +96,12 @@ class MeetingController {
   async startMeeting(req, res) {
     try {
       const { meetingId } = req.params;
+      const userId = req.user?.id || req.userContext?.userId;
+      const existing = await Meeting.findById(meetingId).lean();
+      if (!existing) {
+        return sendMeetingNotFound(res);
+      }
+      meetingService.assertMeetingHost(existing, userId);
       const meeting = await meetingService.startMeeting(meetingId);
 
       res.json({
@@ -51,10 +110,7 @@ class MeetingController {
       });
     } catch (error) {
       logger.error('Start meeting error:', error);
-      res.status(400).json({
-        success: false,
-        message: error.message,
-      });
+      sendMeetingErrorFromCatch(res, error, 'Không thể bắt đầu cuộc họp');
     }
   }
 
@@ -62,6 +118,12 @@ class MeetingController {
   async endMeeting(req, res) {
     try {
       const { meetingId } = req.params;
+      const userId = req.user?.id || req.userContext?.userId;
+      const existing = await Meeting.findById(meetingId).lean();
+      if (!existing) {
+        return sendMeetingNotFound(res);
+      }
+      await meetingService.assertCanManageMeeting(existing, req.user || { id: userId });
       const meeting = await meetingService.endMeeting(meetingId);
 
       res.json({
@@ -70,10 +132,7 @@ class MeetingController {
       });
     } catch (error) {
       logger.error('End meeting error:', error);
-      res.status(400).json({
-        success: false,
-        message: error.message,
-      });
+      sendMeetingErrorFromCatch(res, error, 'Không thể kết thúc cuộc họp');
     }
   }
 
@@ -90,7 +149,38 @@ class MeetingController {
         });
       }
 
-      const meeting = await meetingService.addParticipant(meetingId, userId);
+      if (!mongoose.isValidObjectId(String(meetingId || ''))) {
+        return sendMeetingNotFound(res);
+      }
+      const existing = await Meeting.findById(meetingId).lean();
+      if (!existing) {
+        return sendMeetingNotFound(res);
+      }
+      if (existing.status !== 'active') {
+        return sendServiceError(res, 409, {
+          errorCode: MEETING_ERROR_CODES.NOT_ACTIVE,
+          message: 'Cuộc họp chưa diễn ra hoặc đã kết thúc.',
+        });
+      }
+
+      const orgId = String(existing.organizationId || '').trim();
+      const access = resolveSelfJoinAccess({
+        meeting: existing,
+        userId,
+        isOrgMember: orgId && !meetingService.userCanAccessMeeting(existing, userId)
+          ? await isOrgMember(req.user, orgId)
+          : false,
+      });
+      if (!access) {
+        return sendServiceError(res, 403, {
+          errorCode: MEETING_ERROR_CODES.FORBIDDEN,
+          message: 'Bạn không có quyền tham gia cuộc họp này.',
+        });
+      }
+
+      const meeting = await meetingService.addParticipant(meetingId, userId, {
+        authorizationHeader: req.headers.authorization,
+      });
 
       res.json({
         success: true,
@@ -98,37 +188,101 @@ class MeetingController {
       });
     } catch (error) {
       logger.error('Add participant error:', error);
-      res.status(400).json({
+      const status = Number(error?.statusCode) || 400;
+      res.status(status).json({
         success: false,
-        message: error.message,
+        message: safeErrorMessage(error, 'Không thể cập nhật cuộc họp'),
+        errorCode: error?.errorCode || undefined,
       });
     }
   }
 
-  // Xóa participant
+  // Xóa / kick participant — DELETE …/participants/:userId
   async removeParticipant(req, res) {
     try {
-      const { meetingId } = req.params;
-      const userId = req.user?.id || req.userContext?.userId;
+      const { meetingId, userId: targetParam } = req.params;
+      const actorId = req.user?.id || req.userContext?.userId;
 
-      if (!userId) {
+      if (!actorId) {
         return res.status(401).json({
           success: false,
           message: 'Unauthorized',
         });
       }
 
-      const meeting = await meetingService.removeParticipant(meetingId, userId);
+      const { mode, targetUserId } = meetingService.resolveParticipantRemoval({
+        actorId,
+        targetUserId: targetParam,
+      });
+
+      const existing = await Meeting.findById(meetingId).lean();
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Meeting not found' });
+      }
+
+      if (mode === 'kick') {
+        await meetingService.assertCanManageMeeting(existing, req.user || { id: actorId });
+      }
+
+      const meeting = await meetingService.removeParticipant(meetingId, targetUserId);
+
+      if (mode === 'kick') {
+        const { notifyParticipantKicked } = require('../services/meetingModerateNotify');
+        await notifyParticipantKicked(meeting, { targetUserId, byUserId: actorId });
+      }
+
+      res.json({
+        success: true,
+        data: meeting,
+        meta: { mode },
+      });
+    } catch (error) {
+      logger.error('Remove participant error:', error);
+      const status = Number(error?.statusCode) || 400;
+      res.status(status).json({
+        success: false,
+        message: safeErrorMessage(error, 'Không thể xóa người tham gia'),
+      });
+    }
+  }
+
+  // Mute / unmute participant
+  async muteParticipant(req, res) {
+    try {
+      const { meetingId, userId: targetParam } = req.params;
+      const actorId = req.user?.id || req.userContext?.userId;
+      const muted = req.body?.muted !== false && req.body?.muted !== 'false';
+
+      if (!actorId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
+      }
+
+      const targetUserId = String(targetParam || '').trim();
+      if (!targetUserId) {
+        return res.status(400).json({ success: false, message: 'userId is required' });
+      }
+
+      const existing = await Meeting.findById(meetingId).lean();
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Meeting not found' });
+      }
+
+      await meetingService.assertCanManageMeeting(existing, req.user || { id: actorId });
+      const meeting = await meetingService.muteParticipant(meetingId, targetUserId, muted);
+
+      const { notifyParticipantMuted } = require('../services/meetingModerateNotify');
+      await notifyParticipantMuted(meeting, { targetUserId, byUserId: actorId, muted });
 
       res.json({
         success: true,
         data: meeting,
       });
     } catch (error) {
-      logger.error('Remove participant error:', error);
-      res.status(400).json({
+      logger.error('Mute participant error:', error);
+      const status = Number(error?.statusCode) || 400;
+      res.status(status).json({
         success: false,
-        message: error.message,
+        message: safeErrorMessage(error, 'Không thể mute người tham gia'),
       });
     }
   }
@@ -137,12 +291,17 @@ class MeetingController {
   async getMeetingById(req, res) {
     try {
       const { meetingId } = req.params;
+      const userId = req.user?.id || req.userContext?.userId;
       const meeting = await meetingService.getMeetingById(meetingId);
 
       if (!meeting) {
-        return res.status(404).json({
-          success: false,
-          message: 'Meeting not found',
+        return sendMeetingNotFound(res);
+      }
+
+      if (!meetingService.userCanAccessMeeting(meeting, userId)) {
+        return sendServiceError(res, 403, {
+          errorCode: MEETING_ERROR_CODES.FORBIDDEN,
+          message: 'Forbidden',
         });
       }
 
@@ -152,18 +311,17 @@ class MeetingController {
       });
     } catch (error) {
       logger.error('Get meeting error:', error);
-      res.status(500).json({
-        success: false,
-        message: error.message,
-      });
+      sendMeetingErrorFromCatch(res, error, 'Không thể tải cuộc họp', 500);
     }
   }
 
   // Lấy danh sách meetings
   async getMeetings(req, res) {
     try {
-      const { serverId, organizationId, status, page, limit, startFrom, startTo } = req.query;
-      const pageNum = Number.parseInt(page, 10) || 1;
+      const { serverId, organizationId, status, page, limit, startFrom, startTo, mine } = req.query;
+      const { page: pageNum, limit: pageLimit } = clampMeetingListPaging({ page, limit });
+      const mineFlag = String(mine || '').toLowerCase();
+      const isMineList = mineFlag === '1' || mineFlag === 'true';
 
       // Dashboard gọi /api/meetings khi load trang. Nếu Mongo chưa ready (Atlas reconnect),
       // trả danh sách rỗng thay vì để Gateway nhận ECONNREFUSED/500.
@@ -205,6 +363,7 @@ class MeetingController {
       }
 
       let sort = { startTime: -1 };
+      let listScope = null;
 
       if (startFrom || startTo) {
         if (!startFrom || !startTo) {
@@ -260,31 +419,97 @@ class MeetingController {
           filter.status = { $ne: 'cancelled' };
         }
         sort = { startTime: 1 };
-      } else if (status) {
-        filter.status = status;
+      } else {
+        if (status) filter.status = status;
+        if (!isMineList) {
+          const uidStr = String(req.user?.id || req.user?.userId || req.user?._id || '').trim();
+          if (!uidStr) {
+            return res.status(401).json({ success: false, message: 'Unauthorized' });
+          }
+          if (!mongoose.isValidObjectId(uidStr)) {
+            return res.status(400).json({ success: false, message: 'Invalid user id' });
+          }
+          const adminLevel = filter.organizationId
+            ? await resolveCompanyAdminLevel(req.user, String(filter.organizationId))
+            : null;
+          listScope = buildMeetingListScope({
+            userOid: new mongoose.Types.ObjectId(uidStr),
+            organizationId: filter.organizationId,
+            adminLevel,
+          });
+          Object.assign(filter, listScope.filterPatch);
+          if (listScope.scope === 'org') {
+            logger.info('[meeting] list scope', { scope: listScope.scope, organizationId: String(filter.organizationId) });
+          }
+        }
+      }
+
+      if (isMineList) {
+        const userId = req.user?.id || req.user?.userId || req.user?._id;
+        if (!userId) {
+          return res.status(401).json({
+            success: false,
+            message: 'Unauthorized',
+          });
+        }
+        const uidStr = String(userId).trim();
+        if (!mongoose.isValidObjectId(uidStr)) {
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid user id',
+          });
+        }
+        const userOid = new mongoose.Types.ObjectId(uidStr);
+        filter.$or = [{ hostId: userOid }, { 'participants.userId': userOid }];
+        if (!status) {
+          filter.status = { $in: ['active', 'ended'] };
+        }
+
+        // Phiên active quá lâu không còn SFU → kết thúc/xóa trước khi trả lobby.
+        try {
+          const voiceRoomSessionService = require('../services/voiceRoomSession.service');
+          const STALE_ACTIVE_MS = 2 * 60 * 60 * 1000;
+          await voiceRoomSessionService.cleanupOrphanActiveMeetings({
+            maxAgeMs: STALE_ACTIVE_MS,
+            hardDelete: true,
+          });
+        } catch (cleanupErr) {
+          logger.warn(`cleanupOrphanActiveMeetings skipped: ${cleanupErr.message}`);
+        }
+
+        try {
+          await meetingService.trimUserMeetingHistory(userOid, 25);
+        } catch (trimErr) {
+          logger.warn(`trimUserMeetingHistory skipped: ${trimErr.message}`);
+        }
       }
 
       const result = await meetingService.getMeetings(filter, {
         page: pageNum,
-        limit: parseInt(limit) || 50,
+        limit: isMineList ? MINE_LIST_LIMIT : pageLimit,
         sort,
       });
 
+      const enrichedMeetings = await meetingService.enrichMeetingsWithHostProfiles(result.meetings);
+
       res.json({
         success: true,
-        data: result,
+        data: {
+          ...result,
+          meetings: listScope?.scope === 'org' ? omitMeetingListSensitiveFields(enrichedMeetings) : enrichedMeetings,
+        },
       });
     } catch (error) {
       logger.error('Get meetings error:', error);
       if (error.name === 'CastError' || error.name === 'BSONError') {
         return res.status(400).json({
           success: false,
-          message: error.message || 'Invalid query',
+          message: safeErrorMessage(error, 'Truy vấn không hợp lệ'),
         });
       }
       res.status(500).json({
         success: false,
-        message: error.message,
+        message: safeErrorMessage(error, 'Không thể tải thống kê cuộc họp'),
       });
     }
   }
@@ -307,10 +532,7 @@ class MeetingController {
       });
     } catch (error) {
       logger.error('Bootstrap meeting room error:', error);
-      res.status(400).json({
-        success: false,
-        message: error.message,
-      });
+      sendMeetingErrorFromCatch(res, error, 'Không thể vào phòng họp');
     }
   }
 
@@ -332,6 +554,109 @@ class MeetingController {
         });
       }
 
+      const voiceRoomAccess = require('../services/voiceRoomAccess.service');
+      const authHeader = req.headers.authorization;
+
+      if (String(roomId).startsWith('friend-1on1-')) {
+        const friendCall = await voiceRoomAccess.assertVoiceRoomAccess({
+          roomId,
+          userId,
+          authorizationHeader: authHeader,
+        });
+        return res.json({
+          success: true,
+          data: {
+            roomId,
+            role: 'participant',
+            status: friendCall.status === 'accepted' ? 'active' : friendCall.status,
+            callId: String(friendCall._id),
+          },
+        });
+      }
+
+      const orgId =
+        req.query?.organizationId ||
+        req.body?.organizationId ||
+        req.headers['x-organization-id'];
+      if (orgId) {
+        await voiceRoomAccess.assertVoiceRoomAccess({
+          roomId,
+          userId,
+          organizationId: orgId,
+          authorizationHeader: authHeader,
+        });
+        voiceRoomAccess.rememberLobbyBootstrap(roomId, userId);
+        return res.json({
+          success: true,
+          data: { roomId, role: 'participant', status: 'active', organizationId: String(orgId) },
+        });
+      }
+
+      const meetingService = require('../services/meeting.service');
+      const found = await voiceRoomAccess.findMeetingForRoom(roomId);
+      if (found) {
+        const mid = String(found._id);
+        const isHost = String(found.hostId) === String(userId);
+        if (!voiceRoomAccess.userInMeeting(found, userId)) {
+          await meetingService.addParticipant(mid, userId, {
+            authorizationHeader: authHeader,
+          });
+        }
+        voiceRoomAccess.rememberLobbyBootstrap(roomId, userId);
+        return res.json({
+          success: true,
+          data: {
+            roomId,
+            meetingId: mid,
+            role: isHost ? 'host' : 'participant',
+            status: found.status || 'active',
+          },
+        });
+      }
+
+      const voiceRoomLobbyService = require('../services/voiceRoomLobby.service');
+      const voiceRoomJoinRequestService = require('../services/voiceRoomJoinRequest.service');
+      const { isFreePublicLobbyRoom } = require('../utils/voiceRoomKind');
+
+      if (isFreePublicLobbyRoom(roomId)) {
+        const lobby = await voiceRoomLobbyService.getLobby(roomId);
+        const myRequest = await voiceRoomJoinRequestService.getRequestForUser(roomId, userId);
+        const isHost = lobby ? String(lobby.hostUserId) === String(userId) : false;
+
+        if (lobby && lobby.joinPolicy === 'approval' && !isHost) {
+          const approved = myRequest?.status === 'approved';
+          if (approved) {
+            voiceRoomAccess.rememberLobbyBootstrap(roomId, userId);
+          }
+          return res.json({
+            success: true,
+            data: {
+              roomId,
+              role: 'guest',
+              status: approved ? 'active' : 'approval_required',
+              joinPolicy: 'approval',
+              joinRequestStatus: myRequest?.status || 'none',
+              hostUserId: String(lobby.hostUserId),
+            },
+          });
+        }
+
+        if (isHost) {
+          voiceRoomAccess.rememberLobbyBootstrap(roomId, userId);
+          return res.json({
+            success: true,
+            data: {
+              roomId,
+              role: 'host',
+              status: 'active',
+              joinPolicy: lobby?.joinPolicy || 'approval',
+              hostUserId: String(lobby.hostUserId),
+            },
+          });
+        }
+      }
+
+      voiceRoomAccess.rememberLobbyBootstrap(roomId, userId);
       res.json({
         success: true,
         data: {
@@ -344,7 +669,7 @@ class MeetingController {
       logger.error('Bootstrap room error:', error);
       res.status(400).json({
         success: false,
-        message: error.message,
+        message: safeErrorMessage(error, 'Không thể kết thúc cuộc họp'),
       });
     }
   }
@@ -361,7 +686,7 @@ class MeetingController {
       return res.json({ success: true, deletedCount: result.deletedCount });
     } catch (error) {
       logger.error('purgeOrganizationMeetings error:', error);
-      return res.status(500).json({ success: false, message: error.message });
+      return res.status(500).json({ success: false, message: safeErrorMessage(error, 'Không thể tải trạng thái phòng họp') });
     }
   }
 }

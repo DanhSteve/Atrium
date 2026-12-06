@@ -33,6 +33,27 @@ function isDoneListTitle(title) {
   return n === 'xong' || n.endsWith(' xong') || n.startsWith('done');
 }
 
+function isDoneList(list) {
+  const key = String(list?.statusKey || '').trim().toLowerCase();
+  return key === 'done' || key === 'completed' || isDoneListTitle(list?.title);
+}
+
+function assertCanMoveCard(caps, { toDone = false } = {}) {
+  const permission = !caps.canMoveCards
+    ? 'task:change_status'
+    : toDone && !caps.canMoveToDone
+      ? 'task:drag_to_done'
+      : '';
+  if (permission) {
+    throw Object.assign(new Error(`Không có quyền chuyển thẻ (${permission})`), {
+      statusCode: 403,
+      errorCode: permission === 'task:drag_to_done'
+        ? 'TASK_DRAG_TO_DONE_FORBIDDEN'
+        : 'TASK_CHANGE_STATUS_FORBIDDEN',
+    });
+  }
+}
+
 function isReadyForQaListTitle(title) {
   const normalized = normalizeListTitle(title);
   if (!normalized) return false;
@@ -106,6 +127,8 @@ module.exports = {
   READY_FOR_QA_TITLES,
   normalizeListTitle,
   isDoneListTitle,
+  isDoneList,
+  assertCanMoveCard,
   isReadyForQaListTitle,
   isReadyForQaList,
   buildBoardCapabilities,

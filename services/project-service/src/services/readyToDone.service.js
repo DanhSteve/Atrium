@@ -4,9 +4,9 @@ const Task = require('../models/Task');
 const TaskBoard = require('../models/TaskBoard');
 const TaskBoardList = require('../models/TaskBoardList');
 const { assertUserProjectPermission } = require('./projectAccess.service');
+const { evaluateReadyToDone, readyToDoneNotReady } = require('../utils/work/evaluateReadyToDone');
+const { isDoneList, assertCanMoveCard } = require('./boardCapabilities');
 const { assertProjectWritable } = require('../utils/project/projectCloseGate');
-const { evaluateReadyToDone } = require('../utils/work/evaluateReadyToDone');
-const { isDoneListTitle } = require('./boardCapabilities');
 const boardService = require('./taskBoard.service');
 const { appendFieldChanges } = require('./workHistory.service');
 
@@ -23,13 +23,6 @@ function badRequest(message) {
 function notFound(message) {
   const err = new Error(message);
   err.statusCode = 404;
-  return err;
-}
-
-function conflict(message, errorCode = 'READY_TO_DONE_NOT_READY') {
-  const err = new Error(message);
-  err.statusCode = 409;
-  err.errorCode = errorCode;
   return err;
 }
 
@@ -54,10 +47,10 @@ async function loadOpenBugsForTestCases(projectId, testCases) {
 
   const listIds = [...new Set(bugs.map((b) => String(b.listId || '')).filter(Boolean))];
   const lists = listIds.length
-    ? await TaskBoardList.find({ _id: { $in: listIds } }).select('_id title').lean()
+    ? await TaskBoardList.find({ _id: { $in: listIds } }).select('_id title statusKey').lean()
     : [];
   const doneListIds = new Set(
-    lists.filter((l) => isDoneListTitle(l.title)).map((l) => String(l._id))
+    lists.filter(isDoneList).map((l) => String(l._id))
   );
 
   // Retest Pass → bug no longer blocks Confirm Done (even if still on To Do).
@@ -95,10 +88,7 @@ async function evaluateForWorkItem(projectId, workItemId) {
     .lean();
   if (task?.listId) {
     const list = await TaskBoardList.findById(task.listId).select('title statusKey').lean();
-    const statusKey = String(list?.statusKey || task.status || '')
-      .trim()
-      .toLowerCase();
-    if (statusKey === 'done' || statusKey === 'completed' || isDoneListTitle(list?.title)) {
+    if (isDoneList(list || { statusKey: task.status })) {
       return {
         ...evaluation,
         ready: false,
@@ -183,10 +173,7 @@ async function listReadyToDoneMap({ userId, projectId }) {
         continue;
       }
       const list = listById.get(String(task.listId || ''));
-      const statusKey = String(list?.statusKey || task.status || '')
-        .trim()
-        .toLowerCase();
-      if (statusKey === 'done' || statusKey === 'completed' || isDoneListTitle(list?.title)) {
+      if (isDoneList(list || { statusKey: task.status })) {
         out[wid] = {
           ...out[wid],
           ready: false,
@@ -201,43 +188,32 @@ async function listReadyToDoneMap({ userId, projectId }) {
 
 async function findDoneListId(boardId) {
   const lists = await TaskBoardList.find({ boardId, isArchived: false }).sort({ order: 1 }).lean();
-  const done = lists.find((l) => isDoneListTitle(l.title));
+  const done = lists.find(isDoneList);
   return done?._id || null;
 }
 
 async function confirmReadyToDone({ userId, projectId, taskId }) {
-  const resolved = await assertUserProjectPermission({
-    userId,
-    projectId,
-    permission: 'task:drag_to_done',
-    message: 'Không có quyền xác nhận Done (task:drag_to_done)',
-  });
-  assertProjectWritable(resolved.project);
   if (!validOid(taskId)) throw badRequest('taskId không hợp lệ');
+  const resolved = await assertUserProjectPermission({ userId, projectId, permission: 'project:view' });
+  assertProjectWritable(resolved.project);
 
   const task = await Task.findOne({ _id: taskId, projectId, isActive: true });
   if (!task) throw notFound('Task không tồn tại');
 
-  const evaluation = await evaluateForWorkItem(projectId, taskId);
-  if (!evaluation.ready) {
-    throw conflict(
-      `Chưa sẵn sàng Done (${evaluation.reason || 'not_ready'})`,
-      'READY_TO_DONE_NOT_READY'
-    );
-  }
-
-  let boardId = task.boardId;
-  if (!boardId) {
-    const board = await TaskBoard.findOne({ projectId, isActive: true }).sort({ createdAt: 1 }).lean();
-    boardId = board?._id;
-  }
-  if (!boardId) throw badRequest('Task chưa gắn board');
+  const board = await TaskBoard.findOne({ _id: task.boardId, projectId, isActive: true }).lean();
+  if (!board) throw badRequest('Task chưa gắn board');
+  const boardId = board._id;
+  assertCanMoveCard(await boardService.resolveBoardCapabilities(userId, board), { toDone: true });
 
   const doneListId = await findDoneListId(boardId);
   if (!doneListId) throw badRequest('Board không có cột Done');
 
-  if (String(task.listId) === String(doneListId)) {
+  const evaluation = await evaluateForWorkItem(projectId, taskId);
+  if (String(task.listId) === String(doneListId) || evaluation.reason === 'already_done') {
     return { card: task.toObject(), evaluation, alreadyDone: true };
+  }
+  if (!evaluation.ready) {
+    throw readyToDoneNotReady(evaluation);
   }
 
   const moved = await boardService.moveCard({
@@ -246,6 +222,7 @@ async function confirmReadyToDone({ userId, projectId, taskId }) {
     toListId: String(doneListId),
     index: 0,
   });
+  if (moved.approvalPending) return { card: moved, evaluation, alreadyDone: false };
 
   try {
     if (task.readyToDoneNotifiedAt) {

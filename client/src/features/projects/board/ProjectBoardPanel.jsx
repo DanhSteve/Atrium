@@ -464,6 +464,7 @@ export default function TaskBoardWorkspacePanel({
   hubSprintCard = null,
   /** Optimistic patch cards trên boardDetail (parent state). */
   onBoardCardsPatch = null,
+  qaResultsVersion = 0,
 }) {
   const { t, locale } = useAppStrings();
   const [optimisticLists, setOptimisticLists] = useState([]);
@@ -485,16 +486,17 @@ export default function TaskBoardWorkspacePanel({
       boards.find((b) => String(b._id) === String(selectedBoardId))?.projectId ||
       ''
   ).trim();
-  const canConfirmReadyToDone = Boolean(
+  const canDragCards = Boolean(boardCapabilities?.canMoveCards);
+  const canConfirmReadyToDone = canDragCards && Boolean(
     boardCapabilities?.canMoveToDone ||
       (Array.isArray(boardCapabilities?.permissions) &&
         boardCapabilities.permissions.includes('task:drag_to_done'))
   );
-  const canDragCards = Boolean(boardCapabilities?.canMoveCards);
   const canDragLists = Boolean(boardCapabilities?.canManageLists);
+  const showHubCards = Boolean(hubSprintCard);
 
   useEffect(() => {
-    if (!hubSprintCard || !hubProjectId) {
+    if (!showHubCards || !hubProjectId) {
       setReadyToDoneMap({});
       return undefined;
     }
@@ -513,7 +515,7 @@ export default function TaskBoardWorkspacePanel({
     return () => {
       cancelled = true;
     };
-  }, [hubSprintCard, hubProjectId, boardDetail?.cards]);
+  }, [showHubCards, hubProjectId, boardDetail?.cards, qaResultsVersion]);
 
   const onConfirmReadyToDone = useCallback(
     async (card) => {
@@ -536,7 +538,11 @@ export default function TaskBoardWorkspacePanel({
           delete next[cardId];
           return next;
         });
-        toast.success(t('workspace.phaseQaReadyToDoneSuccess'));
+        if (moved?.approvalPending) {
+          toast(t('taskBoard.approvalPendingToast'), { icon: '⏳' });
+        } else {
+          toast.success(t('workspace.phaseQaReadyToDoneSuccess'));
+        }
         onRefresh?.();
       } catch (err) {
         toast.error(
@@ -1084,29 +1090,12 @@ export default function TaskBoardWorkspacePanel({
 
       const targetList = listMap.find((l) => String(l._id) === String(listId));
       const originList = listMap.find((l) => String(l._id) === String(originListId));
-      const movingCard =
-        (cardItemsByList[originListId] || []).find((c) => String(c._id) === activeCardId) ||
-        (cardItemsByList[listId] || []).find((c) => String(c._id) === activeCardId);
-      const isBugCard = String(movingCard?.issueType || '')
-        .trim()
-        .toLowerCase() === 'bug';
-      // DEC D4 — chặn kéo Done nếu chưa ready (không áp dụng bug); Confirm Done HITL.
-      if (
-        !isBugCard &&
-        isWorkflowEndList(targetList) &&
-        !isWorkflowEndList(originList) &&
-        !readyToDoneMap[activeCardId]?.ready
-      ) {
-        toast.error(
-          'Chưa sẵn sàng Done — Pass hết TC rồi bấm Confirm Done (không kéo thẳng sang Done)'
-        );
-        setCardItemsByList(buildCardItemsByList(listMap));
-        releaseCardLayoutLock();
-        return;
-      }
-
       try {
-        await onMoveCard?.(activeCardId, listId, index, ownerTeamId);
+        const moved = await onMoveCard?.(activeCardId, listId, index, ownerTeamId);
+        if (moved?.approvalPending) {
+          setCardItemsByList(buildCardItemsByList(listMap));
+          return;
+        }
         setDetailCard((prev) =>
           prev && String(prev._id) === activeCardId
             ? {
@@ -1131,7 +1120,6 @@ export default function TaskBoardWorkspacePanel({
       onMoveCard,
       canTransitionLists,
       celebrateDoneArrival,
-      readyToDoneMap,
       t,
     ]
   );
@@ -2421,7 +2409,9 @@ export default function TaskBoardWorkspacePanel({
             keys.length === 1 && keys[0] === 'comments'
               ? undefined
               : await onUpdateCard?.(cardId, patch);
-          setDetailCard((prev) => (prev && String(prev._id) === String(cardId) ? { ...prev, ...patch } : prev));
+          setDetailCard((prev) =>
+            prev && String(prev._id) === String(cardId) ? { ...prev, ...patch, ...saved } : prev
+          );
           return saved;
         }}
       />

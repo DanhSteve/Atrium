@@ -262,6 +262,7 @@ export default function ProjectHubShell({
   }, [testCaseTarget]);
   const prevHubProjectIdRef = useRef('');
   const [membersEpoch, setMembersEpoch] = useState(0);
+  const [qaResultsVersion, setQaResultsVersion] = useState(0);
   const [apiActivity, setApiActivity] = useState(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState(false);
@@ -538,6 +539,7 @@ export default function ProjectHubShell({
     ? cloneElement(boardSlot, {
         sprintFilterId: sprintFilterId || undefined,
         defaultSprintId: sprintFilterId || undefined,
+        qaResultsVersion,
         hubSprintCard: {
           projectCode: resolvedBoard?.projectCode || '',
           projectId: String(projectId || ''),
@@ -1386,6 +1388,7 @@ export default function ProjectHubShell({
             boardCards={cards}
             boardLists={lists}
             onPatchBoardCards={onPatchBoardCards}
+            onQaResultsChanged={() => setQaResultsVersion((version) => version + 1)}
             deliveryPhase={overviewDeliveryPhase}
             suiteMode={testCasesSuiteMode}
             canCreate={Boolean(hubCaps.canCreateTask) && testCasesSuiteMode === 'board_qa'}

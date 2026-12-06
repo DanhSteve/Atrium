@@ -37,9 +37,15 @@ export function directChildCards(cards = [], parentId, parentWorkType = null) {
   return (Array.isArray(cards) ? cards : []).filter((c) => isDirectChildCard(c, pid, parentWorkType));
 }
 
+export function childWorkStatusBucket(card, list) {
+  const statusBucket = classifyListStatusBucket(card?.status);
+  // Older status updates could complete a card without moving its board column.
+  if (statusBucket === 'done') return 'done';
+  return classifyListStatusBucket(list || card?.status);
+}
+
 /**
  * Đếm work con và số con đã Done — dùng icon cây Backlog / List / Board.
- * Board column (list) is SoT — ignore stale card.status (parity Overview %).
  * @returns {{ total: number, done: number, incompleteTitles: string[] }}
  */
 export function childWorkStats(cards = [], parentId, lists = [], parentWorkType = null) {
@@ -49,10 +55,8 @@ export function childWorkStats(cards = [], parentId, lists = [], parentWorkType 
   let done = 0;
   const incompleteTitles = [];
   for (const card of children) {
-    const list = listById.get(String(card?.listId || card?.list || ''));
-    const bucket = list
-      ? classifyListStatusBucket(list)
-      : classifyListStatusBucket(card?.status);
+    const list = listById.get(entityRelId(card?.listId || card?.list));
+    const bucket = childWorkStatusBucket(card, list);
     if (bucket === 'done') done += 1;
     else {
       const title = String(card?.title || '').trim();

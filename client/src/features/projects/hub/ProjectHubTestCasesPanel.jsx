@@ -111,6 +111,7 @@ export default function ProjectHubTestCasesPanel({
   initialCardId = '',
   initialCardToken = 0,
   onPatchBoardCards = null,
+  onQaResultsChanged = null,
   deliveryPhase = '',
   /** 'board_qa' | 'output' — menu tách riêng; không gộp theo phase. */
   suiteMode: suiteModeProp = 'board_qa',
@@ -363,6 +364,7 @@ export default function ProjectHubTestCasesPanel({
         steps,
         expectedResult,
       });
+      onQaResultsChanged?.();
       const created = unwrapEntity(res);
       if (created) setItems((prev) => [created, ...prev]);
       else await loadList({ force: true });
@@ -389,6 +391,7 @@ export default function ProjectHubTestCasesPanel({
     setAttachingId(id);
     try {
       const res = await projectAPI.patchTestCase(pid, id, { workItemId: wid });
+      onQaResultsChanged?.();
       const updated = unwrapEntity(res);
       if (updated) {
         setItems((prev) => prev.map((row) => (rowId(row) === id ? { ...row, ...updated } : row)));
@@ -417,6 +420,7 @@ export default function ProjectHubTestCasesPanel({
         const id = rowId(row);
         if (!id) continue;
         const res = await projectAPI.patchTestCase(pid, id, { workItemId: wid });
+        onQaResultsChanged?.();
         const updated = unwrapEntity(res);
         if (updated) {
           ok += 1;
@@ -449,6 +453,7 @@ export default function ProjectHubTestCasesPanel({
     );
     try {
       const res = await projectAPI.executeTestCase(pid, id, { result });
+      onQaResultsChanged?.();
       const payload = unwrapPayload(res);
       const updated = unwrapEntity(res);
       if (updated) {
@@ -504,6 +509,7 @@ export default function ProjectHubTestCasesPanel({
     setBusyId(id);
     try {
       const res = await projectAPI.openBugFromTestCase(pid, id);
+      onQaResultsChanged?.();
       const raw = unwrapPayload(res);
       const updated = raw?.testCase || unwrapEntity(res);
       if (updated) {

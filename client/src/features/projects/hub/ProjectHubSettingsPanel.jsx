@@ -1361,6 +1361,7 @@ export default function ProjectHubSettingsPanel({
         fieldLabelCls={fieldLabelCls}
         inputCls={inputCls}
         canEdit={Boolean(canManageProjectRoles)}
+        onSaved={onSaved}
       />
     ),
     workflow: workflowBody,

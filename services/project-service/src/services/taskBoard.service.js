@@ -18,8 +18,15 @@ const {
 } = require('./taskWorkspaceScope');
 const { canAssignOwnerTeam, normalizeOwnerTeamId } = require('./ownerTeamId');
 const { emitTeamChannelProvisionIfNeeded } = require('../utils/project/projectTeamChannelProvision');
-const { isDoneListTitle, isReadyForQaListTitle, buildBoardCapabilities } = require('./boardCapabilities');
+const {
+  isDoneListTitle,
+  isDoneList,
+  isReadyForQaListTitle,
+  assertCanMoveCard,
+  buildBoardCapabilities,
+} = require('./boardCapabilities');
 const { assertProjectWritable } = require('../utils/project/projectCloseGate');
+const { readyToDoneNotReady } = require('../utils/work/evaluateReadyToDone');
 const { assertCanSetCardAssignee } = require('./goldenAssignPolicy');
 const {
   assertCanAssign,
@@ -92,24 +99,13 @@ function oidToStr(v) {
   return String(v);
 }
 
-function doneMoveDenied() {
-  const err = new Error('Chỉ QA/PM/TL mới được kéo thẻ sang cột Done');
-  err.statusCode = 403;
-  err.errorCode = 'PROJECT_ACCESS_DENIED';
-  return err;
-}
-
-function readyToDoneNotReady(evaluation) {
-  const reason = String(evaluation?.reason || 'not_ready');
-  const err = new Error(
-    reason === 'no_active_test_cases'
-      ? 'Chưa gắn test case — Pass hết TC rồi Confirm Done (không kéo Done)'
-      : `Chưa sẵn sàng Done (${reason}) — Pass hết TC và đóng bug, rồi Confirm Done`
-  );
-  err.statusCode = 409;
-  err.errorCode = 'READY_TO_DONE_NOT_READY';
-  err.details = evaluation || null;
-  return err;
+async function assertTaskReadyForDone(projectId, card) {
+  if (!projectId || String(card.issueType || '').trim().toLowerCase() === 'bug') return;
+  const { evaluateForWorkItem } = require('./readyToDone.service');
+  const evaluation = await evaluateForWorkItem(projectId, card._id);
+  if (!evaluation.ready && !(card.parentTaskId && evaluation.reason === 'no_active_test_cases')) {
+    throw readyToDoneNotReady(evaluation);
+  }
 }
 
 /**
@@ -1783,12 +1779,7 @@ async function movePlanningFeatureCard({ userId, cardId, toListId, position, ind
   }
 
   const caps = await resolveBoardCapabilities(userId, board);
-  if (!caps.canMoveCards) throw new Error('Không có quyền kéo thẻ trên board này');
-
-  const movingToDone = isDoneListTitle(list.title);
-  if (movingToDone && !caps.canMoveToDone) {
-    throw doneMoveDenied();
-  }
+  assertCanMoveCard(caps, { toDone: isDoneList(list) });
 
   const isAssignee = feature.assigneeId && String(feature.assigneeId) === String(userId);
   const canFreelyMove = Boolean(caps.canMoveCards || caps.canEditCards);
@@ -1874,8 +1865,6 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
   };
 
   const caps = await resolveBoardCapabilities(userId, board);
-  if (!caps.canMoveCards) throw new Error('Không có quyền kéo thẻ trên board này');
-
   const targetListId = toListId || card.listId;
   const list = await TaskBoardList.findOne({ _id: targetListId, boardId: board._id, isArchived: false }).lean();
   if (!list) throw new Error('List đích không hợp lệ');
@@ -1883,24 +1872,14 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
   const listStatusKey = String(list.statusKey || '')
     .trim()
     .toLowerCase();
-  const movingToDone =
-    isDoneListTitle(list.title) || listStatusKey === 'done' || listStatusKey === 'completed';
-  if (movingToDone && !caps.canMoveToDone) {
-    throw doneMoveDenied();
-  }
+  const movingToDone = isDoneList(list);
+  assertCanMoveCard(caps, { toDone: movingToDone });
+  const fromList = card.listId
+    ? await TaskBoardList.findById(card.listId).lean()
+    : null;
 
-  // DEC D4 — gate drag Done nếu !ready (story/task); bug vẫn kéo Done theo role.
-  if (movingToDone && board.projectId) {
-    const issueType = String(card.issueType || '')
-      .trim()
-      .toLowerCase();
-    if (issueType !== 'bug') {
-      const { evaluateForWorkItem } = require('./readyToDone.service');
-      const evaluation = await evaluateForWorkItem(board.projectId, cardId);
-      if (!evaluation?.ready) {
-        throw readyToDoneNotReady(evaluation);
-      }
-    }
+  if (movingToDone && !isDoneList(fromList) && board.projectId) {
+    await assertTaskReadyForDone(board.projectId, card);
   }
 
   const isAssignee = card.assigneeId && String(card.assigneeId) === String(userId);
@@ -1918,9 +1897,6 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     loadBoardWorkflowLean,
   } = require('./workflow.service');
 
-  const fromList = card.listId
-    ? await TaskBoardList.findById(card.listId).lean()
-    : null;
   const fromStatusKey =
     resolveListStatusKey(fromList) || String(card.status || '').trim() || 'todo';
   const toStatusKey = resolveListStatusKey(list);
@@ -2376,12 +2352,34 @@ async function updateCard({
     next.issueType = require('../utils/project/projectIssueTypePerms').normalizeIssueType(issueType);
   }
   if (status !== undefined) {
-    const st = String(status || '').trim();
-    const { assertCanTransition } = require('./workflow.service');
+    const requestedStatus = String(status || '').trim();
+    const toDone = isDoneList({ statusKey: requestedStatus });
+    const { assertCanTransition, resolveListStatusKey } = require('./workflow.service');
+    let st = requestedStatus;
+    let targetList = null;
+    let currentList = null;
+    if (toDone || isDoneLikeStatus(card.status)) {
+      const lists = await TaskBoardList.find({ boardId: board._id, isArchived: false })
+        .sort({ order: 1 })
+        .lean();
+      currentList = lists.find((list) => String(list._id) === String(card.listId));
+      const matchesStatus = toDone
+        ? isDoneList
+        : (list) => resolveListStatusKey(list) === requestedStatus;
+      targetList = matchesStatus(currentList)
+        ? currentList
+        : lists.find(matchesStatus);
+      if (toDone && !isDoneList(currentList)) {
+        assertCanMoveCard(caps, { toDone: true });
+        await assertTaskReadyForDone(board.projectId, card);
+      }
+      if (targetList && board.workflowId) st = resolveListStatusKey(targetList) || st;
+    }
     // caps đã có permissions từ resolveBoardCapabilities (TTL cache share với ensureBoardEditAccess)
     const actorPermissions = Array.isArray(caps.permissions) ? caps.permissions : [];
     const isElevated = Boolean(caps.canManageBoard);
-    const transition = await assertCanTransition(board, card.status, st, {
+    const fromStatus = resolveListStatusKey(currentList) || card.status;
+    const transition = await assertCanTransition(board, fromStatus, st, {
       card: { ...card.toObject(), ...next },
       actorPermissions,
       isElevated,
@@ -2393,15 +2391,15 @@ async function updateCard({
     }
 
     const approvalService = require('./approval.service');
-    if (approvalService.isApprovalSystemV2Enabled() && String(card.status) !== st) {
+    if (approvalService.isApprovalSystemV2Enabled() && String(fromStatus) !== st) {
       const gate = await approvalService.maybeStartTaskApproval({
         userId,
         board,
         card,
-        fromStatus: String(card.status || ''),
+        fromStatus: String(fromStatus || ''),
         toStatus: st,
         transition: transition.transition || null,
-        targetListId: null,
+        targetListId: targetList?._id || null,
       });
       if (gate.blocked) {
         // Không apply status đích — chỉ awaiting_approval
@@ -2416,10 +2414,19 @@ async function updateCard({
       }
     }
 
+    if (targetList && String(targetList._id) !== String(card.listId)) {
+      const lastCard = await Task.findOne({
+        boardId: board._id,
+        listId: targetList._id,
+        isActive: true,
+      }).sort({ position: -1 }).select('position').lean();
+      next.listId = targetList._id;
+      next.position = computeCardInsertPosition(lastCard ? [lastCard] : [], 1);
+    }
     next.status = st;
-    if (st === 'done') {
-      next.completedAt = new Date();
-    } else if (card.status === 'done') {
+    if (toDone) {
+      next.completedAt = card.completedAt || new Date();
+    } else if (isDoneLikeStatus(card.status)) {
       next.completedAt = null;
     }
     const cyclePatch = maybeFirstInProgressPatch(card, st);

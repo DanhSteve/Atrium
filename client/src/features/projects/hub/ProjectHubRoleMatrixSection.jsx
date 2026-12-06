@@ -23,6 +23,7 @@ export default function ProjectHubRoleMatrixSection({
   muted,
   fieldLabelCls,
   inputCls,
+  onSaved,
   /** project:roles — false = chỉ xem (Admin catalog vẫn ở /app/admin/rbac/project-roles). */
   canEdit = true,
 }) {
@@ -153,6 +154,7 @@ export default function ProjectHubRoleMatrixSection({
           String(r._id || r.id) === roleId ? { ...r, ...saved, permissions: savedPerms } : r
         )
       );
+      onSaved?.();
       toast.success(t('common.saveSuccess'));
     } catch (err) {
       toast.error(resolveApiErrorMessage(err, { t, fallback: t('common.saveFail') }));
@@ -173,6 +175,7 @@ export default function ProjectHubRoleMatrixSection({
       setSelectedPerms(new Set(savedPerms));
       await queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.roleCatalog(pid) });
       await load();
+      onSaved?.();
       toast.success(t('workspace.projectHubRoleMatrixResetOk'));
     } catch (err) {
       toast.error(resolveApiErrorMessage(err, { t, fallback: t('common.saveFail') }));

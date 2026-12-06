@@ -1379,8 +1379,10 @@ export function classifyListStatusBucket(listOrStatus) {
     typeof listOrStatus === 'string'
       ? listOrStatus
       : listOrStatus?.statusKey || listOrStatus?.title || ''
-  ).toLowerCase();
-  if (s.includes('done') || s.includes('complete')) return 'done';
+  ).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (s.includes('done') || s.includes('complete') || s === 'hoan thanh' || s === 'xong') {
+    return 'done';
+  }
   if (s.includes('progress') || s.includes('doing') || s.includes('review')) return 'progress';
   return 'todo';
 }

@@ -18,6 +18,19 @@ function normalizeResult(value) {
     .toLowerCase();
 }
 
+function readyToDoneNotReady(evaluation) {
+  const messages = {
+    no_active_test_cases: 'Task chưa có test case đang hoạt động.',
+    not_all_passed: `Test case đã Pass ${evaluation.passCount}/${evaluation.totalActive}.`,
+    open_bugs: `Còn ${evaluation.openBugCount} bug đang mở.`,
+    auto_test_case_pending: 'Test case tự động chưa tạo xong. Kiểm tra trạng thái tạo TC trên thẻ.',
+  };
+  return Object.assign(
+    new Error(messages[evaluation.reason] || 'Task chưa sẵn sàng chuyển sang Done.'),
+    { statusCode: 409, errorCode: 'READY_TO_DONE_NOT_READY', details: evaluation }
+  );
+}
+
 function evaluateReadyToDone({ testCases = [], openBugs = [] } = {}) {
   const active = (Array.isArray(testCases) ? testCases : []).filter(isActiveTestCase);
   const totalActive = active.length;
@@ -63,4 +76,5 @@ function evaluateReadyToDone({ testCases = [], openBugs = [] } = {}) {
 module.exports = {
   evaluateReadyToDone,
   isActiveTestCase,
+  readyToDoneNotReady,
 };

@@ -5,7 +5,7 @@ import UserAvatar from '../../../components/Shared/UserAvatar';
 import { taskAPI, unwrapTaskApiPayload } from '../../../services/api/taskAPI';
 import { resolveApiErrorMessage } from '../../../utils/resolveApiErrorMessage';
 import ProjectHubIssueTypeBadge from './ProjectHubIssueTypeBadge';
-import { cardsUnderParent, directChildCards } from './projectHubBacklogStats';
+import { cardsUnderParent, childWorkStatusBucket, directChildCards } from './projectHubBacklogStats';
 import {
   childWorkProgressBarClass,
   childWorkProgressPct,
@@ -163,8 +163,8 @@ function WorkLine({
   onChangeStatus,
   onOpenChild,
 }) {
-  const list = listById.get(String(card?.listId || card?.list || ''));
-  const bucket = classifyListStatusBucket(card?.status || list);
+  const list = listById.get(relId(card?.listId || card?.list));
+  const bucket = childWorkStatusBucket(card, list);
   const isDone = bucket === 'done';
   const cardId = relId(card._id || card.id);
   const assignee = cardAssignee(card);
@@ -302,8 +302,8 @@ export default function ProjectHubChildWorkSection({
   const stats = useMemo(() => {
     let done = 0;
     for (const card of l3Children) {
-      const list = listById.get(String(card?.listId || card?.list || ''));
-      if (classifyListStatusBucket(card?.status || list) === 'done') done += 1;
+      const list = listById.get(relId(card?.listId || card?.list));
+      if (childWorkStatusBucket(card, list) === 'done') done += 1;
     }
     return { total: l3Children.length, done };
   }, [l3Children, listById]);
@@ -379,10 +379,15 @@ export default function ProjectHubChildWorkSection({
         const prev = Array.isArray(cards) ? cards : [];
         return prev.map((c) =>
           relId(c._id || c.id) === cardId
-            ? { ...c, ...(moved && typeof moved === 'object' ? moved : {}), listId: nextList }
+            ? {
+                ...c,
+                ...(moved && typeof moved === 'object' ? moved : {}),
+                listId: moved?.approvalPending ? c.listId : moved?.listId || nextList,
+              }
             : c
         );
       });
+      if (moved?.approvalPending) toast(t('taskBoard.approvalPendingToast'), { icon: '⏳' });
       await onRefresh?.();
     } catch (err) {
       toast.error(resolveApiErrorMessage(err, { t, fallback: t('workspace.projectHubPlanCreateFail') }));

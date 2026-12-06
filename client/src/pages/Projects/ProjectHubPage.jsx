@@ -511,7 +511,7 @@ export default function ProjectHubPage({
           });
           return { ...prev, cards };
         });
-        return;
+        return moved;
       }
       patchBoardDetailCache((prev) => {
         if (!prev?.cards) return prev;
@@ -533,6 +533,7 @@ export default function ProjectHubPage({
       } else if (moveCache.overviewInvalidate && projectId) {
         queryClient.invalidateQueries({ queryKey: queryKeys.projectHub.overview(projectId) });
       }
+      return moved;
     } catch (err) {
       toast.error(resolveApiErrorMessage(err, t('taskBoard.moveCardFail')));
       throw err;

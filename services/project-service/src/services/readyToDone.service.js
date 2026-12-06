@@ -194,7 +194,12 @@ async function findDoneListId(boardId) {
 
 async function confirmReadyToDone({ userId, projectId, taskId }) {
   if (!validOid(taskId)) throw badRequest('taskId không hợp lệ');
-  const resolved = await assertUserProjectPermission({ userId, projectId, permission: 'project:view' });
+  const resolved = await assertUserProjectPermission({
+    userId,
+    projectId,
+    permission: 'project:view',
+    fresh: true,
+  });
   assertProjectWritable(resolved.project);
 
   const task = await Task.findOne({ _id: taskId, projectId, isActive: true });
@@ -203,7 +208,8 @@ async function confirmReadyToDone({ userId, projectId, taskId }) {
   const board = await TaskBoard.findOne({ _id: task.boardId, projectId, isActive: true }).lean();
   if (!board) throw badRequest('Task chưa gắn board');
   const boardId = board._id;
-  assertCanMoveCard(await boardService.resolveBoardCapabilities(userId, board), { toDone: true });
+  const caps = resolved.rbac ? resolved.capabilities : await boardService.resolveBoardCapabilities(userId, board);
+  assertCanMoveCard(caps, { toDone: true });
 
   const doneListId = await findDoneListId(boardId);
   if (!doneListId) throw badRequest('Board không có cột Done');

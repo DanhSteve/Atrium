@@ -1,6 +1,7 @@
 const mongoose = require('../db');
 const Project = require('../models/Project');
 const ProjectMembership = require('../models/ProjectMembership');
+const ProjectRole = require('../models/ProjectRole');
 const TaskBoard = require('../models/TaskBoard');
 const { fetchTaskWorkspaceScope } = require('./taskWorkspaceScope');
 const { fetchProjectVisibilityContext } = require('../clients/orgVisibility.client');
@@ -81,7 +82,7 @@ async function loadMembershipRolesForUserUncached(projectId, userId) {
         let: { rid: '$projectRoleId' },
         pipeline: [
           { $match: { $expr: { $eq: ['$_id', '$$rid'] } } },
-          { $project: { key: 1, permissions: 1, canAssign: 1, projectId: 1 } },
+          { $project: { key: 1, permissions: 1, canAssign: 1, projectId: 1, organizationId: 1 } },
         ],
         as: 'roleDocs',
       },
@@ -118,6 +119,7 @@ async function loadMembershipRolesForUser(projectId, userId) {
  *   project?: object|null,
  *   visibilityCtx?: object|null,
  *   membershipBundle?: { memberships?: object[], roles?: object[] }|null,
+ *   fresh?: boolean,
  * }} [opts]
  *   `project` / `visibilityCtx` / `membershipBundle` — optional reuse from getProject hot path
  *   (skip re-fetch / S2S / duplicate membership+roles queries).
@@ -129,6 +131,7 @@ async function resolveUserProjectPermissionsUncached({
   project: projectHint = null,
   visibilityCtx: visibilityCtxHint = null,
   membershipBundle: membershipBundleHint = null,
+  fresh = false,
 } = {}) {
   const uid = String(userId || '').trim();
   let project = null;
@@ -160,6 +163,7 @@ async function resolveUserProjectPermissionsUncached({
   const isCreator = String(project.createdBy || '') === uid;
 
   const hasMembershipHint =
+    !fresh &&
     membershipBundleHint &&
     typeof membershipBundleHint === 'object' &&
     Array.isArray(membershipBundleHint.memberships) &&
@@ -170,7 +174,9 @@ async function resolveUserProjectPermissionsUncached({
     resolveStoredPlatformAdmin(uid),
     hasMembershipHint
       ? Promise.resolve(membershipBundleHint)
-      : loadMembershipRolesForUser(project._id, uid),
+      : fresh
+        ? loadMembershipRolesForUserUncached(project._id, uid)
+        : loadMembershipRolesForUser(project._id, uid),
   ]);
 
   if (isSystemAdmin) {
@@ -214,6 +220,10 @@ async function resolveUserProjectPermissionsUncached({
   }
 
   let { memberships, roles } = membershipBundle;
+  const belongsToProjectScope = (role) =>
+    String(role.organizationId) === String(project.organizationId) &&
+    (isOrgTemplateRoleDoc(role) || String(role.projectId) === String(project._id));
+  roles = roles.filter(belongsToProjectScope);
   let hasMembership = memberships.length > 0;
   const orgScopedRoleCount = roles.filter(isOrgTemplateRoleDoc).length;
   const hasEmptyRolePermissions = roles.some(
@@ -234,17 +244,21 @@ async function resolveUserProjectPermissionsUncached({
         err?.message || err
       );
     }
-    const refreshed = await loadMembershipRolesForUser(project._id, uid);
+    const refreshed = await loadMembershipRolesForUserUncached(project._id, uid);
     memberships = refreshed.memberships;
-    roles = refreshed.roles;
+    roles = refreshed.roles.filter(belongsToProjectScope);
     hasMembership = memberships.length > 0;
-    const stillOrgScoped = roles.filter(isOrgTemplateRoleDoc).length;
-    if (stillOrgScoped > 0) {
-      logger.warn(
-        '[projectAccess] membership still resolves org-template roles project=%s user=%s count=%s',
-        String(project._id),
-        uid,
-        stillOrgScoped
+    const orgRoleKeys = roles.filter(isOrgTemplateRoleDoc).map((role) => role.key);
+    if (orgRoleKeys.length) {
+      // A legacy membership may still reference the organization template.
+      const projectRoles = await ProjectRole.find({
+        organizationId: project.organizationId,
+        projectId: project._id,
+        key: { $in: orgRoleKeys },
+      }).select('key permissions canAssign projectId').lean();
+      const byKey = new Map(projectRoles.map((role) => [role.key, role]));
+      roles = roles.map((role) =>
+        isOrgTemplateRoleDoc(role) ? byKey.get(role.key) || role : role
       );
     }
   }
@@ -311,12 +325,12 @@ async function resolveUserProjectPermissionsUncached({
  */
 async function resolveUserProjectPermissions(opts = {}) {
   const key = resolvePermissionsCacheKey(opts);
-  if (!key) return resolveUserProjectPermissionsUncached(opts);
+  if (!key || opts.fresh) return resolveUserProjectPermissionsUncached(opts);
   return resolveCache.getOrLoad(key, () => resolveUserProjectPermissionsUncached(opts));
 }
 
-async function assertUserProjectPermission({ userId, projectId, boardId, permission, message }) {
-  const resolved = await resolveUserProjectPermissions({ userId, projectId, boardId });
+async function assertUserProjectPermission({ userId, projectId, boardId, permission, message, fresh }) {
+  const resolved = await resolveUserProjectPermissions({ userId, projectId, boardId, fresh });
   assertPermission(resolved.permissions, permission, message);
   return resolved;
 }

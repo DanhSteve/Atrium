@@ -413,7 +413,7 @@ async function userCanAdminBoard(userId, board) {
  * Capability matrix cho FE + policy BE (P0).
  * elevated = creator | org owner/admin | canCreateTask (PM/TL/head).
  */
-async function resolveBoardCapabilities(userId, board) {
+async function resolveBoardCapabilities(userId, board, { fresh = false, includeRoleKeys = false } = {}) {
   if (!userId || !board) {
     return buildBoardCapabilities({});
   }
@@ -425,11 +425,19 @@ async function resolveBoardCapabilities(userId, board) {
         userId,
         projectId: board.projectId,
         boardId: board._id,
+        fresh,
       });
       if (resolved?.capabilities) {
+        if (includeRoleKeys) {
+          return {
+            ...resolved.capabilities,
+            actorProjectRoleKeys: (resolved.roles || []).map((role) => String(role.key)),
+          };
+        }
         return resolved.capabilities;
       }
-    } catch {
+    } catch (err) {
+      if (fresh) throw err;
       return buildBoardCapabilities({});
     }
     return buildBoardCapabilities({});
@@ -1778,8 +1786,9 @@ async function movePlanningFeatureCard({ userId, cardId, toListId, position, ind
     throw new Error('List đích không hợp lệ');
   }
 
-  const caps = await resolveBoardCapabilities(userId, board);
-  assertCanMoveCard(caps, { toDone: isDoneList(list) });
+  const toDone = isDoneList(list);
+  const caps = await resolveBoardCapabilities(userId, board, { fresh: toDone });
+  assertCanMoveCard(caps, { toDone });
 
   const isAssignee = feature.assigneeId && String(feature.assigneeId) === String(userId);
   const canFreelyMove = Boolean(caps.canMoveCards || caps.canEditCards);
@@ -1864,7 +1873,6 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     completedAt: card.completedAt,
   };
 
-  const caps = await resolveBoardCapabilities(userId, board);
   const targetListId = toListId || card.listId;
   const list = await TaskBoardList.findOne({ _id: targetListId, boardId: board._id, isArchived: false }).lean();
   if (!list) throw new Error('List đích không hợp lệ');
@@ -1873,6 +1881,7 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     .trim()
     .toLowerCase();
   const movingToDone = isDoneList(list);
+  const caps = await resolveBoardCapabilities(userId, board, { fresh: movingToDone, includeRoleKeys: true });
   assertCanMoveCard(caps, { toDone: movingToDone });
   const fromList = card.listId
     ? await TaskBoardList.findById(card.listId).lean()
@@ -1900,6 +1909,12 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
   const fromStatusKey =
     resolveListStatusKey(fromList) || String(card.status || '').trim() || 'todo';
   const toStatusKey = resolveListStatusKey(list);
+  const transitionOptions = {
+    card: card.toObject(),
+    actorPermissions: caps.permissions || [],
+    actorProjectRoleKeys: caps.actorProjectRoleKeys || [],
+    isElevated: Boolean(caps.canManageBoard),
+  };
 
   // Phase 4: khi board có workflow + cột có statusKey → enforce transition đầy đủ
   if (
@@ -1908,33 +1923,7 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     toStatusKey &&
     fromStatusKey !== toStatusKey
   ) {
-    const actorPermissions = Array.isArray(caps.permissions) ? caps.permissions : [];
-    let actorProjectRoleKeys = [];
-    const isElevated = Boolean(caps.canManageBoard);
-    try {
-      const ProjectMembership = require('../models/ProjectMembership');
-      const ProjectRole = require('../models/ProjectRole');
-      const mems = await ProjectMembership.find({
-        projectId: board.projectId,
-        userId,
-      })
-        .select('projectRoleId')
-        .lean();
-      const roleIds = mems.map((m) => m.projectRoleId).filter(Boolean);
-      if (roleIds.length) {
-        const roles = await ProjectRole.find({ _id: { $in: roleIds } }).select('key').lean();
-        actorProjectRoleKeys = roles.map((r) => String(r.key));
-      }
-    } catch {
-      /* optional enrich */
-    }
-
-    const transition = await assertCanTransition(board, fromStatusKey, toStatusKey, {
-      card: card.toObject ? card.toObject() : card,
-      actorPermissions,
-      actorProjectRoleKeys,
-      isElevated,
-    });
+    const transition = await assertCanTransition(board, fromStatusKey, toStatusKey, transitionOptions);
     if (!transition.ok) {
       const err = new Error(transition.message || 'Không chuyển được status');
       err.statusCode = transition.statusCode || 400;
@@ -2064,16 +2053,17 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     const cyclePatch = maybeFirstInProgressPatch(card, toStatusKey, { category: cat });
     if (cyclePatch) Object.assign(card, cyclePatch);
   } else if (movingToDone) {
-    const transition = await assertCanTransition(board, card.status, 'done', {
-      card: card.toObject ? card.toObject() : card,
-    });
-    if (!transition.ok) throw new Error(transition.message || 'Không chuyển được sang Done');
-    card.status = 'done';
+    const targetStatus = board.workflowId && toStatusKey ? toStatusKey : 'done';
+    const transition = await assertCanTransition(board, fromStatusKey, targetStatus, transitionOptions);
+    if (!transition.ok) {
+      const err = new Error(transition.message || 'Không chuyển được sang Done');
+      err.statusCode = transition.statusCode || 400;
+      throw err;
+    }
+    card.status = targetStatus;
     card.completedAt = card.completedAt || new Date();
   } else if (card.status === 'done') {
-    const transition = await assertCanTransition(board, 'done', 'todo', {
-      card: card.toObject ? card.toObject() : card,
-    });
+    const transition = await assertCanTransition(board, 'done', 'todo', transitionOptions);
     if (!transition.ok) throw new Error(transition.message || 'Không chuyển được khỏi Done');
     card.status = 'todo';
     card.completedAt = null;
@@ -2239,7 +2229,11 @@ async function updateCard({
   if (!card || !card.boardId) throw new Error('Card không tồn tại');
   const board = await ensureBoardEditAccess(card.boardId, userId);
   if (!board) throw new Error('Không có quyền sửa card này');
-  const caps = await resolveBoardCapabilities(userId, board);
+  const toDone = isDoneList({ statusKey: status });
+  const caps = await resolveBoardCapabilities(userId, board, {
+    fresh: toDone,
+    includeRoleKeys: status !== undefined,
+  });
   const { isProjectRbacEnabled, hasPermission } = require('../utils/project/projectPermissionMatrix');
 
   const next = {};
@@ -2353,7 +2347,6 @@ async function updateCard({
   }
   if (status !== undefined) {
     const requestedStatus = String(status || '').trim();
-    const toDone = isDoneList({ statusKey: requestedStatus });
     const { assertCanTransition, resolveListStatusKey } = require('./workflow.service');
     let st = requestedStatus;
     let targetList = null;
@@ -2382,6 +2375,7 @@ async function updateCard({
     const transition = await assertCanTransition(board, fromStatus, st, {
       card: { ...card.toObject(), ...next },
       actorPermissions,
+      actorProjectRoleKeys: caps.actorProjectRoleKeys || [],
       isElevated,
     });
     if (!transition.ok) {

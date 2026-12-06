@@ -23,13 +23,13 @@ function createTtlCoalesceCache({ ttlMs = 15_000 } = {}) {
     const promise = Promise.resolve()
       .then(() => loader())
       .then((value) => {
-        if (ttl > 0) {
+        if (ttl > 0 && pending.get(k) === promise) {
           entries.set(k, { value, expiresAt: Date.now() + ttl });
         }
         return value;
       })
       .finally(() => {
-        pending.delete(k);
+        if (pending.get(k) === promise) pending.delete(k);
       });
 
     pending.set(k, promise);
@@ -41,17 +41,23 @@ function createTtlCoalesceCache({ ttlMs = 15_000 } = {}) {
     pending.clear();
   }
 
-  /** Drop entries whose key matches predicate (sync; does not cancel in-flight). */
+  /** In-flight callers can finish, but their results cannot repopulate invalidated keys. */
   function invalidateWhere(predicate) {
     if (typeof predicate !== 'function') return;
     for (const k of [...entries.keys()]) {
       if (predicate(k)) entries.delete(k);
     }
+    for (const k of [...pending.keys()]) {
+      if (predicate(k)) pending.delete(k);
+    }
   }
 
   function deleteKey(key) {
     const k = String(key || '');
-    if (k) entries.delete(k);
+    if (k) {
+      entries.delete(k);
+      pending.delete(k);
+    }
   }
 
   function setTtlMs(nextTtlMs) {

@@ -3,6 +3,8 @@
  * canCreateTask (org scope) ≈ PM / TL / head / owner / admin.
  */
 
+const { isProjectRbacEnabled } = require('../utils/project/projectPermissionMatrix');
+
 const DONE_LIST_TITLES = new Set([
   'xong',
   'done',
@@ -36,6 +38,30 @@ function isDoneListTitle(title) {
 function isDoneList(list) {
   const key = String(list?.statusKey || '').trim().toLowerCase();
   return key === 'done' || key === 'completed' || isDoneListTitle(list?.title);
+}
+
+function assertProjectRbacForDone() {
+  if (!isProjectRbacEnabled()) {
+    throw Object.assign(new Error('Cần bật phân quyền dự án để chuyển thẻ sang Done.'), {
+      statusCode: 409,
+      errorCode: 'TASK_DONE_PROJECT_RBAC_DISABLED',
+    });
+  }
+}
+
+function assertBoardProjectForDone(board, project) {
+  const hasMatchingProject = project === undefined || (
+    project &&
+    project.isActive !== false &&
+    String(project._id) === String(board?.projectId) &&
+    String(project.organizationId) === String(board?.organizationId)
+  );
+  if (!board?.projectId || !hasMatchingProject) {
+    throw Object.assign(new Error('Board cần được liên kết với dự án đang hoạt động trong cùng tổ chức để chuyển thẻ sang Done.'), {
+      statusCode: 409,
+      errorCode: 'TASK_DONE_BOARD_PROJECT_INVALID',
+    });
+  }
 }
 
 function assertCanMoveCard(caps, { toDone = false } = {}) {
@@ -128,6 +154,8 @@ module.exports = {
   normalizeListTitle,
   isDoneListTitle,
   isDoneList,
+  assertProjectRbacForDone,
+  assertBoardProjectForDone,
   assertCanMoveCard,
   isReadyForQaListTitle,
   isReadyForQaList,

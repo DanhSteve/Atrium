@@ -5,7 +5,12 @@ const TaskBoard = require('../models/TaskBoard');
 const TaskBoardList = require('../models/TaskBoardList');
 const { assertUserProjectPermission } = require('./projectAccess.service');
 const { evaluateReadyToDone, readyToDoneNotReady } = require('../utils/work/evaluateReadyToDone');
-const { isDoneList, assertCanMoveCard } = require('./boardCapabilities');
+const {
+  isDoneList,
+  assertProjectRbacForDone,
+  assertBoardProjectForDone,
+  assertCanMoveCard,
+} = require('./boardCapabilities');
 const { assertProjectWritable } = require('../utils/project/projectCloseGate');
 const boardService = require('./taskBoard.service');
 const { appendFieldChanges } = require('./workHistory.service');
@@ -194,6 +199,7 @@ async function findDoneListId(boardId) {
 
 async function confirmReadyToDone({ userId, projectId, taskId }) {
   if (!validOid(taskId)) throw badRequest('taskId không hợp lệ');
+  assertProjectRbacForDone();
   const resolved = await assertUserProjectPermission({
     userId,
     projectId,
@@ -205,11 +211,12 @@ async function confirmReadyToDone({ userId, projectId, taskId }) {
   const task = await Task.findOne({ _id: taskId, projectId, isActive: true });
   if (!task) throw notFound('Task không tồn tại');
 
-  const board = await TaskBoard.findOne({ _id: task.boardId, projectId, isActive: true }).lean();
-  if (!board) throw badRequest('Task chưa gắn board');
+  const board = task.boardId
+    ? await TaskBoard.findOne({ _id: task.boardId, isActive: true }).lean()
+    : null;
+  assertBoardProjectForDone(board, resolved.project);
   const boardId = board._id;
-  const caps = resolved.rbac ? resolved.capabilities : await boardService.resolveBoardCapabilities(userId, board);
-  assertCanMoveCard(caps, { toDone: true });
+  assertCanMoveCard(resolved.capabilities, { toDone: true });
 
   const doneListId = await findDoneListId(boardId);
   if (!doneListId) throw badRequest('Board không có cột Done');

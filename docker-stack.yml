@@ -342,6 +342,7 @@ services:
       - .env
       - ./services/project-service/.env
     environment:
+      - PROJECT_RBAC_V2=1
       - RABBITMQ_URL=${RABBITMQ_URL}
       - CHAT_SERVICE_URL=${CHAT_SERVICE_URL}
       - CHAT_INTERNAL_TOKEN=${CHAT_INTERNAL_TOKEN}

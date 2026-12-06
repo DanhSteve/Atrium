@@ -22,6 +22,8 @@ const {
   isDoneListTitle,
   isDoneList,
   isReadyForQaListTitle,
+  assertProjectRbacForDone,
+  assertBoardProjectForDone,
   assertCanMoveCard,
   buildBoardCapabilities,
 } = require('./boardCapabilities');
@@ -413,9 +415,13 @@ async function userCanAdminBoard(userId, board) {
  * Capability matrix cho FE + policy BE (P0).
  * elevated = creator | org owner/admin | canCreateTask (PM/TL/head).
  */
-async function resolveBoardCapabilities(userId, board, { fresh = false, includeRoleKeys = false } = {}) {
+async function resolveBoardCapabilities(userId, board, { toDone = false, includeRoleKeys = false } = {}) {
   if (!userId || !board) {
     return buildBoardCapabilities({});
+  }
+  if (toDone) {
+    assertBoardProjectForDone(board);
+    assertProjectRbacForDone();
   }
   const { isProjectRbacEnabled } = require('../utils/project/projectPermissionMatrix');
   if (isProjectRbacEnabled() && board.projectId) {
@@ -425,8 +431,9 @@ async function resolveBoardCapabilities(userId, board, { fresh = false, includeR
         userId,
         projectId: board.projectId,
         boardId: board._id,
-        fresh,
+        fresh: toDone,
       });
+      if (toDone) assertBoardProjectForDone(board, resolved?.project ?? null);
       if (resolved?.capabilities) {
         if (includeRoleKeys) {
           return {
@@ -437,7 +444,7 @@ async function resolveBoardCapabilities(userId, board, { fresh = false, includeR
         return resolved.capabilities;
       }
     } catch (err) {
-      if (fresh) throw err;
+      if (toDone) throw err;
       return buildBoardCapabilities({});
     }
     return buildBoardCapabilities({});
@@ -1787,7 +1794,7 @@ async function movePlanningFeatureCard({ userId, cardId, toListId, position, ind
   }
 
   const toDone = isDoneList(list);
-  const caps = await resolveBoardCapabilities(userId, board, { fresh: toDone });
+  const caps = await resolveBoardCapabilities(userId, board, { toDone });
   assertCanMoveCard(caps, { toDone });
 
   const isAssignee = feature.assigneeId && String(feature.assigneeId) === String(userId);
@@ -1881,7 +1888,7 @@ async function moveTaskCard({ userId, card, cardId, toListId, position, index, o
     .trim()
     .toLowerCase();
   const movingToDone = isDoneList(list);
-  const caps = await resolveBoardCapabilities(userId, board, { fresh: movingToDone, includeRoleKeys: true });
+  const caps = await resolveBoardCapabilities(userId, board, { toDone: movingToDone, includeRoleKeys: true });
   assertCanMoveCard(caps, { toDone: movingToDone });
   const fromList = card.listId
     ? await TaskBoardList.findById(card.listId).lean()
@@ -2230,8 +2237,7 @@ async function updateCard({
   const board = await ensureBoardEditAccess(card.boardId, userId);
   if (!board) throw new Error('Không có quyền sửa card này');
   const toDone = isDoneList({ statusKey: status });
-  const caps = await resolveBoardCapabilities(userId, board, {
-    fresh: toDone,
+  let caps = await resolveBoardCapabilities(userId, board, {
     includeRoleKeys: status !== undefined,
   });
   const { isProjectRbacEnabled, hasPermission } = require('../utils/project/projectPermissionMatrix');
@@ -2363,6 +2369,7 @@ async function updateCard({
         ? currentList
         : lists.find(matchesStatus);
       if (toDone && !isDoneList(currentList)) {
+        caps = await resolveBoardCapabilities(userId, board, { toDone: true, includeRoleKeys: true });
         assertCanMoveCard(caps, { toDone: true });
         await assertTaskReadyForDone(board.projectId, card);
       }

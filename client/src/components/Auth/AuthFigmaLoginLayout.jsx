@@ -25,12 +25,22 @@ function AuthFigmaLoginLayout({
   if (showcaseAside) {
     return (
       <div
-        className={`${FIGMA_LOGIN_ROOT} items-center justify-center px-4 py-10 ${
+        className={`${FIGMA_LOGIN_ROOT} relative isolate items-center justify-center px-4 py-10 ${
           showNight
             ? 'auth-visual-night bg-[#070712]'
             : 'bg-gradient-to-br from-[#d8ecee] via-[#c5dfe3] to-[#b7d4da]'
         }`}
       >
+        <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden" aria-hidden="true">
+          <div
+            className="absolute -inset-[20%] motion-safe:animate-login-background-drift"
+            style={{
+              background: showNight
+                ? 'radial-gradient(ellipse at 32% 36%, #164e6370, transparent 48%), radial-gradient(ellipse at 68% 66%, #4338ca50, transparent 48%)'
+                : 'radial-gradient(ellipse at 32% 36%, #f8fffecc, transparent 48%), radial-gradient(ellipse at 68% 66%, #66b3bf90, transparent 48%)',
+            }}
+          />
+        </div>
         <div
           className={`flex w-full max-w-4xl min-h-[34rem] overflow-hidden rounded-[28px] ${
             showNight

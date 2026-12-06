@@ -186,6 +186,8 @@ export default {
         scaleIn: 'vh-scale-in var(--vh-motion-slow) var(--vh-motion-ease-out) forwards',
         fadeIn: 'vh-fade-in-fast var(--vh-motion-base) var(--vh-motion-ease-out) forwards',
         'ambient-shift': 'vh-ambient-shift 28s ease-in-out infinite',
+        'login-background-drift': 'login-background-drift 12s ease-in-out infinite alternate',
+        'login-sky-drift': 'login-sky-drift 7s ease-in-out infinite alternate',
         'login-star-twinkle': 'login-star-twinkle 2.4s ease-in-out infinite',
       },
       keyframes: {
@@ -193,6 +195,14 @@ export default {
           '0%': { backgroundPosition: '0% 40%' },
           '50%': { backgroundPosition: '100% 60%' },
           '100%': { backgroundPosition: '0% 40%' },
+        },
+        'login-background-drift': {
+          from: { transform: 'translate3d(-10%, -7%, 0)' },
+          to: { transform: 'translate3d(10%, 7%, 0)' },
+        },
+        'login-sky-drift': {
+          from: { transform: 'translate3d(0, 0, 0)' },
+          to: { transform: 'translate3d(12px, -8px, 0)' },
         },
         'login-star-twinkle': {
           '0%, 100%': { opacity: '0.35' },

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, Eye, EyeOff, X } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import AuthPageLayout from '../../components/Auth/AuthPageLayout';
 import AuthMarketingAside from '../../components/Auth/AuthMarketingAside';
 import { AuthFigmaLoginMobileLogo } from '../../components/Auth/AuthFigmaLoginLayout';
@@ -49,7 +49,6 @@ function LoginPage() {
     ? 'text-slate-200 hover:bg-slate-800/80 hover:text-white'
     : 'text-slate-600 hover:bg-slate-200/80 hover:text-slate-900';
   const btnPrimary = authPrimaryButtonClass(visualNight);
-  const closeColor = visualNight ? 'text-slate-100' : 'text-slate-700';
   const titleColor = visualNight ? 'text-white' : 'text-slate-900';
   const labelColor = visualNight ? 'text-slate-100' : 'text-slate-800';
   const hintColor = visualNight ? 'text-slate-300' : 'text-slate-600';
@@ -157,18 +156,9 @@ function LoginPage() {
       <FetchBar active={loading} />
 
       <MotionFadeIn
-        className={`relative z-20 w-full max-w-[22rem] pointer-events-auto ${closeColor}`}
+        className="relative z-20 w-full max-w-[22rem] pointer-events-auto"
         data-testid="login-motion-root"
       >
-        <Link
-          to="/"
-          className="absolute -right-1 -top-1 z-[5] flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border-none bg-transparent text-inherit transition-[opacity,background] duration-150 ease-in-out hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-600"
-          aria-label={t('authLayout.home')}
-          title={t('authLayout.home')}
-        >
-          <X className="h-5 w-5" strokeWidth={2} aria-hidden />
-        </Link>
-
         <MotionStagger className="space-y-0">
           <AuthFigmaLoginMobileLogo />
 

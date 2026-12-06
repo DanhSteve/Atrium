@@ -49,7 +49,7 @@ function LoginAsideLandscape({ night = false }) {
         ))}
       </div>
 
-      <div className="absolute inset-0 z-10">
+      <div className="absolute inset-0 z-10 motion-safe:animate-login-sky-drift">
         <div
           className={`absolute left-[14%] top-[11%] h-[3.75rem] w-[3.75rem] rounded-full transition-[opacity,transform] duration-700 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
             night

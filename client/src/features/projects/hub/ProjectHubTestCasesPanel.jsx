@@ -120,6 +120,7 @@ export default function ProjectHubTestCasesPanel({
   const suiteMode = resolveTestCaseSuiteMode(suiteModeProp, deliveryPhase);
   const isOutputMode = suiteMode === 'output';
   const [items, setItems] = useState([]);
+  const [hasLoadedItems, setHasLoadedItems] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [title, setTitle] = useState('');
@@ -242,6 +243,7 @@ export default function ProjectHubTestCasesPanel({
       const res = await projectAPI.listTestCases(pid);
       if (seq !== loadSeqRef.current) return;
       setItems(unwrapList(res));
+      setHasLoadedItems(true);
     } catch {
       if (seq !== loadSeqRef.current) return;
       setItems([]);
@@ -254,6 +256,7 @@ export default function ProjectHubTestCasesPanel({
   useEffect(() => {
     loadSeqRef.current += 1;
     setItems([]);
+    setHasLoadedItems(false);
   }, [projectId]);
 
   useEffect(() => {
@@ -262,16 +265,16 @@ export default function ProjectHubTestCasesPanel({
     return undefined;
   }, [listActive, projectId, loadList]);
 
-  /** Default create form open only when catalog empty (plan: collapsed when TCs exist). */
+  /** Auto-open only after a successful load confirms the catalog is empty. */
   useEffect(() => {
-    if (loading) return;
+    if (!hasLoadedItems || loading || loadError) return;
     if (initialCardId) return;
     if (!canCreate) {
       setCreateOpen(false);
       return;
     }
     setCreateOpen(items.length === 0);
-  }, [loading, canCreate, items.length]);
+  }, [hasLoadedItems, loading, loadError, initialCardId, canCreate, items.length]);
 
   const queueSource = useMemo(() => {
     if (focusCardId) return partition.linked;

@@ -818,63 +818,24 @@ export function buildBacklogTree({
     });
 
     const rootVisible = rootInContainer && (rootMatches || childRows.length > 0);
-    if (rootVisible) {
+    if (rootVisible && rootNode.workType !== 'epic') {
       addRoot(rootIssue, childRows);
       continue;
     }
 
-    // Feature/story không thuộc container này vẫn nhường task/subtask đã gán sprint.
+    // Epic chỉ dùng để dựng cây. Các hàng con đủ điều kiện vẫn hiển thị trong container.
     for (const row of childRows) {
       addRoot(row.issue, row.children || []);
     }
   }
 
-  if (roots.length) return { roots: groupBacklogRootsUnderEpics(roots, tree) };
+  if (roots.length) return { roots };
 
   // Cards visited through band roots already use the inherited sprint.
   const fallbackCards = (Array.isArray(cards) ? cards : []).filter(
     (card) => !cardIdsInBandTrees.has(entityRelId(card?._id || card?.id))
   );
-  const fallbackRows = flatRowsForContainer(fallbackCards, sprintId, knownSprintIds);
-  return { roots: groupBacklogRootsUnderEpics(fallbackRows, tree) };
-}
-
-/** Epic là hàng cha của story trong sprint / product backlog. Story không epic giữ nguyên. */
-function groupBacklogRootsUnderEpics(roots, listTree) {
-  const rows = Array.isArray(roots) ? roots : [];
-  if (!rows.length) return rows;
-
-  const byEpic = new Map();
-  const loose = [];
-  for (const row of rows) {
-    const epicId = entityRelId(row?.issue?.epicId);
-    if (!epicId) {
-      loose.push(row);
-      continue;
-    }
-    if (!byEpic.has(epicId)) byEpic.set(epicId, []);
-    byEpic.get(epicId).push(row);
-  }
-  if (!byEpic.size) return rows;
-
-  const grouped = [];
-  const used = new Set();
-  for (const node of listTree || []) {
-    if (String(node?.workType || '').toLowerCase() !== 'epic') continue;
-    const epicId = entityRelId(node.raw?._id || node.raw?.id);
-    const children = byEpic.get(epicId);
-    if (!epicId || !children?.length) continue;
-    used.add(epicId);
-    grouped.push({
-      issue: { ...enrichIssueForBacklogRow(node), kind: 'planning' },
-      children,
-    });
-  }
-  for (const [epicId, children] of byEpic) {
-    if (used.has(epicId)) continue;
-    loose.push(...children);
-  }
-  return [...grouped, ...loose];
+  return { roots: flatRowsForContainer(fallbackCards, sprintId, knownSprintIds) };
 }
 
 function collectDescendantIds(node, out = new Set()) {

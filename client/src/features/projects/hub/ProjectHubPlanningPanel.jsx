@@ -192,7 +192,6 @@ export default function ProjectHubPlanningPanel({
   });
   const allowedCreateTypes = useMemo(() => {
     const menu = visibleCreateMenuTypes(workTypeConfig, {
-      epic: canCreateEpic,
       feature: Boolean(canUpdateBacklog || canCreateEpic),
       story: canCreateStory,
       task: canCreateTask,
@@ -656,11 +655,10 @@ export default function ProjectHubPlanningPanel({
 
   const createIssue = async (issueType, text, sprintId = null) => {
     const typeId = String(issueType || '').toLowerCase();
-    if (!text || busy) return;
+    if (!text || busy || typeId === 'epic') return;
 
     if (isPlanningCreateType(typeId)) {
-      const allowed = typeId === 'epic' ? canCreateEpic : Boolean(canUpdateBacklog || canCreateEpic);
-      if (!allowed) return;
+      if (!canUpdateBacklog && !canCreateEpic) return;
       setBusy(true);
       try {
         const res = await projectAPI.createPlanningItem(projectId, {
@@ -901,20 +899,18 @@ export default function ProjectHubPlanningPanel({
   };
 
   const createPlanningItem = async () => {
-    const typeToCreate = view === 'releases' ? itemType : 'epic';
-    const allowed = typeToCreate === 'epic' ? canCreateEpic : canUpdateBacklog;
-    if (!allowed || !title.trim() || busy) return;
+    if (!canUpdateBacklog || !title.trim() || busy) return;
     const nextTitle = title.trim();
     setBusy(true);
     try {
       const res = await projectAPI.createPlanningItem(projectId, {
-        type: typeToCreate,
+        type: itemType,
         title: nextTitle,
       });
       const created = unwrapPlanningEntity(res);
       setTitle('');
       toast.success(t('workspace.projectHubPlanCreated'));
-      if (created) patchPlanning((prev) => [...prev, { ...created, type: typeToCreate, title: nextTitle }]);
+      if (created) patchPlanning((prev) => [...prev, { ...created, type: itemType, title: nextTitle }]);
       else reload();
     } catch (err) {
       toast.error(

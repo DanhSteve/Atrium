@@ -6,7 +6,7 @@ const { Annotation, StateGraph, START, END } = require('@langchain/langgraph');
 const { isLlmEnabled } = require('../../runtime/ollamaGenerate');
 const { invokeHowSemanticLlm } = require('../../engines/howSemanticLlm');
 const { sliceByOutputBudget, clampOutputTokens } = require('../../runtime/modelOutputBudget');
-const { buildQualitySemantic } = require('./qualityContext');
+const { buildQualitySemantic, sliceQualitySources } = require('./qualityContext');
 const { readQualityLlmCases } = require('./qualityPropose');
 
 /** Several executable cases per FR; slice the completion budget accordingly. */
@@ -157,15 +157,7 @@ function allocateTcId(preferred, usedIds) {
   return id;
 }
 
-function useCasesForFrSlice(useCases, frSlice) {
-  const all = Array.isArray(useCases) ? useCases : [];
-  if (!frSlice) return all.slice(0, 8);
-  const ids = new Set(frSlice.map((row) => row.id));
-  const linked = all.filter((uc) => (uc.relatedFrIds || []).some((id) => ids.has(id)));
-  return (linked.length ? linked : all).slice(0, 8);
-}
-
-async function proposeQuality({ semantic, facts, env, generateJsonFn }) {
+async function proposeQuality({ semantic, env, generateJsonFn }) {
   if (!semantic) return { ok: false, skipped: true, meta: { fallbackReason: 'missing_SEMANTIC' } };
   if (!isLlmEnabled(env)) return { ok: false, skipped: true, meta: { fallbackReason: 'LLM_off' } };
   const system = `Bạn là chuyên gia QA/Test Design. Chỉ trả về JSON hợp lệ.
@@ -173,7 +165,7 @@ async function proposeQuality({ semantic, facts, env, generateJsonFn }) {
 Chuyển các nguồn trong SEMANTIC thành Test Case thực thi được. Một FR có thể cần nhiều Test Case. Không tóm tắt yêu cầu thành một tiêu đề.
 
 QUY TẮC:
-1. Chỉ dùng nguồn có trong SEMANTIC. Mọi sourceRefs.id phải nằm trong ALLOW và giữ nguyên ID.
+1. Chỉ dùng nguồn có trong SEMANTIC. Với sourceRefs, lấy type theo nhóm trong sources và giữ nguyên id của bản ghi trong nhóm đó. Environments và definitions chỉ bổ sung ngữ cảnh.
 2. Mỗi Test Case xác minh một mục tiêu độc lập và phải có ít nhất một sourceRefs hợp lệ (FR, UC, NFR, BR hoặc API). Không ép mọi case phải có UC.
 3. Với FR/UC, chỉ sinh positive, negative, boundary hoặc exception khi nguồn có căn cứ (luồng chính, luồng thay thế, luồng ngoại lệ, AC, BR). Không ép đủ mọi loại cho mọi FR.
 4. Với NFR, chỉ sinh kịch bản đo khi nguồn có ngưỡng hoặc cách quan sát. Thiếu tải thử, cửa sổ đo hoặc cách thu số liệu thì status = "needs_confirmation" và ghi missingInformation. Không bịa ngưỡng.
@@ -182,13 +174,12 @@ QUY TẮC:
 7. Không bịa quy tắc, thông báo lỗi, mã lỗi, hành vi DB/API, môi trường hay giá trị dữ liệu chưa có trong nguồn. Giá trị chưa đủ căn cứ: dùng mô tả căn cứ từ đặc tả, đặt status = "needs_confirmation", không dùng placeholder dạng <...>.
 8. Không trùng mục tiêu và điều kiện. Một case có thể trỏ nhiều nguồn khi cùng một hành vi.
 9. Không đưa chiến lược kiểm thử hay open question vào testCases. Không đủ căn cứ thì trả {"testCases":[]}.
-10. priority thiếu căn cứ thì dùng medium. status của case là "proposed" hoặc "needs_confirmation", không phải kết quả chạy test.
+10. Có thể bỏ priority khi mặc định medium. Chỉ trả status và missingInformation khi cần xác nhận (status = "needs_confirmation").
 
 SCHEMA:
 {
   "testCases": [
     {
-      "id": "TC-001",
       "title": "...",
       "objective": "...",
       "testLevel": "integration",
@@ -197,17 +188,16 @@ SCHEMA:
       "priority": "medium",
       "preconditions": ["..."],
       "testData": [{"field": "...", "value": "..."}],
-      "steps": [{"stepNo": 1, "action": "...", "expectedResult": "..."}],
-      "sourceRefs": [{"type": "FR", "id": "FR-1"}],
-      "status": "proposed",
-      "missingInformation": ""
+      "steps": [{"action": "...", "expectedResult": "..."}],
+      "sourceRefs": [{"type": "FR", "id": "FR-1"}]
     }
   ]
 }
 
 Ngôn ngữ mô tả: tiếng Việt. Giữ nguyên tên riêng và ID nguồn.`;
-  const frs = Array.isArray(semantic.business?.frs) ? semantic.business.frs : [];
-  const frSlices = frs.length ? sliceByOutputBudget(frs, QUALITY_TOKENS_PER_FR, env) : [null];
+  const frs = semantic.sources.FR;
+  const frSlices = frs.length ? sliceByOutputBudget(frs, QUALITY_TOKENS_PER_FR, env) : [[]];
+  const slices = sliceQualitySources(semantic, frSlices);
   const testCases = [];
   let llmCalls = 0;
   let model = null;
@@ -216,64 +206,24 @@ Ngôn ngữ mô tả: tiếng Việt. Giữ nguyên tên riêng và ID nguồn.`
   const callTimeout = resolveQualityLlmTimeoutMs(env);
   const budget = qualitySliceBudgetMs(env);
   const startedAt = Date.now();
-  const slots = new Array(frSlices.length);
+  const slots = new Array(slices.length);
   await mapPool(
-    frSlices.map((frSlice, index) => ({ frSlice, index })),
+    slices.map((slice, index) => ({ slice, index })),
     resolveQualitySliceConcurrency(env),
-    async ({ frSlice, index }) => {
+    async ({ slice, index }) => {
       if (!canStartQualitySlice(startedAt, callTimeout, budget)) {
         slicesSkipped += 1;
         slots[index] = { ok: false, skipped: true, meta: { fallbackReason: 'slice_budget' } };
         return;
       }
-      const sliceSemantic = {
-        ...semantic,
-        business: {
-          ...semantic.business,
-          frs: frSlice || semantic.business?.frs || [],
-          useCases: useCasesForFrSlice(semantic.business?.useCases, frSlice),
-        },
-        layer: semantic.layer
-          ? {
-              ...semantic.layer,
-              requiredData: {
-                ...semantic.layer.requiredData,
-                functionalRequirements: frSlice || semantic.layer.requiredData?.functionalRequirements || [],
-              },
-            }
-          : undefined,
-      };
-      const frIds = frSlice ? frSlice.map((row) => row.id) : [];
-      const allow = {
-        ucKeys: facts.allowLists?.ucKeys || [],
-        frIds: frIds.length ? frIds : facts.allowLists?.frIds || [],
-        nfrIds: facts.allowLists?.nfrIds || [],
-        brIds: facts.allowLists?.brIds || [],
-        apiIds: facts.allowLists?.apiIds || [],
-      };
-      const user = [
-        '<SEMANTIC>',
-        JSON.stringify(sliceSemantic),
-        '</SEMANTIC>',
-        '',
-        '<FACTS>',
-        JSON.stringify({ allowLists: allow }),
-        '</FACTS>',
-        '',
-        '<ALLOW>',
-        JSON.stringify(allow),
-        '</ALLOW>',
-        '',
-        'Sinh Test Case cho lát nguồn này. Mỗi mục tiêu kiểm thử là một case.',
-        'Chỉ trả JSON đúng schema System.',
-      ].join('\n');
+      const user = `<SEMANTIC>\n${JSON.stringify(slice)}\n</SEMANTIC>`;
       const llm = await invokeHowSemanticLlm({
         system,
         user,
         env,
         generateJsonFn,
         timeoutMs: callTimeout,
-        numPredict: clampOutputTokens(80 + Math.max(1, frIds.length) * QUALITY_TOKENS_PER_FR, env),
+        numPredict: clampOutputTokens(80 + Math.max(1, frSlices[index].length) * QUALITY_TOKENS_PER_FR, env),
       });
       slots[index] = llm;
     }
@@ -535,7 +485,6 @@ function buildQualitySecGraph() {
     return {
       proposed: await proposeQuality({
         semantic: s.semanticOut.semantic,
-        facts: s.facts,
         env: s.env,
         generateJsonFn: s.generateJsonFn,
       }),

@@ -6763,6 +6763,7 @@ export const pageStrings = {
       overdueListTitle: 'Việc trễ hạn',
       overdueListSub: 'Tối đa 8 thẻ trong phạm vi của bạn',
       overdueListDue: 'Hạn {date}',
+      overdueListOpenHint: 'Mở dự án',
       heroMeetingsWeek: 'Họp 7 ngày',
       heroMeetingsWeekShort: 'Họp',
       personaTitle: {
@@ -14645,6 +14646,7 @@ export const pageStrings = {
       overdueListTitle: 'Overdue work',
       overdueListSub: 'Up to 8 cards in your scope',
       overdueListDue: 'Due {date}',
+      overdueListOpenHint: 'Open project',
       heroMeetingsWeek: 'Meetings (7d)',
       heroMeetingsWeekShort: 'Meetings',
       personaTitle: {

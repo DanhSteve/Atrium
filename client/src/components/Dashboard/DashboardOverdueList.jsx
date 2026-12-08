@@ -30,7 +30,7 @@ export default function DashboardOverdueList({ items = [], onItemClick }) {
             ? formatDateForLocale(item.dueDate, locale, { month: 'short', day: 'numeric' })
             : '—';
           const scopeLabel = resolveOverdueScopeLabel(item);
-          const openHint = t('dashboard.boardHealthOpenHint');
+          const openHint = t('dashboard.overdueListOpenHint');
           return (
             <li key={item.id}>
               <button

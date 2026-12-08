@@ -1463,11 +1463,17 @@ function DashboardPage({
             ''
         ).trim();
         if (projectId) {
+          const project =
+            dashOrgProjects.find(
+              (row) => String(row?.projectId || row?._id || row?.id || '').trim() === projectId
+            ) || null;
+          const defaultBoardId = String(project?.defaultBoardId || '').trim();
           navigate(
             buildCollaborateProjectHubPath(projectId, {
               organizationId: oid,
               boardId,
-              tab: 'overview',
+              defaultBoardId,
+              tab: 'board',
             })
           );
           return;

@@ -13,6 +13,7 @@ import {
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useAppStrings } from '../../locales/appStrings';
 import { wizardUi } from '../../features/projects/wizard/projectWizardUi';
+import { takeChatIntakeFile } from '../../features/projects/wizard/chatIntakeHandoff';
 import { queryKeys } from '../../lib/queryKeys';
 import useTaskWorkspaceScope from '../../hooks/useTaskWorkspaceScope';
 
@@ -50,7 +51,15 @@ export default function CreateProjectWizardPage() {
   } = useTaskWorkspaceScope(organizationId);
 
   const briefId = String(params.get('briefId') || '').trim();
+  const intakeHandoffId = String(params.get('intakeHandoff') || '').trim();
   const projectsPickerPath = buildProjectsPickerPath();
+
+  /** One-shot consume of in-memory chat file (StrictMode-safe via ref). */
+  const chatIntakeRef = useRef(undefined);
+  if (chatIntakeRef.current === undefined) {
+    chatIntakeRef.current = intakeHandoffId ? takeChatIntakeFile(intakeHandoffId) : null;
+  }
+  const chatIntake = chatIntakeRef.current;
 
   const initialValues = useMemo(() => {
     const title = String(params.get('title') || '').trim();
@@ -58,15 +67,20 @@ export default function CreateProjectWizardPage() {
     const projectCode = String(params.get('projectCode') || '').trim();
     const analysisMode = String(params.get('analysisMode') || '').trim().toLowerCase();
     const mode = analysisMode === 'ai' || analysisMode === 'manual' ? analysisMode : '';
-    if (!title && !description && !projectCode && !mode) return null;
-    return {
-      title,
-      description,
-      projectCode,
-      body: description,
-      ...(mode ? { analysisMode: mode } : {}),
-    };
-  }, [params]);
+    const base = {};
+    if (title) base.title = title;
+    if (description) {
+      base.description = description;
+      base.body = description;
+    }
+    if (projectCode) base.projectCode = projectCode;
+    if (mode) base.analysisMode = mode;
+    if (chatIntake?.file) {
+      base.intakeFiles = { requirement: chatIntake.file };
+      base.intakeSource = 'chat';
+    }
+    return Object.keys(base).length ? base : null;
+  }, [params, chatIntake]);
 
   useEffect(() => {
     if (!organizationId || scopeLoading || canCreateProjectCapability) return;
@@ -98,6 +112,16 @@ export default function CreateProjectWizardPage() {
     );
   };
 
+  const goCustomerDocuments = ({ projectId, boardId, packId }) => {
+    navigate(
+      buildProjectsModulePath(projectId, 'customer-documents', {
+        boardId,
+        ...(packId ? { packId } : {}),
+      }),
+      { replace: true }
+    );
+  };
+
   const onCreated = async (result) => {
     if (result?._hitlIncomplete && !result?.projectId) {
       return;
@@ -112,6 +136,8 @@ export default function CreateProjectWizardPage() {
     if (projectId && result?.creatorHasProjectRole === false) {
       toast.error(t('nav.projectRoleRequired'));
       navigate(projectsPickerPath, { replace: true });
+    } else if (projectId && result?.openCustomerRequirements) {
+      goCustomerDocuments({ projectId, boardId, packId });
     } else if (projectId && analysisMode === 'ai') {
       goAiHitl({ projectId, boardId, packId });
     } else if (projectId) {
@@ -168,7 +194,7 @@ export default function CreateProjectWizardPage() {
       organizationId={organizationId}
       variant="collaborate"
       initialValues={initialValues}
-      resetKey={`${organizationId}-${briefId || 'x'}`}
+      resetKey={`${organizationId}-${briefId || 'x'}-${intakeHandoffId || 'nohand'}`}
       scopeLabel="ORG"
       backLabel={t('adminTasks.wizardBackToHub')}
       onCancel={onCancel}

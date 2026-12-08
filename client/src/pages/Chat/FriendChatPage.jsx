@@ -62,8 +62,14 @@ import { parseMessageListPage } from '../../lib/parseMessageListPage';
 import { STALE_TIME_FRIENDS_MS } from '../../lib/queryClient';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { useOrgMyProfile } from '../../hooks/queries/useOrgMyProfile';
+import useTaskWorkspaceScope from '../../hooks/useTaskWorkspaceScope';
 import { resolveMyDepartmentId } from '../../utils/companySpaceLevel';
 import { readSingleOrgModeFlag } from '../../utils/singleCompanyMode';
+import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
+import {
+  isExcelChatAttachment,
+  navigateCreateProjectFromChatFile,
+} from '../../features/projects/wizard/chatIntakeHandoff';
 import ConfirmDialog from '../../components/Shared/ConfirmDialog';
 import Modal from '../../components/Shared/Modal';
 import Toast from '../../components/Shared/Toast';
@@ -228,6 +234,24 @@ function FriendChatPage({ suiteLayout = false } = {}) {
   const directoryOrgId = String(
     company?.id || company?._id || activeWorkspace?._id || activeWorkspace?.id || lastOrganizationId || ''
   ).trim();
+  const { canCreateProjectCapability } = useTaskWorkspaceScope(directoryOrgId);
+  const canOpenCreateProjectWizard = Boolean(canCreateProjectCapability);
+  const handleCreateProjectFromChatFile = useCallback(
+    async (msg) => {
+      if (!canOpenCreateProjectWizard || !isExcelChatAttachment(msg)) return;
+      try {
+        await navigateCreateProjectFromChatFile({ message: msg, navigate });
+      } catch (err) {
+        toast.error(
+          resolveApiErrorMessage(err, {
+            t,
+            fallback: t('orgPanel.menuCreateProjectFileFail'),
+          })
+        );
+      }
+    },
+    [canOpenCreateProjectWizard, navigate, t]
+  );
   const showColleagueDirectory = Boolean(suiteLayout && directoryOrgId);
   const [searchParams] = useSearchParams();
   const departmentIdFromQuery = String(searchParams.get('departmentId') || '').trim();
@@ -2808,6 +2832,11 @@ function FriendChatPage({ suiteLayout = false } = {}) {
             }}
             onReply={() => moreMenu.message && setReplyingToMessage(moreMenu.message)}
             onForward={() => moreMenu.message && handleForwardRequest(moreMenu.message)}
+            onCreateProject={
+              canOpenCreateProjectWizard && isExcelChatAttachment(moreMenu.message)
+                ? () => handleCreateProjectFromChatFile(moreMenu.message)
+                : undefined
+            }
             onPinToggle={() => {
               const msg = moreMenu.message;
               if (!msg) return;

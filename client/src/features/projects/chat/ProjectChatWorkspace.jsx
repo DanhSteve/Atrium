@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Hash, Image as ImageIcon, Lock, Paperclip, Smile, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTheme } from '../../../context/ThemeContext';
 import { useAppStrings } from '../../../locales/appStrings';
+import useTaskWorkspaceScope from '../../../hooks/useTaskWorkspaceScope';
+import {
+  isExcelChatAttachment,
+  navigateCreateProjectFromChatFile,
+} from '../wizard/chatIntakeHandoff';
 import ProjectChatProjectsSidebar from '../../../components/Organization/ProjectChatProjectsSidebar';
 import UnifiedChatComposer from '../../../components/Chat/UnifiedChatComposer';
 import ComposerEmojiPicker from '../../../components/Chat/ComposerEmojiPicker';
@@ -49,7 +55,26 @@ export default function ProjectChatWorkspace({
 }) {
   const { t, locale } = useAppStrings();
   const { isDarkMode } = useTheme();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { canCreateProjectCapability } = useTaskWorkspaceScope(organizationId);
+  const canOpenCreateProjectWizard = Boolean(canCreateProjectCapability);
+  const handleCreateProjectFromChatFile = useCallback(
+    async (message) => {
+      if (!canOpenCreateProjectWizard || !isExcelChatAttachment(message)) return;
+      try {
+        await navigateCreateProjectFromChatFile({ message, navigate });
+      } catch (err) {
+        toast.error(
+          resolveApiErrorMessage(err, {
+            t,
+            fallback: t('orgPanel.menuCreateProjectFileFail'),
+          })
+        );
+      }
+    },
+    [canOpenCreateProjectWizard, navigate, t]
+  );
   const chat = useProjectOrgChat({
     organizationId,
     projectIdFilter,
@@ -627,6 +652,11 @@ export default function ProjectChatWorkspace({
                   onDelete={(mid) => setDeleteConfirmId(mid)}
                   onPollUpdated={applyPollUpdate}
                   onRecall={recallMessage}
+                  onCreateProject={
+                    canOpenCreateProjectWizard && isExcelChatAttachment(message)
+                      ? handleCreateProjectFromChatFile
+                      : undefined
+                  }
                 />
                 );
               })}

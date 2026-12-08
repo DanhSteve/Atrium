@@ -212,7 +212,10 @@ export const FIGMA_CHAT_FILTER_ROW =
   'flex shrink-0 gap-1 border-b border-border px-3 py-2.5 pb-2';
 
 export const FIGMA_CHAT_FILTER_CHIP =
-  'h-7 flex-1 rounded-[7px] border-none bg-transparent text-xs font-medium text-muted-foreground transition-[background-color,color,box-shadow,transform] duration-150 hover:-translate-y-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30';
+  'h-7 flex-1 rounded-[7px] border-none text-xs font-medium transition-[background-color,color,box-shadow,transform] duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30';
+
+/** Không gộp bg/text với trạng thái active — Tailwind lấy rule xuất hiện sau trong CSS, không phải thứ tự class. */
+export const FIGMA_CHAT_FILTER_CHIP_IDLE = 'bg-muted text-foreground hover:bg-border';
 
 export const FIGMA_CHAT_FILTER_CHIP_ACTIVE =
   'bg-primary font-semibold text-primary-foreground shadow-sm';
@@ -274,4 +277,9 @@ export const figmaChatSidebarTab = (active) =>
   [FIGMA_CHAT_SIDEBAR_TAB, active ? FIGMA_CHAT_SIDEBAR_TAB_ACTIVE : ''].join(' ').trim();
 
 export const figmaChatFilterChip = (active) =>
-  [FIGMA_CHAT_FILTER_CHIP, active ? FIGMA_CHAT_FILTER_CHIP_ACTIVE : ''].join(' ').trim();
+  [
+    FIGMA_CHAT_FILTER_CHIP,
+    active ? FIGMA_CHAT_FILTER_CHIP_ACTIVE : FIGMA_CHAT_FILTER_CHIP_IDLE,
+  ]
+    .join(' ')
+    .trim();

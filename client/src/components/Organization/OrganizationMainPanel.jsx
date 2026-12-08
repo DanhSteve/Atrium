@@ -81,6 +81,10 @@ import {
     unwrapTaskBoardDetailPayload
 } from '../../services/api/taskAPI';
 import { buildCollaborateProjectsNewPath } from '../../utils/suitePathUtils';
+import {
+  isExcelChatAttachment,
+  navigateCreateProjectFromChatFile,
+} from '../../features/projects/wizard/chatIntakeHandoff';
 import { collectMentionLabelsFromContacts } from '../../utils/tokenizeMessageMentions';
 import OrgMessageHoverActions from '../Chat/OrgMessageHoverActions';
 import OrganizationChatView from './OrganizationChatView';
@@ -1516,6 +1520,23 @@ const OrganizationMainPanel = ({
 
   const canCreateWorkspaceTask = Boolean(taskWorkspaceScope?.canCreateTask);
   const canOpenCreateProjectWizard = Boolean(canCreateProjectCapability);
+
+  const handleCreateProjectFromChatFile = useCallback(
+    async (message) => {
+      if (!canOpenCreateProjectWizard || !isExcelChatAttachment(message)) return;
+      try {
+        await navigateCreateProjectFromChatFile({ message, navigate });
+      } catch (err) {
+        toast.error(
+          resolveApiErrorMessage(err, {
+            t,
+            fallback: t('orgPanel.menuCreateProjectFileFail'),
+          })
+        );
+      }
+    },
+    [canOpenCreateProjectWizard, navigate, t]
+  );
 
   const openProjectSetupWizard = useCallback(
     (opts = {}) => {
@@ -3331,6 +3352,11 @@ const OrganizationMainPanel = ({
         }}
         onReply={() => moreMenu.message && onReplyToMessage?.(moreMenu.message)}
         onForward={() => moreMenu.message && onForwardMessage?.(moreMenu.message)}
+        onCreateProject={
+          canOpenCreateProjectWizard && isExcelChatAttachment(moreMenu.message)
+            ? () => handleCreateProjectFromChatFile(moreMenu.message)
+            : undefined
+        }
         onEdit={
           moreMenu.message && canEditOrgMessage(moreMenu.message)
             ? () => beginEditMessage(moreMenu.message)

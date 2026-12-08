@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Bot, Copy, Forward, ListChecks, Pencil, Pin, Reply, Trash2, Undo2 } from 'lucide-react';
+import { Bot, Copy, FolderKanban, Forward, ListChecks, Pencil, Pin, Reply, Trash2, Undo2 } from 'lucide-react';
 import { shellNavRailBackdrop } from '../../theme/shellTheme';
 import { useAppStrings } from '../../locales/appStrings';
 import { handlePickerListKeyDown } from '../adminUsers/pickerListKeyboard';
@@ -60,6 +60,8 @@ export default function ChannelMessageMoreMenu({
   createTaskDisabled = false,
   /** Hiển thị khi hover (đặc biệt khi disabled) */
   createTaskHoverTitle = '',
+  /** Tạo dự án từ file Excel đính kèm (chỉ truyền khi .xlsx + có quyền). */
+  onCreateProject,
   onPinToggle,
   pinLabel = '',
   /** Quyền canDelete của kênh — cho phép xóa tin người khác. */
@@ -151,6 +153,13 @@ export default function ChannelMessageMoreMenu({
             </span>
             <Bot className={ICON_CLASS} aria-hidden />
           </button>
+        )}
+        {typeof onCreateProject === 'function' && (
+          <MenuItem
+            label={t('orgPanel.menuCreateProject')}
+            Icon={FolderKanban}
+            onSelect={select(onCreateProject)}
+          />
         )}
         {isMine && typeof onEdit === 'function' && (
           <MenuItem label={t('orgPanel.menuEditMessage')} Icon={Pencil} onSelect={select(onEdit)} />

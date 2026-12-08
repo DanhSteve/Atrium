@@ -46,6 +46,7 @@ export default function ProjectChannelMessageRow({
   onDelete,
   onRecall,
   onPollUpdated,
+  onCreateProject,
 }) {
   const mid = String(message?._id || message?.id || '');
   const isMine = Boolean(currentUserId && senderIdFromMessage(message) === currentUserId);
@@ -223,6 +224,9 @@ export default function ProjectChannelMessageRow({
         }}
         onReply={() => onReply?.(message)}
         onForward={() => onForward?.(message)}
+        onCreateProject={
+          typeof onCreateProject === 'function' ? () => onCreateProject(message) : undefined
+        }
         onEdit={
           isMine && canEditOrgMessage(message) ? () => onBeginEdit?.(message) : undefined
         }

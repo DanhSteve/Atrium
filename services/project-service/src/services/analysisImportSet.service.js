@@ -9,12 +9,14 @@ const ArtifactTraceLink = require('../models/ArtifactTraceLink');
 const objectStorage = require('../utils/common/objectStorage');
 const {
   isProjectRbacEnabled,
+  matrixPermissionsFromRoleKeys,
 } = require('../utils/project/projectPermissionMatrix');
 const {
   assertUserProjectPermission,
   resolveUserProjectPermissions,
   hasPermission,
 } = require('./projectAccess.service');
+const { canAttachImportSetRaw } = require('../utils/analysis/importSetRawAttachPolicy');
 const { recordAudit } = require('./audit.service');
 const {
   assertCanAttachRaw,
@@ -498,6 +500,13 @@ async function listImportSets({ userId, projectId, status }) {
   return Promise.all(rows.map((r) => enrichSet(r)));
 }
 
+async function resolveHasDocumentUpload({ userId, projectId }) {
+  if (!isProjectRbacEnabled()) return true;
+  const resolved = await resolveUserProjectPermissions({ userId, projectId });
+  const rolePerms = matrixPermissionsFromRoleKeys(resolved.roles || []);
+  return hasPermission(rolePerms, 'analysis:document_upload');
+}
+
 async function attachRawDocument({
   userId,
   projectId,
@@ -507,11 +516,6 @@ async function attachRawDocument({
   sizeBytes,
 }) {
   const project = await assertProjectMemberAccess({ userId, projectId });
-  await assertAnalysisPerm({
-    userId,
-    projectId,
-    permission: 'analysis:document_upload',
-  });
 
   const buffer = Buffer.isBuffer(fileBuffer) ? fileBuffer : Buffer.from(fileBuffer || []);
   const {
@@ -547,6 +551,29 @@ async function attachRawDocument({
     organizationId: project.organizationId,
   });
   assertCanAttachRaw(draft);
+
+  const hasDocumentUpload = await resolveHasDocumentUpload({ userId, projectId });
+  const attachDecision = canAttachImportSetRaw({
+    userId,
+    createdBy: project.createdBy,
+    hasDocumentUpload,
+    hasRaw: Boolean(draft.rawDocumentId),
+  });
+  if (!attachDecision.allow) {
+    const err = new Error(
+      'Thiếu quyền analysis:document_upload — chỉ BA được tải Raw/Analysis'
+    );
+    err.statusCode = 403;
+    err.errorCode = 'PROJECT_PERMISSION_DENIED';
+    throw err;
+  }
+  if (attachDecision.reason === 'document_upload') {
+    await assertAnalysisPerm({
+      userId,
+      projectId,
+      permission: 'analysis:document_upload',
+    });
+  }
 
   const mime =
     String(mimeType || '').trim().slice(0, 120) ||

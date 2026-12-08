@@ -5,6 +5,7 @@ const PHASE_MESSAGE_KEYS = {
   creating_project: 'adminTasks.intakeSubmitCreatingProject',
   creating_pack: 'adminTasks.intakeSubmitCreatingPack',
   uploading: 'adminTasks.intakeSubmitUploading',
+  attaching_raw: 'adminTasks.intakeSubmitUploading',
   opening_workspace: 'adminTasks.intakeSubmitOpeningProject',
 };
 
@@ -12,6 +13,7 @@ const PHASE_FALLBACKS = {
   creating_project: 'Đang tạo dự án nháp…',
   creating_pack: 'Đang tạo requirement pack…',
   uploading: 'Đang tải Customer Requirement…',
+  attaching_raw: 'Đang gắn Customer Requirement…',
   opening_workspace: 'Đang mở workspace dự án…',
 };
 

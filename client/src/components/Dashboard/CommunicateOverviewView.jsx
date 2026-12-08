@@ -2,7 +2,6 @@ import DashboardAIHero from './DashboardAIHero';
 import DashboardBoardHealth from './DashboardBoardHealth';
 import DashboardOverdueList from './DashboardOverdueList';
 import DashboardPendingBanner from './DashboardPendingBanner';
-import DashboardQuickNav from './DashboardQuickNav';
 import DashboardRoleBanner from './DashboardRoleBanner';
 import CommunicateOverviewCharts from './CommunicateOverviewCharts';
 import {
@@ -33,8 +32,6 @@ export default function CommunicateOverviewView({
   metricCards,
   performanceStats,
   performanceMiniStats,
-  quickNavItems,
-  quickNavCols,
   hideRoleBanner = false,
   loadError = '',
   onRetry,
@@ -112,8 +109,6 @@ export default function CommunicateOverviewView({
               ) : null}
             </div>
           )}
-
-          <DashboardQuickNav items={quickNavItems} columnCount={quickNavCols} onNavigate={onNavigate} />
 
           <DashboardPendingBanner label={pendingBannerLabel} onClick={onPendingClick} />
         </section>

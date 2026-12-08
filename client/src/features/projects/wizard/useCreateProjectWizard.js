@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../../context/AuthContext';
 import { projectAPI, DEFAULT_PROJECT_ROLES } from '../../../services/api/projectAPI';
 import { requirementAPI } from '../../../services/api/requirementAPI';
+import { analysisAPI } from '../../../services/api/analysisAPI';
 import { useAppStrings } from '../../../locales/appStrings';
 import { resolveApiErrorMessage } from '../../../utils/resolveApiErrorMessage';
 import {
@@ -114,8 +115,13 @@ export default function useCreateProjectWizard({
   const [intakeImportSessionId, setIntakeImportSessionId] = useState('');
   /** Sau lần submit đầu — hiển thị inline validation thay vì toast field-level. */
   const [validationAttempted, setValidationAttempted] = useState(false);
-  /** idle | creating_project | creating_pack | uploading | opening_workspace */
+  /** idle | creating_project | creating_pack | uploading | attaching_raw | opening_workspace */
   const [submitPhase, setSubmitPhase] = useState('idle');
+  /** 'chat' when file came from chat handoff — drives attachRaw + land on Customer Requirement. */
+  const [intakeSource, setIntakeSource] = useState(() =>
+    String(initialValues?.intakeSource || '').trim().toLowerCase() === 'chat' ? 'chat' : ''
+  );
+  const handoffApplyKeyRef = useRef('');
 
   useEffect(() => {
     setStep(0);
@@ -126,6 +132,10 @@ export default function useCreateProjectWizard({
     setIntakeImportSessionId('');
     setValidationAttempted(false);
     setSubmitPhase('idle');
+    setIntakeSource(
+      String(initialValues?.intakeSource || '').trim().toLowerCase() === 'chat' ? 'chat' : ''
+    );
+    handoffApplyKeyRef.current = '';
   }, [organizationId, resetKey]);
 
   useEffect(() => {
@@ -236,6 +246,16 @@ export default function useCreateProjectWizard({
     },
     [organizationId, t]
   );
+
+  useEffect(() => {
+    if (intakeSource !== 'chat') return;
+    const file = form.intakeFiles?.requirement;
+    if (!file || !organizationId) return;
+    const key = `${organizationId}:${resetKey}`;
+    if (handoffApplyKeyRef.current === key) return;
+    handoffApplyKeyRef.current = key;
+    void applyRequirementFile(file);
+  }, [intakeSource, form.intakeFiles?.requirement, organizationId, resetKey, applyRequirementFile]);
 
   const fieldErrors = buildIntakeFieldErrors(form, t);
 
@@ -587,6 +607,28 @@ export default function useCreateProjectWizard({
         });
       }
 
+      let openCustomerRequirements = false;
+      const chatRawFile = form.intakeFiles?.requirement;
+      if (
+        intakeSource === 'chat' &&
+        requirementIntakeStatus === 'autofilled' &&
+        chatRawFile &&
+        projectId
+      ) {
+        setSubmitPhase('attaching_raw');
+        try {
+          await analysisAPI.attachRawImportSet(projectId, chatRawFile);
+          openCustomerRequirements = true;
+        } catch (attachErr) {
+          toast.error(
+            resolveApiErrorMessage(attachErr, {
+              t,
+              fallback: t('orgPanel.menuCreateProjectRawAttachFail'),
+            })
+          );
+        }
+      }
+
       toast.success(
         t('adminTasks.wizardDraftProjectCreated')
       );
@@ -600,6 +642,7 @@ export default function useCreateProjectWizard({
         project,
         analysisMode: form.analysisMode || 'manual',
         _intakeUpload: { total: counts.total, failed: 0 },
+        ...(openCustomerRequirements ? { openCustomerRequirements: true } : {}),
       });
     } catch (error) {
       const status = Number(error?.status || error?.response?.status || 0);
@@ -639,6 +682,8 @@ export default function useCreateProjectWizard({
     form.dueDate,
     form.priority,
     intakeImportSessionId,
+    intakeSource,
+    requirementIntakeStatus,
   ]);
 
   return {

@@ -335,6 +335,7 @@ export function buildProjectsNewPath(orgId = '', query = {}) {
   const projectCode = String(query?.projectCode || '').trim();
   const briefId = String(query?.briefId || '').trim();
   const analysisMode = String(query?.analysisMode || '').trim().toLowerCase();
+  const intakeHandoff = String(query?.intakeHandoff || '').trim();
   if (title) params.set('title', title);
   if (description) params.set('description', description);
   if (projectCode) params.set('projectCode', projectCode);
@@ -342,6 +343,7 @@ export function buildProjectsNewPath(orgId = '', query = {}) {
   if (analysisMode === 'ai' || analysisMode === 'manual') {
     params.set('analysisMode', analysisMode);
   }
+  if (intakeHandoff) params.set('intakeHandoff', intakeHandoff);
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
 }

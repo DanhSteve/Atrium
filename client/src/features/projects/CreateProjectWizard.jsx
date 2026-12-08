@@ -77,6 +77,7 @@ export default function CreateProjectWizard({
     creating_project: t('adminTasks.intakeSubmitCreatingProject'),
     creating_pack: t('adminTasks.intakeSubmitCreatingPack'),
     uploading: t('adminTasks.intakeSubmitUploading'),
+    attaching_raw: t('adminTasks.intakeSubmitUploading'),
     opening_workspace: t('adminTasks.intakeSubmitOpeningProject'),
   };
   const savingLabel =

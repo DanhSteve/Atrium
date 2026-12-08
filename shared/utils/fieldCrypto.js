@@ -28,8 +28,21 @@ function isEncryptionEnabled() {
   return Boolean(parseMasterKey());
 }
 
-function deriveFieldKey(masterBuf, kid) {
-  return crypto.hkdfSync('sha256', masterBuf, Buffer.from('atrium-field'), Buffer.from(`kid:${kid}`), 32);
+/** Muối HKDF hiện tại. Bản ghi tạo trước khi đổi tên VoiceHub → Atrium dùng LEGACY_FIELD_SALT. */
+const FIELD_SALT = 'atrium-field';
+const LEGACY_FIELD_SALT = 'voicehub-field';
+
+function deriveFieldKey(masterBuf, kid, salt = FIELD_SALT) {
+  return crypto.hkdfSync('sha256', masterBuf, Buffer.from(salt), Buffer.from(`kid:${kid}`), 32);
+}
+
+function openEnvelope(key, env) {
+  const iv = Buffer.from(env.iv, 'base64');
+  const ct = Buffer.from(env.ct, 'base64');
+  const tag = Buffer.from(env.tag, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
 }
 
 /** HMAC blind index (phone lookup / unique) */
@@ -131,19 +144,16 @@ function decryptField(ciphertext) {
   const env = parseEnvelopeString(ciphertext);
   if (!env) return ciphertext;
 
+  const kid = env.kid || DEFAULT_KID;
   try {
-    const kid = env.kid || DEFAULT_KID;
-    const key = deriveFieldKey(master, kid);
-    const iv = Buffer.from(env.iv, 'base64');
-    const ct = Buffer.from(env.ct, 'base64');
-    const tag = Buffer.from(env.tag, 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
-    return plain;
-  } catch (e) {
-    recordDecryptFail();
-    throw e;
+    return openEnvelope(deriveFieldKey(master, kid), env);
+  } catch (currentErr) {
+    try {
+      return openEnvelope(deriveFieldKey(master, kid, LEGACY_FIELD_SALT), env);
+    } catch {
+      recordDecryptFail();
+      throw currentErr;
+    }
   }
 }
 

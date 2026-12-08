@@ -3,7 +3,7 @@ const axios = require('axios');
 const { isTrustedGatewayForward } = require('@enterprise/shared/middleware/gatewayTrust');
 const { checkMasterGrant } = require('../clients/rbacPermission.client');
 const { readStoredSystemAdminState } = require('../clients/storedSystemRole.client');
-const { resolveAuthorizeOrGrant, isVendorViewGrant } = require('../utils/authorizeOrGrantDecision');
+const { resolveAuthorizeOrGrant, isVendorImplicitGrant } = require('../utils/authorizeOrGrantDecision');
 const { resolveOrgAccess } = require('../utils/orgAccess');
 
 const AUTH_SERVICE_URL = String(process.env.AUTH_SERVICE_URL || '').trim().replace(/\/+$/, '');
@@ -84,7 +84,7 @@ exports.authorize = (roles) => {
 
 /**
  * Đã vào org + đúng master grant.
- * System admin chỉ tự đối chiếu DB trên mã xem. Route ghi có thể đặt sẵn cờ (bàn giao / catalog).
+ * System admin tự đối chiếu DB trên mã xem và mã tạo nhóm. Route ghi khác có thể đặt sẵn cờ (bàn giao / catalog).
  * Membership owner/admin không phải quyền.
  */
 exports.authorizeOrGrant = (_roles, masterKey) => {
@@ -97,7 +97,7 @@ exports.authorizeOrGrant = (_roles, masterKey) => {
       !grantAllowed &&
       !storedAdminVerified &&
       orgAccessOk &&
-      isVendorViewGrant(masterKey)
+      isVendorImplicitGrant(masterKey)
     ) {
       const stored = await readStoredSystemAdminState(userId);
       storedAdminVerified = stored.state === 'admin';

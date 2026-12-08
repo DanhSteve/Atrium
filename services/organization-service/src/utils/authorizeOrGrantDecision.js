@@ -1,11 +1,18 @@
 /**
  * Quyết định authorizeOrGrant — tách khỏi mongoose để unit test.
  * Membership owner/admin/hr không phải quyền. Grant V2, hoặc cờ system admin
- * do route đặt sẵn. Middleware chỉ tự đối chiếu system admin trên mã .view.
+ * do route đặt sẵn. Middleware tự đối chiếu system admin trên mã .view
+ * và các mã ghi Nhà cung cấp được phép (tạo nhóm).
  */
-/** Bên bán chỉ tự qua mã xem. Mã sửa phải có grant, trừ khi route đã đặt cờ. */
-function isVendorViewGrant(masterKey) {
-  return String(masterKey || '').trim().toLowerCase().endsWith('.view');
+/** Mã ghi Nhà cung cấp (systemRole=admin) được tự đối chiếu, không cần gói quyền org. */
+const VENDOR_IMPLICIT_WRITE_GRANTS = new Set(['organization.team.create']);
+
+/** Bên bán tự qua mã xem và mã ghi trong allowlist. Mã sửa khác phải có grant, trừ khi route đã đặt cờ. */
+function isVendorImplicitGrant(masterKey) {
+  const key = String(masterKey || '').trim().toLowerCase();
+  if (!key) return false;
+  if (key.endsWith('.view')) return true;
+  return VENDOR_IMPLICIT_WRITE_GRANTS.has(key);
 }
 
 function resolveAuthorizeOrGrant({
@@ -23,4 +30,4 @@ function resolveAuthorizeOrGrant({
   return { allow: false, via: null };
 }
 
-module.exports = { resolveAuthorizeOrGrant, isVendorViewGrant };
+module.exports = { resolveAuthorizeOrGrant, isVendorImplicitGrant };

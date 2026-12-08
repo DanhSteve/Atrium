@@ -239,7 +239,11 @@ function FriendChatPage({ suiteLayout = false } = {}) {
       departmentIdFromQuery || resolveMyDepartmentId(orgProfileQuery.data) || '',
     [departmentIdFromQuery, orgProfileQuery.data]
   );
-  /** null = chưa scope / guest·ngoài org; Set = intersection friends ∩ đồng nghiệp phòng. */
+  /**
+   * null = scope phòng chưa sẵn sàng (đang tải) hoặc ngoài org.
+   * Set = bạn đã kết bạn ∩ đồng nghiệp cùng phòng.
+   * Khi còn null trong org, rail không được vẽ full friends — sẽ nháy thành viên ngoài phòng.
+   */
   const [deptColleagueIds, setDeptColleagueIds] = useState(null);
   const [friends, setFriends] = useState([]);
   const [selectedFriendId, setSelectedFriendId] = useState(null);
@@ -549,6 +553,10 @@ function FriendChatPage({ suiteLayout = false } = {}) {
       return undefined;
     }
     if (!directoryDepartmentId) {
+      // Profile phòng chưa về: giữ null để rail ở trạng thái tải, không hiện mọi bạn.
+      if (orgProfileQuery.isLoading || orgProfileQuery.isFetching) {
+        return undefined;
+      }
       setDeptColleagueIds(new Set());
       return undefined;
     }
@@ -562,7 +570,7 @@ function FriendChatPage({ suiteLayout = false } = {}) {
         if (cancelled) return;
         setDeptColleagueIds(new Set((colleagues || []).map((c) => String(c.userId))));
       } catch {
-        if (!cancelled) setDeptColleagueIds(null);
+        if (!cancelled) setDeptColleagueIds(new Set());
       }
     })();
     return () => {
@@ -573,8 +581,13 @@ function FriendChatPage({ suiteLayout = false } = {}) {
     directoryOrgId,
     currentUserId,
     directoryDepartmentId,
+    orgProfileQuery.isLoading,
+    orgProfileQuery.isFetching,
     t,
   ]);
+
+  /** Org: chưa có Set đồng nghiệp phòng thì không vẽ full friends (nháy thành viên khác). */
+  const railScopePending = showColleagueDirectory && !(deptColleagueIds instanceof Set);
 
   // Map friends + sắp xếp theo tin nhắn gần nhất; presence realtime khớp Dashboard (onlineUsers từ socket)
   const viewFriends = useMemo(() => {
@@ -762,15 +775,14 @@ function FriendChatPage({ suiteLayout = false } = {}) {
     t,
   ]);
 
-  const totalDmUnread = useMemo(
-    () =>
-      viewFriendsEnriched.reduce((sum, f) => {
-        const fid = String(f.id || '');
-        if (!fid) return sum;
-        return sum + Number(unreadByPeer[fid] || 0);
-      }, 0),
-    [viewFriendsEnriched, unreadByPeer]
-  );
+  const totalDmUnread = useMemo(() => {
+    if (railScopePending) return 0;
+    return viewFriendsEnriched.reduce((sum, f) => {
+      const fid = String(f.id || '');
+      if (!fid) return sum;
+      return sum + Number(unreadByPeer[fid] || 0);
+    }, 0);
+  }, [railScopePending, viewFriendsEnriched, unreadByPeer]);
 
   const dmScopeOptions = useMemo(
     () => [
@@ -1958,7 +1970,7 @@ function FriendChatPage({ suiteLayout = false } = {}) {
             />
           ) : (
           <div className={FIGMA_CHAT_SIDEBAR_LIST}>
-            {friendsLoading ? (
+            {friendsLoading || railScopePending ? (
               <div className={`px-3.5 py-4 text-center text-xs leading-relaxed ${emptyText}`}>
                 {t('friendChat.loadingRail')}
               </div>
@@ -2031,12 +2043,12 @@ function FriendChatPage({ suiteLayout = false } = {}) {
                 );
               })
             )}
-            {!friendsLoading && viewFriends.length === 0 && (
+            {!friendsLoading && !railScopePending && viewFriends.length === 0 && (
               <div className={`px-3.5 py-4 text-center text-xs leading-relaxed ${emptyText}`}>
                 {t('friendChat.emptyRail')}
               </div>
             )}
-            {!friendsLoading && viewFriends.length > 0 && filteredViewFriends.length === 0 && (
+            {!friendsLoading && !railScopePending && viewFriends.length > 0 && filteredViewFriends.length === 0 && (
               <div className={`px-3.5 py-4 text-center text-xs leading-relaxed ${emptyText}`}>
                 {t('friendChat.friendSearchNoMatch')}
               </div>

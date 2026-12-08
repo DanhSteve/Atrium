@@ -304,11 +304,12 @@ export function filterOrgFilesByScope(files, options = {}) {
 
   if (teamId) {
     return list.filter((f) => {
+      // Thư viện org (file.file.download / organization:read) không thuộc kho team.
+      if (String(f?.source || '') === 'library') return false;
       if (String(f?.source || '') === 'project') {
         const projDept = String(f?.departmentId || '').trim();
         return !projDept || projDept === deptId;
       }
-      if (isSharedFilesCategory(f?.category) && !String(f?.roomId || '').trim()) return true;
       const fileTeam = String(f?.teamId || f?.raw?.teamId || '').trim();
       if (fileTeam && fileTeam === teamId) return true;
       const roomId = String(f?.roomId || '').trim();
@@ -318,11 +319,12 @@ export function filterOrgFilesByScope(files, options = {}) {
 
   if (deptId) {
     return list.filter((f) => {
+      // Kho phòng chỉ file kênh user được canRead — không lấy thư viện cả org.
+      if (String(f?.source || '') === 'library') return false;
       if (String(f?.source || '') === 'project') {
         const projDept = String(f?.departmentId || '').trim();
         return !projDept || projDept === deptId;
       }
-      if (isSharedFilesCategory(f?.category)) return true;
       const fileDept = String(f?.departmentId || f?.raw?.departmentId || '').trim();
       if (fileDept && fileDept === deptId) return true;
       const roomId = String(f?.roomId || '').trim();

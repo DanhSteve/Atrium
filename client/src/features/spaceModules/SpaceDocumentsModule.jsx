@@ -1,15 +1,16 @@
 import DocumentsPage from '../../pages/Documents/DocumentsPage';
-import OrganizationsPage from '../../pages/Workspace/OrganizationsPage';
 import { useSpace, SPACE_KIND } from '../../context/SpaceContext';
 import ProjectFilesFallback from './ProjectFilesFallback';
 import { useSyncCompanyModuleSearch } from './useSyncCompanyModuleSearch';
 
-/** Shared documents module — org library, dept/team tabs, or project-scoped fallback. */
+/** Shared documents module — drive page scoped by company dept/team, or project files. */
 export default function SpaceDocumentsModule() {
   const space = useSpace();
   const organizationId = space?.organizationId || '';
   const projectId = space?.kind === SPACE_KIND.PROJECT ? space?.projectId || '' : '';
-  const departmentId = String(space?.departmentId || '').trim();
+  const isCompany = space?.kind === SPACE_KIND.COMPANY;
+  const departmentId = isCompany ? String(space?.departmentId || '').trim() : '';
+  const teamId = isCompany ? String(space?.teamId || '').trim() : '';
 
   useSyncCompanyModuleSearch('documents');
 
@@ -17,9 +18,11 @@ export default function SpaceDocumentsModule() {
     return <ProjectFilesFallback projectId={projectId} organizationId={organizationId} />;
   }
 
-  if (space?.kind === SPACE_KIND.COMPANY && departmentId) {
-    return <OrganizationsPage suiteMode="collaborate" suiteLayout />;
-  }
-
-  return <DocumentsPage suiteLayout spaceOrganizationId={organizationId} />;
+  return (
+    <DocumentsPage
+      spaceOrganizationId={organizationId}
+      departmentId={departmentId}
+      teamId={teamId}
+    />
+  );
 }

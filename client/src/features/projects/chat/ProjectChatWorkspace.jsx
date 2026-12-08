@@ -57,11 +57,16 @@ export default function ProjectChatWorkspace({
   const { isDarkMode } = useTheme();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { canCreateProjectCapability } = useTaskWorkspaceScope(organizationId);
+  const { canCreateProjectCapability, createProjectDeniedKey } =
+    useTaskWorkspaceScope(organizationId);
   const canOpenCreateProjectWizard = Boolean(canCreateProjectCapability);
   const handleCreateProjectFromChatFile = useCallback(
     async (message) => {
-      if (!canOpenCreateProjectWizard || !isExcelChatAttachment(message)) return;
+      if (!isExcelChatAttachment(message)) return;
+      if (!canOpenCreateProjectWizard) {
+        toast.error(t(createProjectDeniedKey));
+        return;
+      }
       try {
         await navigateCreateProjectFromChatFile({ message, navigate });
       } catch (err) {
@@ -73,7 +78,7 @@ export default function ProjectChatWorkspace({
         );
       }
     },
-    [canOpenCreateProjectWizard, navigate, t]
+    [canOpenCreateProjectWizard, createProjectDeniedKey, navigate, t]
   );
   const chat = useProjectOrgChat({
     organizationId,
@@ -653,7 +658,7 @@ export default function ProjectChatWorkspace({
                   onPollUpdated={applyPollUpdate}
                   onRecall={recallMessage}
                   onCreateProject={
-                    canOpenCreateProjectWizard && isExcelChatAttachment(message)
+                    isExcelChatAttachment(message)
                       ? handleCreateProjectFromChatFile
                       : undefined
                   }

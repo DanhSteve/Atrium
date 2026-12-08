@@ -84,7 +84,6 @@ import { shouldPlaceToolbarBelowBubble } from '../../utils/messageToolbarPlaceme
 import { fetchChatMediaFile } from '../../utils/chatGifStickerSend';
 import { normalizeComposerFile } from '../../utils/composerAttachmentUtils';
 import { useSocket } from '../../context/SocketContext';
-import { resolveApiErrorMessage } from '../../utils/resolveApiErrorMessage';
 import { useFriendCallSession } from '../../context/FriendCallSessionContext';
 import friendCallService from '../../services/friendCallService';
 import { useTheme } from '../../context/ThemeContext';
@@ -234,11 +233,16 @@ function FriendChatPage({ suiteLayout = false } = {}) {
   const directoryOrgId = String(
     company?.id || company?._id || activeWorkspace?._id || activeWorkspace?.id || lastOrganizationId || ''
   ).trim();
-  const { canCreateProjectCapability } = useTaskWorkspaceScope(directoryOrgId);
+  const { canCreateProjectCapability, createProjectDeniedKey } =
+    useTaskWorkspaceScope(directoryOrgId);
   const canOpenCreateProjectWizard = Boolean(canCreateProjectCapability);
   const handleCreateProjectFromChatFile = useCallback(
     async (msg) => {
-      if (!canOpenCreateProjectWizard || !isExcelChatAttachment(msg)) return;
+      if (!isExcelChatAttachment(msg)) return;
+      if (!canOpenCreateProjectWizard) {
+        toast.error(t(createProjectDeniedKey));
+        return;
+      }
       try {
         await navigateCreateProjectFromChatFile({ message: msg, navigate });
       } catch (err) {
@@ -250,7 +254,7 @@ function FriendChatPage({ suiteLayout = false } = {}) {
         );
       }
     },
-    [canOpenCreateProjectWizard, navigate, t]
+    [canOpenCreateProjectWizard, createProjectDeniedKey, navigate, t]
   );
   const showColleagueDirectory = Boolean(suiteLayout && directoryOrgId);
   const [searchParams] = useSearchParams();
@@ -2833,7 +2837,7 @@ function FriendChatPage({ suiteLayout = false } = {}) {
             onReply={() => moreMenu.message && setReplyingToMessage(moreMenu.message)}
             onForward={() => moreMenu.message && handleForwardRequest(moreMenu.message)}
             onCreateProject={
-              canOpenCreateProjectWizard && isExcelChatAttachment(moreMenu.message)
+              isExcelChatAttachment(moreMenu.message)
                 ? () => handleCreateProjectFromChatFile(moreMenu.message)
                 : undefined
             }

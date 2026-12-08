@@ -1523,7 +1523,11 @@ const OrganizationMainPanel = ({
 
   const handleCreateProjectFromChatFile = useCallback(
     async (message) => {
-      if (!canOpenCreateProjectWizard || !isExcelChatAttachment(message)) return;
+      if (!isExcelChatAttachment(message)) return;
+      if (!canOpenCreateProjectWizard) {
+        toast.error(t(createProjectDeniedKey));
+        return;
+      }
       try {
         await navigateCreateProjectFromChatFile({ message, navigate });
       } catch (err) {
@@ -1535,7 +1539,7 @@ const OrganizationMainPanel = ({
         );
       }
     },
-    [canOpenCreateProjectWizard, navigate, t]
+    [canOpenCreateProjectWizard, createProjectDeniedKey, navigate, t]
   );
 
   const openProjectSetupWizard = useCallback(
@@ -3353,7 +3357,7 @@ const OrganizationMainPanel = ({
         onReply={() => moreMenu.message && onReplyToMessage?.(moreMenu.message)}
         onForward={() => moreMenu.message && onForwardMessage?.(moreMenu.message)}
         onCreateProject={
-          canOpenCreateProjectWizard && isExcelChatAttachment(moreMenu.message)
+          isExcelChatAttachment(moreMenu.message)
             ? () => handleCreateProjectFromChatFile(moreMenu.message)
             : undefined
         }

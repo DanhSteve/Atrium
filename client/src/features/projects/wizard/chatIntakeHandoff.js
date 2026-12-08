@@ -48,13 +48,32 @@ export function takeChatIntakeFile(id) {
   };
 }
 
+function attachmentNameCandidates(message) {
+  const names = [
+    message?.fileMeta?.originalName,
+    message?.content,
+    message?.fileMeta?.storagePath,
+  ];
+  return names
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .map((raw) => {
+      const noQuery = raw.split('?')[0];
+      const segment = noQuery.includes('/') ? noQuery.split('/').pop() : noQuery;
+      return String(segment || '').trim().toLowerCase();
+    });
+}
+
 /**
+ * Excel (.xlsx) attachment — name from fileMeta, content caption, storage path, or OpenXML mime.
  * @param {object|null|undefined} message
  * @returns {boolean}
  */
 export function isExcelChatAttachment(message) {
-  const name = String(message?.fileMeta?.originalName || '').trim().toLowerCase();
-  return name.endsWith('.xlsx');
+  if (!message) return false;
+  if (attachmentNameCandidates(message).some((n) => n.endsWith('.xlsx'))) return true;
+  const mime = String(message?.fileMeta?.mimeType || '').toLowerCase();
+  return mime.includes('spreadsheetml.sheet');
 }
 
 /**
